@@ -335,7 +335,18 @@ pub fn run_task<P: Platform + ?Sized>(
                 tout,
             );
         }
-        history.push(format!("turn {}: {note} -> {result_text}", turn + 1));
+        // What was acted on, by name, so later turns and the checker know which
+        // result was opened, not just that "a link" was clicked.
+        let did: Vec<String> = turns
+            .last()
+            .map(|t| t.actions.iter().map(|a| a.chars().take(100).collect()).collect())
+            .unwrap_or_default();
+        let did = if did.is_empty() {
+            String::new()
+        } else {
+            format!(" [{}]", did.join("; "))
+        };
+        history.push(format!("turn {}: {note}{did} -> {result_text}", turn + 1));
         match result {
             Ok(_) => {
                 failures_in_a_row = 0;

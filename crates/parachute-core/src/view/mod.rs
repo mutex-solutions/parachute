@@ -130,6 +130,27 @@ fn mark_gap(out: &mut String, gap: &mut Vec<&Node>) {
     gap.clear();
 }
 
+/// A short label for node `id` in `ui`, for logs: `#12 link "Replacement keycaps…"`.
+/// Just `#12` if the node is not in `ui`.
+pub fn label(ui: &Ui, id: u64) -> String {
+    match ui.nodes.iter().find(|n| n.id == id) {
+        Some(n) if n.name.is_empty() => format!("#{id} {}", n.role),
+        Some(n) => {
+            let short: String = n.name.chars().take(LABEL_CHARS).collect();
+            let more = if n.name.chars().count() > LABEL_CHARS {
+                "…"
+            } else {
+                ""
+            };
+            format!("#{id} {} {:?}", n.role, format!("{short}{more}"))
+        }
+        None => format!("#{id}"),
+    }
+}
+
+/// Name characters in a log label.
+const LABEL_CHARS: usize = 60;
+
 fn quote(s: &str) -> String {
     let short: String = s.chars().take(NAME_CHARS).collect();
     let more = if s.chars().count() > NAME_CHARS { "…" } else { "" };
@@ -140,6 +161,17 @@ fn quote(s: &str) -> String {
 mod tests {
     use super::*;
     use crate::Node;
+
+    #[test]
+    fn labels_name_the_node() {
+        let ui = Ui {
+            nodes: vec![Node::new(7, "link", "First product"), Node::new(8, "item", "")],
+            ..Ui::default()
+        };
+        assert_eq!(label(&ui, 7), "#7 link \"First product\"");
+        assert_eq!(label(&ui, 8), "#8 item");
+        assert_eq!(label(&ui, 9), "#9");
+    }
 
     #[test]
     fn renders_roles_names_and_states() {
