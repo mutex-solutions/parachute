@@ -230,16 +230,26 @@ pub(crate) fn run_agent<P: parachute_core::agent::Platform + ?Sized>(
     max_turns: u32,
     verbose: bool,
 ) -> Result<parachute_core::agent::Outcome> {
+    use parachute_core::agent::model::{Fallback, Model, default_check_model};
     use parachute_core::agent::{self, Mode, Options, decider, model::HttpModel};
     let model = HttpModel::from_env(model)?;
-    // The final check can use a faster model than the planner.
-    let check_model = match std::env::var("PARACHUTE_CHECK_MODEL") {
-        Ok(m) if !m.trim().is_empty() => Some(HttpModel::from_env(Some(m.trim()))?),
-        _ => None,
+    // The final check uses a faster model than the planner: PARACHUTE_CHECK_MODEL, else a known
+    // fast model on the same endpoint (falling back to the planner if it is not served there).
+    // PARACHUTE_CHECK_MODEL=planner checks with the planner itself.
+    let check_model: Option<Box<dyn Model>> = match std::env::var("PARACHUTE_CHECK_MODEL") {
+        Ok(m) if m.trim() == "planner" => None,
+        Ok(m) if !m.trim().is_empty() => Some(Box::new(HttpModel::from_env(Some(m.trim()))?)),
+        _ => match default_check_model(&model.base_url, &model.model) {
+            Some(fast) => Some(Box::new(Fallback::new(
+                Box::new(HttpModel::from_env(Some(fast))?),
+                Box::new(HttpModel::from_env(Some(&model.model))?),
+            ))),
+            None => None,
+        },
     };
     let mut jev = decider::Jev::from_env();
     let mut model_decider = decider::ModelDecider {
-        model: check_model.as_ref().unwrap_or(&model),
+        model: check_model.as_deref().unwrap_or(&model),
     };
     let mut deciders: Vec<&mut dyn decider::Decider> = Vec::new();
     if let Some(j) = jev.as_mut() {
@@ -258,13 +268,18 @@ pub(crate) fn run_agent<P: parachute_core::agent::Platform + ?Sized>(
         verbose,
         // PARACHUTE_STREAM=0 waits for each whole reply before running its steps.
         stream: std::env::var("PARACHUTE_STREAM").map_or(true, |v| v.trim() != "0"),
+        // PARACHUTE_TARGET_MAPS=0 hides the maps of apps the task names.
+        target_maps: std::env::var("PARACHUTE_TARGET_MAPS").map_or(true, |v| v.trim() != "0"),
+        // PARACHUTE_PREWARM=0 opens no connections ahead of the first call.
+        prewarm: std::env::var("PARACHUTE_PREWARM").map_or(true, |v| v.trim() != "0"),
         ..Options::default()
     };
     eprintln!(
-        "parachute: {} on {} (checker: {})",
+        "parachute: {} on {} (checker: {}, check model {})",
         model.model,
         platform.platform(),
-        decider.name()
+        decider.name(),
+        check_model.as_deref().map_or(model.model.clone(), |m| m.name())
     );
     let out = agent::run_task(platform, &model, decider, approver, task, &opts, &mut |l| {
         eprintln!("{l}")

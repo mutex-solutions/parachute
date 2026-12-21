@@ -147,6 +147,7 @@ class MainActivity : Activity(), TaskRunner.Listener {
             return
         }
         Speaker.stop()
+        TaskRunner.prewarm(this)
         voice.start(SettingsStore(this).load(), testAudio)
         testAudio = null
     }

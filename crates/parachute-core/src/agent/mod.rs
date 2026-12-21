@@ -53,6 +53,10 @@ pub struct Options {
     pub cancel: Option<Arc<AtomicBool>>,
     /// Run each step of a segment as soon as it is complete in the streamed reply.
     pub stream: bool,
+    /// Show the maps of apps the task names, so one segment can open an app and go on.
+    pub target_maps: bool,
+    /// Open the model's and checkers' connections on a background thread when the run starts.
+    pub prewarm: bool,
 }
 
 impl Options {
@@ -73,6 +77,8 @@ impl Default for Options {
             verbose: false,
             cancel: None,
             stream: true,
+            target_maps: true,
+            prewarm: true,
         }
     }
 }
@@ -161,6 +167,9 @@ pub fn run_task<P: Platform + ?Sized>(
 ) -> Outcome {
     let start = Instant::now();
     TIMING.with(|c| c.set(Timing::default()));
+    if opts.prewarm {
+        prewarm(model, decider);
+    }
     let mut system = prompt::SYSTEM.to_string();
     if opts.mode == Mode::Step {
         system.push_str(prompt::STEP_MODE);
@@ -211,9 +220,21 @@ pub fn run_task<P: Platform + ?Sized>(
         } else {
             history.join("\n")
         };
+        // Maps of the apps the task names, so a segment can open one and keep going.
+        let targets = if opts.target_maps {
+            maps::for_task(task, platform.platform(), app.as_deref())
+        } else {
+            Vec::new()
+        };
+        let targets = if targets.is_empty() {
+            String::new()
+        } else {
+            let lines: Vec<String> = targets.iter().map(|(n, m)| format!("- {n}: {m}")).collect();
+            format!("\n\nTARGET APP MAPS (apps the task names):\n{}", lines.join("\n"))
+        };
         let user = format!(
             // Stable parts first (task, app map), changing parts last, so prefix caches hit more.
-            "TASK: {task}\n\nAPP MAP ({}):\n{}\n\nHISTORY:\n{hist}\n\nVIEW:\n{view_text}",
+            "TASK: {task}\n\nAPP MAP ({}):\n{}{targets}\n\nHISTORY:\n{hist}\n\nVIEW:\n{view_text}",
             app.as_deref().unwrap_or("unknown app"),
             if map.is_empty() { "(none)" } else { &map }
         );
@@ -492,6 +513,21 @@ pub fn run_task<P: Platform + ?Sized>(
         tin,
         tout,
     )
+}
+
+/// Opens the connections of `model` and `decider` on a background thread and returns at once.
+/// Voice front ends call this when the user starts speaking; `run_task` calls it at its start.
+/// The checkers' hosts may be far away, and their check comes at the end of the run, when a
+/// connection opened now is still in the pool.
+pub fn prewarm(model: &dyn Model, decider: &dyn Decider) {
+    let warmers: Vec<model::Warmer> = [model.warmer(), decider.warmer()].into_iter().flatten().collect();
+    if warmers.is_empty() {
+        return;
+    }
+    // A failed spawn only loses the head start.
+    let _ = std::thread::Builder::new()
+        .name("parachute-prewarm".into())
+        .spawn(move || warmers.into_iter().for_each(|w| w()));
 }
 
 fn verify<P: Platform + ?Sized>(

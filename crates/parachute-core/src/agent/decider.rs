@@ -19,6 +19,10 @@ pub struct Decision {
 
 pub trait Decider {
     fn name(&self) -> &'static str;
+    /// Work that opens this checker's connections ahead of the check, to run on any thread.
+    fn warmer(&self) -> Option<super::model::Warmer> {
+        None
+    }
     /// Is `task` complete, judging from the `view` of the screen?
     fn is_done(&mut self, task: &str, view: &str) -> Result<Decision>;
 }
@@ -46,6 +50,9 @@ pub struct ModelDecider<'a> {
 impl Decider for ModelDecider<'_> {
     fn name(&self) -> &'static str {
         "model"
+    }
+    fn warmer(&self) -> Option<super::model::Warmer> {
+        self.model.warmer()
     }
     fn is_done(&mut self, task: &str, view: &str) -> Result<Decision> {
         let msg = super::model::Msg {
@@ -86,9 +93,18 @@ impl Jev {
     }
 }
 
+/// Jev's endpoint. Its host is far away (about 230 ms per round trip from the lab), so a
+/// warm, pooled connection saves a TCP and TLS handshake on every check.
+const JEV_URL: &str = "https://api.typesafe.ai/v1/systemone";
+
 impl Decider for Jev {
     fn name(&self) -> &'static str {
         "jev"
+    }
+    fn warmer(&self) -> Option<super::model::Warmer> {
+        Some(Box::new(|| {
+            super::model::warm("https://api.typesafe.ai/", &[]);
+        }))
     }
     fn is_done(&mut self, task: &str, view: &str) -> Result<Decision> {
         let start = std::time::Instant::now();
@@ -99,7 +115,8 @@ impl Decider for Jev {
                 "done": {"instructions": "Does the screen show clear evidence that the task is complete?", "type": "noul"}
             }
         });
-        let resp: serde_json::Value = ureq::post("https://api.typesafe.ai/v1/systemone")
+        let resp: serde_json::Value = super::model::http()
+            .post(JEV_URL)
             .set("authorization", &format!("Bearer {}", self.key))
             .timeout(std::time::Duration::from_secs(20))
             .send_json(body)?
@@ -132,6 +149,11 @@ pub struct Chain<'a> {
 impl Decider for Chain<'_> {
     fn name(&self) -> &'static str {
         "chain"
+    }
+    fn warmer(&self) -> Option<super::model::Warmer> {
+        let all: Vec<super::model::Warmer> = self.deciders.iter().filter_map(|d| d.warmer()).collect();
+        (!all.is_empty())
+            .then(|| -> super::model::Warmer { Box::new(move || all.into_iter().for_each(|w| w())) })
     }
     fn is_done(&mut self, task: &str, view: &str) -> Result<Decision> {
         let mut last = Decision {

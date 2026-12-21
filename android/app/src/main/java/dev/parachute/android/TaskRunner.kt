@@ -55,6 +55,26 @@ object TaskRunner {
 
     /** Starts [task]. False when another task is running or the setup is incomplete (a line says why). */
     @Synchronized
+    /**
+     * Opens the model and checker connections while the user is still speaking, so the task's first
+     * call does not pay for them. Runs on its own thread and returns at once; failures only lose the head start.
+     */
+    fun prewarm(context: Context) {
+        val settings = SettingsStore(context.applicationContext).load()
+        if (settings.key.isBlank() || settings.model.isBlank()) return
+        thread(name = "parachute-prewarm") {
+            val request = JSONObject().put("op", "prewarm").put("settings", settings.forCore())
+            val reply = runCatching { Core.nativeRun(NoHost, request.toString()) }.getOrNull()
+            Log.i(TAG, "prewarm: $reply")
+        }
+    }
+
+    /** A host for requests that never call back into the app. */
+    private object NoHost : Host {
+        override fun call(method: String, argsJson: String): String =
+            JSONObject().put("ok", false).put("error", "no host").toString()
+    }
+
     /** Debug builds only (set by DebugReceiver): run with streamed steps on or off, for timing tests. */
     @Volatile var testStream: Boolean? = null
 
