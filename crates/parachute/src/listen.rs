@@ -105,6 +105,7 @@ pub fn run(a: ListenArgs) -> Result<i32> {
             }
         });
     }
+    warm_local(&stt, voice.as_ref());
     let opts = HearOptions {
         vad_end: !a.hold,
         early,
@@ -172,7 +173,12 @@ pub fn run(a: ListenArgs) -> Result<i32> {
             s.take_first_sound()
         });
         let answer = if out.ok {
-            parachute_voice::spoken(&out.summary, 220)
+            let said = parachute_voice::spoken(&out.summary, 200);
+            if said.to_lowercase().starts_with("done") {
+                said
+            } else {
+                format!("Done. {said}")
+            }
         } else {
             format!(
                 "Sorry, I could not finish. {}",
@@ -202,6 +208,30 @@ pub fn run(a: ListenArgs) -> Result<i32> {
     }
     drop(ctl);
     Ok(code)
+}
+
+/// A local speech server loads its models on the first request, which can take
+/// a second or more. While the user is still talking, send it one tiny request of
+/// each kind so the real ones find the models loaded. Cloud backends are left alone.
+fn warm_local(stt: &Arc<dyn stt::Stt>, voice: Option<&Arc<dyn Tts>>) {
+    if stt.stays_local() {
+        let stt = stt.clone();
+        std::thread::spawn(move || {
+            // A short tone: some servers skip pure silence before loading anything.
+            let tone: Vec<i16> = (0..8000)
+                .map(|i| ((i as f32 * 0.05).sin() * 3000.0) as i16)
+                .collect();
+            let _ = stt.transcribe(&tone, pcm::RATE);
+        });
+    }
+    if let Some(v) = voice
+        && v.stays_local()
+    {
+        let v = v.clone();
+        std::thread::spawn(move || {
+            let _ = v.speak("Ready.", &mut |_, _| false);
+        });
+    }
 }
 
 fn approver(yes: bool) -> Box<dyn parachute_core::agent::policy::Approver> {

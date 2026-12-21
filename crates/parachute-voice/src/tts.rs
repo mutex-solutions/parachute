@@ -27,6 +27,10 @@ pub trait Tts: Send + Sync {
     fn id(&self) -> String;
     /// Synthesize `text`, handing audio to `out` as it arrives.
     fn speak(&self, text: &str, out: Sink) -> Result<()>;
+    /// True when text sent to this backend stays on this computer or LAN.
+    fn stays_local(&self) -> bool {
+        false
+    }
 }
 
 /// Read 16-bit little-endian PCM from `r` and pass it on in chunks. A body that
@@ -119,6 +123,10 @@ impl Tts for OpenAiTts {
             "openai|{}|{}|{}|{}",
             self.base_url, self.model, self.voice, self.pcm_rate
         )
+    }
+
+    fn stays_local(&self) -> bool {
+        http::stays_local(&self.base_url)
     }
 
     fn speak(&self, text: &str, out: Sink) -> Result<()> {
@@ -227,6 +235,10 @@ impl Tts for CachedTts {
 
     fn id(&self) -> String {
         self.inner.id()
+    }
+
+    fn stays_local(&self) -> bool {
+        self.inner.stays_local()
     }
 
     fn speak(&self, text: &str, out: Sink) -> Result<()> {
