@@ -4,6 +4,8 @@ use parachute_core::{Backend, view};
 use parachute_linux::LinuxBackend;
 use std::time::Instant;
 
+mod mcp;
+
 #[derive(Parser)]
 #[command(
     name = "parachute",
@@ -21,7 +23,7 @@ struct Cli {
     cmd: Cmd,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
 enum Target {
     Linux,
     Android,
@@ -72,10 +74,19 @@ enum Cmd {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Serve Parachute's tools to other agents over MCP (stdio)
+    Mcp {
+        /// Approve risky actions (buy, send, delete...) without asking; otherwise they are refused
+        #[arg(long)]
+        yes: bool,
+    },
 }
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
+    if let Cmd::Mcp { yes } = cli.cmd {
+        return mcp::serve(cli.platform, cli.serial, yes);
+    }
     if cli.platform == Target::Android {
         return android(cli.cmd, cli.serial.as_deref());
     }
@@ -160,17 +171,8 @@ fn main() -> Result<()> {
             )?;
         }
         Cmd::Terminal => parachute_linux::terminal::show()?,
-        Cmd::Windows => {
-            let b = LinuxBackend::new(None)?;
-            for (app, title, states) in b.windows()? {
-                let active = if states.contains("active") {
-                    " [active]"
-                } else {
-                    ""
-                };
-                println!("{app:<28} {title:?}{active}");
-            }
-        }
+        Cmd::Windows => print!("{}", mcp::linux_windows()?),
+        Cmd::Mcp { .. } => unreachable!("handled above"),
     }
     Ok(())
 }
@@ -186,17 +188,7 @@ fn run_task<P: parachute_core::agent::Platform>(
     verbose: bool,
     json: bool,
 ) -> Result<()> {
-    use parachute_core::agent::{self, Mode, Options, decider, model::HttpModel, policy};
-    let model = HttpModel::from_env(model)?;
-    let mut jev = decider::Jev::from_env();
-    let mut model_decider = decider::ModelDecider { model: &model };
-    let mut deciders: Vec<&mut dyn decider::Decider> = Vec::new();
-    if let Some(j) = jev.as_mut() {
-        deciders.push(j);
-    }
-    deciders.push(&mut model_decider);
-    let mut chain = decider::Chain { deciders };
-    let decider: &mut dyn decider::Decider = &mut chain;
+    use parachute_core::agent::policy;
     let mut ask = TtyApprover;
     let mut allow = policy::AllowAll;
     let mut deny = policy::DenyRisky;
@@ -207,6 +199,48 @@ fn run_task<P: parachute_core::agent::Platform>(
     } else {
         &mut deny
     };
+    let out = run_agent(platform, task, mode, model, approver, max_turns, verbose)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&out)?);
+    } else {
+        println!(
+            "{} {}\n{} model calls, {} in + {} out tokens, {:.1} s",
+            if out.ok { "DONE:" } else { "NOT DONE:" },
+            out.summary,
+            out.model_calls,
+            out.input_tokens,
+            out.output_tokens,
+            out.ms as f64 / 1000.0
+        );
+    }
+    if !out.ok {
+        std::process::exit(1);
+    }
+    Ok(())
+}
+
+/// Build the model and done-checkers from the environment and run the agent loop to the end.
+/// Progress goes to stderr; the outcome is also appended to the run log.
+pub(crate) fn run_agent<P: parachute_core::agent::Platform + ?Sized>(
+    platform: &mut P,
+    task: &str,
+    mode: &str,
+    model: Option<&str>,
+    approver: &mut dyn parachute_core::agent::policy::Approver,
+    max_turns: u32,
+    verbose: bool,
+) -> Result<parachute_core::agent::Outcome> {
+    use parachute_core::agent::{self, Mode, Options, decider, model::HttpModel};
+    let model = HttpModel::from_env(model)?;
+    let mut jev = decider::Jev::from_env();
+    let mut model_decider = decider::ModelDecider { model: &model };
+    let mut deciders: Vec<&mut dyn decider::Decider> = Vec::new();
+    if let Some(j) = jev.as_mut() {
+        deciders.push(j);
+    }
+    deciders.push(&mut model_decider);
+    let mut chain = decider::Chain { deciders };
+    let decider: &mut dyn decider::Decider = &mut chain;
     let opts = Options {
         mode: if mode == "step" {
             Mode::Step
@@ -227,23 +261,7 @@ fn run_task<P: parachute_core::agent::Platform>(
         eprintln!("{l}")
     });
     log_outcome(task, &out);
-    if json {
-        println!("{}", serde_json::to_string_pretty(&out)?);
-    } else {
-        println!(
-            "{} {}\n{} model calls, {} in + {} out tokens, {:.1} s",
-            if out.ok { "DONE:" } else { "NOT DONE:" },
-            out.summary,
-            out.model_calls,
-            out.input_tokens,
-            out.output_tokens,
-            out.ms as f64 / 1000.0
-        );
-    }
-    if !out.ok {
-        std::process::exit(1);
-    }
-    Ok(())
+    Ok(out)
 }
 
 /// The same commands against an Android phone (host mode: the core runs here, the phone is reached over ADB).
@@ -334,13 +352,9 @@ fn android(cmd: Cmd, serial: Option<&str>) -> Result<()> {
                 json,
             )?;
         }
-        Cmd::Windows => {
-            // A phone shows one app at a time; list what can be opened instead.
-            for (package, label) in b.apps() {
-                println!("{package:<48} {label:?}");
-            }
-        }
+        Cmd::Windows => print!("{}", mcp::android_apps(&b)),
         Cmd::Terminal => anyhow::bail!("there is no agent terminal on Android"),
+        Cmd::Mcp { .. } => unreachable!("handled in main"),
     }
     Ok(())
 }
