@@ -26,6 +26,8 @@ class MainActivity : Activity() {
         }
         setContentView(LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            // Android 15+ draws apps edge to edge; keep the content out from under the bars.
+            fitsSystemWindows = true
             addView(enable); addView(observe); addView(out)
         })
     }
