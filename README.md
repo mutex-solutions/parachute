@@ -34,9 +34,20 @@ export PARACHUTE_API=anthropic          # or openai
 export PARACHUTE_API_KEY=...
 export PARACHUTE_MODEL=...              # e.g. a Claude or GPT model id
 export PARACHUTE_BASE_URL=...           # optional, for a gateway
-export PARACHUTE_CHECK_MODEL=...        # optional, a faster model for the final "is it done?" check
+export PARACHUTE_CHECK_MODEL=...        # optional, the model for the final "is it done?" check (see below)
 export TYPESAFE_API_KEY=...             # optional, TypeSafe Jev as the first done-checker
 ```
+
+### Speed
+
+Parachute streams the model's reply and runs each step of a segment as soon as that step is complete in the stream; the runtime still re-reads the screen for every step, asks before risky ones, and checks the segment's goal on a fresh read once the reply is complete. A step cut off by the token limit never runs. Other things it does to save time:
+
+- The final check uses a fast model on the same endpoint when `PARACHUTE_CHECK_MODEL` is not set (`deepseek-v41-flash` on gateways, `claude-haiku-5-5` on the Anthropic API), and falls back to the planner if the endpoint does not serve it. `PARACHUTE_CHECK_MODEL=planner` checks with the planner.
+- After a segment whose goal held, Jev is asked whether the whole task is done while the model plans the next segment. If Jev is confident, the run ends without waiting for the model to say so.
+- Model and checker connections are opened when a run starts (on Android, when you start speaking).
+- The maps of apps the task names are shown from the first turn, so the model can open an app and keep going in one segment.
+
+Each can be turned off for comparisons: `PARACHUTE_STREAM=0`, `PARACHUTE_EARLY_CHECK=0`, `PARACHUTE_PREWARM=0`, `PARACHUTE_TARGET_MAPS=0`. `parachute run --json` reports `timing.first_action_ms` (start of the run to the first action) and `model_first_text_ms` (time to the first reply text of each model call).
 
 Then:
 
