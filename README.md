@@ -1,0 +1,65 @@
+# Parachute
+
+An open screen agent for Linux and Android. You give it a task in plain words, and it does the task in your apps.
+
+Parachute reads apps through their accessibility tree, not screenshots. A model writes a short program (click this, type that, wait until this holds). Parachute runs it locally and checks every step against a fresh read of the screen. It asks you before anything risky, such as Buy, Pay, Send, Call, Delete or a shell command that changes the system.
+
+Status: early. Omarchy (Hyprland) is the first-class desktop. GNOME works too. Android is next.
+
+## Layout
+
+| Crate | What it is |
+|---|---|
+| `parachute-core` | Shared by every platform: the program language and runtime, the agent loop, model clients, prompts, app maps, safety policy and done-checkers. |
+| `parachute-linux` | The Linux platform: AT-SPI accessibility, Hyprland IPC, keyboard input, app launching, and the agent's own terminal (tmux). |
+| `parachute` | The `parachute` command. |
+
+## Build
+
+```sh
+cargo build --release
+```
+
+Linux needs `at-spi2-core` (installed on GNOME and Omarchy) and `tmux` for terminal tasks. For keyboard input on Hyprland, your user must be able to write `/dev/uinput` (group `uinput` or `input`). On GNOME Wayland no setup is needed.
+
+Chromium and Chrome expose web pages to accessibility only when started with `--force-renderer-accessibility`.
+
+## Try it
+
+Set a model. Any Anthropic Messages or OpenAI chat-completions endpoint works:
+
+```sh
+export PARACHUTE_API=anthropic          # or openai
+export PARACHUTE_API_KEY=...
+export PARACHUTE_MODEL=...              # e.g. a Claude or GPT model id
+export PARACHUTE_BASE_URL=...           # optional, for a gateway
+```
+
+Then:
+
+```sh
+parachute windows                       # windows the accessibility bus can see
+parachute tree                          # the focused window's tree, as the model sees it
+parachute run "Open the Files app and go to the Downloads folder."
+parachute run "On eBay in this Chromium window, search for usb c cable and open the first result."
+parachute run "In the terminal, make a new Rust project in ~/scratch/hello and run it."
+parachute terminal                      # watch the agent's own terminal session
+```
+
+`parachute run` asks before risky steps when it runs in a terminal. Without a terminal it refuses them, unless you pass `--yes`.
+
+### Launch overrides
+
+`~/.config/parachute/launch.json` maps an app name to the command used to open it. For example, you can make the agent use a separate browser profile:
+
+```json
+{"chromium": ["chromium", "--user-data-dir=/home/me/agent-profile", "--force-renderer-accessibility"]}
+```
+
+### App maps
+
+`~/.config/parachute/maps/*.json` adds hints for apps the model often gets wrong. Built-in maps are in `maps/`.
+
+## Licence
+
+Apache-2.0. Third-party code is listed in `NOTICE`.
