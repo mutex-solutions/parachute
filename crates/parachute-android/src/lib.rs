@@ -57,6 +57,7 @@ pub struct AndroidPlatform<T: Transport> {
     start: Instant,
     clock: std::cell::Cell<u64>,
     screen: tree::Screen,
+    ids: tree::Ids,
     /// (package, label) of every app with a launcher icon.
     apps: Vec<(String, String)>,
     /// Why the last read failed, if it did.
@@ -98,6 +99,7 @@ impl<T: Transport> AndroidPlatform<T> {
             start: Instant::now(),
             clock: std::cell::Cell::new(0),
             screen: tree::Screen::default(),
+            ids: tree::Ids::default(),
             apps: Vec::new(),
             read_error: None,
             log: Vec::new(),
@@ -270,7 +272,7 @@ impl<T: Transport> Backend for AndroidPlatform<T> {
     fn refresh(&mut self) {
         match self.transport.call("observe", json!({})) {
             Ok(raw) => {
-                self.screen = tree::build(&raw, &self.apps);
+                self.screen = tree::build(&raw, &self.apps, &mut self.ids);
                 self.read_error = None;
             }
             Err(e) => {

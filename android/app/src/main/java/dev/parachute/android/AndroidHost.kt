@@ -108,6 +108,7 @@ class AndroidHost : Host {
         fun walk(n: UiNode, depth: Int, system: Boolean) {
             if (!n.covered) {
                 val o = JSONObject().put("id", flat.size).put("depth", depth).put("window", n.windowId)
+                    .put("path", n.path.joinToString("."))
                 n.className?.let { o.put("class", it) }
                 if (!n.showingHint) n.text?.takeIf { it.isNotEmpty() }?.let { o.put("text", it.take(MAX_TEXT)) }
                 n.contentDescription?.takeIf { it.isNotEmpty() }?.let { o.put("desc", it.take(MAX_TEXT)) }

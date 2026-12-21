@@ -22,8 +22,44 @@ pub struct Screen {
     pub keyboard: bool,
 }
 
+/// Node ids that stay the same from read to read while a node stays the same node:
+/// the runtime's `stable_ms` needs that. A node is "the same" when it sits at the same
+/// place in the same window with the same class, view id and label (an input's text
+/// may change). A node that leaves the screen and returns gets a new id; ids are never
+/// handed to a different node.
+#[derive(Debug, Default)]
+pub struct Ids {
+    known: HashMap<String, u64>,
+    next: u64,
+}
+
+impl Ids {
+    fn sweep(&mut self, keys: Vec<String>) -> Vec<u64> {
+        let mut now = HashMap::with_capacity(keys.len());
+        let ids = keys
+            .into_iter()
+            .map(|k| {
+                // Two nodes of one read never share an id, whatever their keys.
+                let id = match self.known.get(&k) {
+                    Some(id) if !now.values().any(|v| v == id) => *id,
+                    _ => {
+                        self.next += 1;
+                        self.next
+                    }
+                };
+                now.insert(k, id);
+                id
+            })
+            .collect();
+        self.known = now;
+        ids
+    }
+}
+
 struct Raw<'a> {
     index: u64,
+    window: i64,
+    path: &'a str,
     depth: usize,
     class: &'a str,
     text: &'a str,
@@ -66,7 +102,7 @@ fn role_of_class(class: &str) -> Option<&'static str> {
     })
 }
 
-fn role(n: &Raw, in_web: bool) -> &'static str {
+fn role(n: &Raw, in_web: bool, in_clickable: bool) -> &'static str {
     if n.has("editable") {
         return "input";
     }
@@ -85,9 +121,12 @@ fn role(n: &Raw, in_web: bool) -> &'static str {
         "list"
     } else if n.has("clickable") {
         // Web pages mark links only as pressable text; the class says nothing.
-        if in_web && !n.text.is_empty() { "link" } else { "button" }
+        if in_web && !n.label().is_empty() { "link" } else { "button" }
     } else if n.has("heading") {
         "heading"
+    } else if in_clickable && n.text.is_empty() && !n.desc.is_empty() {
+        // Compose puts the press on a wrapper and the label on the icon inside it.
+        if in_web { "link" } else { "button" }
     } else {
         "text"
     }
@@ -99,7 +138,7 @@ fn id_tail(view_id: &str) -> &str {
 }
 
 /// `apps` are (package, label) pairs, for the window title.
-pub fn build(raw: &Value, apps: &[(String, String)]) -> Screen {
+pub fn build(raw: &Value, apps: &[(String, String)], ids: &mut Ids) -> Screen {
     let generation = raw["gen"].as_u64().unwrap_or(0);
     let package = raw["app"].as_str().map(str::to_string);
     let empty = Vec::new();
@@ -112,6 +151,8 @@ pub fn build(raw: &Value, apps: &[(String, String)]) -> Screen {
             let area = if b.len() == 4 { (b[2] - b[0]).max(0) * (b[3] - b[1]).max(0) } else { 0 };
             Raw {
                 index: n["id"].as_u64().unwrap_or(0),
+                window: n["window"].as_i64().unwrap_or(0),
+                path: n["path"].as_str().unwrap_or(""),
                 depth: n["depth"].as_u64().unwrap_or(0) as usize,
                 class: n["class"].as_str().unwrap_or(""),
                 text: n["text"].as_str().unwrap_or("").trim(),
@@ -179,8 +220,7 @@ pub fn build(raw: &Value, apps: &[(String, String)]) -> Screen {
     };
 
     let mut nodes = Vec::new();
-    let mut handles = HashMap::new();
-    let mut focus = None;
+    let mut kept: Vec<(String, Handle, bool)> = Vec::new();
     let mut shown_depth: Vec<Option<u16>> = vec![None; all.len()];
     for (i, n) in all.iter().enumerate() {
         let above = parent[i].and_then(|p| shown_depth[p]);
@@ -189,7 +229,8 @@ pub fn build(raw: &Value, apps: &[(String, String)]) -> Screen {
         if !visible(n) {
             continue;
         }
-        let role = role(n, in_web[i]);
+        let in_clickable = parent[i].is_some_and(|p| all[p].has("clickable") || parent[p].is_some_and(|g| all[g].has("clickable")));
+        let role = role(n, in_web[i], in_clickable);
         let editable = n.has("editable");
         let (mut name, value) = if editable {
             let label = if !n.hint.is_empty() { n.hint } else if !n.desc.is_empty() { n.desc } else { id_tail(n.view_id) };
@@ -220,8 +261,7 @@ pub fn build(raw: &Value, apps: &[(String, String)]) -> Screen {
         if !keep {
             continue;
         }
-        let id = generation * 100_000 + n.index;
-        let mut node = Node::new(id, role, &name);
+        let mut node = Node::new(0, role, &name);
         node.value = value;
         if n.has("disabled") {
             node.states.remove("enabled");
@@ -233,11 +273,19 @@ pub fn build(raw: &Value, apps: &[(String, String)]) -> Screen {
         }
         node.depth = above.map_or(0, |d| d + 1);
         shown_depth[i] = Some(node.depth);
-        if n.has("focused") && (focus.is_none() || editable) {
+        let key = format!("{}\u{1}{}\u{1}{}\u{1}{}\u{1}{}", n.window, n.path, n.class, n.view_id, if editable { "" } else { n.label() });
+        kept.push((key, Handle { index: n.index, editable, scrollable: n.has("scrollable"), area: n.area }, n.has("focused")));
+        nodes.push(node);
+    }
+    let mut handles = HashMap::new();
+    let mut focus = None;
+    let assigned = ids.sweep(kept.iter().map(|k| k.0.clone()).collect());
+    for ((node, (_, handle, focused)), id) in nodes.iter_mut().zip(kept).zip(assigned) {
+        node.id = id;
+        if focused && (focus.is_none() || handle.editable) {
             focus = Some(id);
         }
-        handles.insert(id, Handle { index: n.index, editable, scrollable: n.has("scrollable"), area: n.area });
-        nodes.push(node);
+        handles.insert(id, handle);
     }
 
     let own = raw["own_app_in_front"].as_bool().unwrap_or(false);
@@ -258,7 +306,7 @@ mod tests {
     use serde_json::json;
 
     fn n(id: u64, depth: u64, class: &str, text: &str, desc: &str, flags: &[&str]) -> Value {
-        json!({"id": id, "depth": depth, "window": 1, "class": class, "text": text, "desc": desc, "bounds": [0, 0, 100, 50], "flags": flags})
+        json!({"id": id, "depth": depth, "window": 1, "path": id.to_string(), "class": class, "text": text, "desc": desc, "bounds": [0, 0, 100, 50], "flags": flags})
     }
 
     #[test]
@@ -270,20 +318,32 @@ mod tests {
             n(3, 3, "android.widget.TextView", "Dark theme", "", &[]),
             n(4, 3, "android.widget.Switch", "", "", &["checkable", "checked", "clickable"]),
             n(5, 2, "android.widget.ImageButton", "", "Search settings", &["clickable"]),
+            n(10, 2, "android.view.View", "", "", &["clickable"]),
+            n(11, 3, "android.view.View", "", "Send SMS", &[]),
             {"id": 6, "depth": 2, "window": 1, "class": "android.widget.EditText", "text": "abc", "hint": "Search", "view_id": "com.android.settings:id/query", "bounds": [0, 0, 10, 10], "flags": ["editable", "focused", "clickable"]},
             n(7, 0, "android.widget.FrameLayout", "", "", &["system"]),
             n(8, 1, "android.widget.TextView", "12:00", "", &["system"]),
             n(9, 2, "android.widget.Button", "Gone", "", &["hidden", "clickable"]),
         ]});
-        let s = build(&raw, &[("com.android.settings".into(), "Settings".into())]);
+        let mut ids = Ids::default();
+        let s = build(&raw, &[("com.android.settings".into(), "Settings".into())], &mut ids);
         let text = view::render(&s.ui, 100);
         assert_eq!(
             text,
-            "window \"Settings\" app \"com.android.settings\"\n  list [scrollable]\n    text \"Dark theme\"\n    switch \"Dark theme\" [checked]\n    button \"Search settings\"\n    input \"Search\" value=\"abc\" [focused,editable]\n"
+            "window \"Settings\" app \"com.android.settings\"\n  list [scrollable]\n    text \"Dark theme\"\n    switch \"Dark theme\" [checked]\n    button \"Search settings\"\n    button \"Send SMS\"\n    input \"Search\" value=\"abc\" [focused,editable]\n"
         );
-        assert_eq!(s.ui.focus, Some(300_006));
-        assert_eq!(s.handles[&300_004].index, 4);
-        assert!(s.handles[&300_006].editable);
+        let id = |role: &str| s.ui.nodes.iter().find(|n| n.role == role).unwrap().id;
+        assert_eq!(s.ui.focus, Some(id("input")));
+        assert_eq!(s.handles[&id("switch")].index, 4);
+        assert!(s.handles[&id("input")].editable);
+        // The same screen read again keeps its ids; a changed label is a new node.
+        let again = build(&raw, &[], &mut ids);
+        assert_eq!(again.ui.nodes.iter().map(|n| n.id).collect::<Vec<_>>(), s.ui.nodes.iter().map(|n| n.id).collect::<Vec<_>>());
+        let mut changed = raw.clone();
+        changed["nodes"][5]["desc"] = json!("Close");
+        let third = build(&changed, &[], &mut ids);
+        assert!(!s.ui.nodes.iter().any(|n| n.id == third.ui.nodes.iter().find(|n| n.name == "Close").unwrap().id));
+        assert_eq!(third.ui.nodes.iter().find(|n| n.role == "switch").unwrap().id, id("switch"));
     }
 
     #[test]
@@ -292,7 +352,7 @@ mod tests {
             n(0, 0, "android.widget.FrameLayout", "", "", &["system"]),
             n(1, 1, "android.widget.TextView", "No notifications", "", &["system"]),
         ]});
-        let s = build(&raw, &[]);
+        let s = build(&raw, &[], &mut Ids::default());
         assert_eq!(s.ui.nodes.len(), 1);
         assert_eq!(s.ui.window.as_deref(), Some("com.android.systemui"));
     }
@@ -303,7 +363,7 @@ mod tests {
             {"id": 0, "depth": 0, "class": "android.widget.ImageView", "view_id": "a.b:id/menu", "bounds": [0, 0, 5, 5], "flags": ["clickable"]},
             {"id": 1, "depth": 0, "class": "android.widget.EditText", "text": "••••", "hint": "Password", "bounds": [0, 0, 5, 5], "flags": ["editable", "password"]},
         ]});
-        let s = build(&raw, &[]);
+        let s = build(&raw, &[], &mut Ids::default());
         assert_eq!(s.ui.nodes[0].name, "menu");
         assert_eq!(s.ui.nodes[0].role, "image");
         assert_eq!(s.ui.nodes[1].value, "");
