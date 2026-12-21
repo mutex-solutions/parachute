@@ -17,6 +17,9 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+/// The capture resampler, shared between the audio callback and the stop path.
+type SharedResampler = Arc<Mutex<Option<StreamResampler>>>;
+
 /// How long `open` waits for the stream to start.
 const READY_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -58,13 +61,11 @@ impl Mic {
         let (ready_tx, ready_rx) = channel::<Result<(String, u32)>>();
         let wanted = wanted.map(str::to_string);
         let handle = std::thread::spawn(move || {
-            let opened = (|| -> Result<(cpal::Stream, Arc<Mutex<Option<StreamResampler>>>, String, u32)> {
+            let opened = (|| -> Result<(cpal::Stream, SharedResampler, String, u32)> {
                 let host = cpal::default_host();
                 let device = match &wanted {
                     Some(w) => find_input(&host, w)?,
-                    None => host
-                        .default_input_device()
-                        .context("no default input device")?,
+                    None => host.default_input_device().context("no default input device")?,
                 };
                 let name = device.name().unwrap_or_else(|_| "?".into());
                 let supported = device.default_input_config()?;
@@ -154,7 +155,7 @@ fn input_stream<T>(
     device: &cpal::Device,
     config: &cpal::StreamConfig,
     channels: usize,
-    resampler: Arc<Mutex<Option<StreamResampler>>>,
+    resampler: SharedResampler,
     tx: Sender<Vec<i16>>,
 ) -> Result<cpal::Stream>
 where
@@ -194,13 +195,11 @@ pub struct Player {
 }
 
 impl Player {
-    /// Open the default output device. `first` is set when the first audible
-    /// sample reaches the device.
+    /// Open the default output device. `first` is set when an audible sample
+    /// reaches the device and it is unset.
     pub fn open(first: FirstSound) -> Result<Self> {
         let host = cpal::default_host();
-        let device = host
-            .default_output_device()
-            .context("no default output device")?;
+        let device = host.default_output_device().context("no default output device")?;
         let supported = device.default_output_config()?;
         let device_rate = supported.sample_rate().0;
         let channels = usize::from(supported.channels());
@@ -280,23 +279,22 @@ fn output_stream<T>(
 where
     T: SizedSample + FromSample<f32>,
 {
-    let mut marked = false;
     let stream = device.build_output_stream(
         config,
         move |data: &mut [T], _: &cpal::OutputCallbackInfo| {
             let mut b = buf.lock().ok();
+            let mut audible = false;
             for frame in data.chunks_mut(channels.max(1)) {
                 let v = b.as_mut().and_then(|b| b.pop_front()).unwrap_or(0.0);
-                if !marked && v != 0.0 {
-                    marked = true;
-                    if let Ok(mut f) = first.lock() {
-                        f.get_or_insert_with(Instant::now);
-                    }
-                }
+                audible |= v != 0.0;
                 let s = T::from_sample(v);
                 for out in frame.iter_mut() {
                     *out = s;
                 }
+            }
+            // try_lock: never block the audio thread; the next callback marks it.
+            if audible && let Ok(mut f) = first.try_lock() {
+                f.get_or_insert_with(Instant::now);
             }
         },
         |e| eprintln!("parachute: speaker stream error: {e}"),
@@ -318,4 +316,3 @@ pub fn input_names() -> Result<Vec<String>> {
         .map(|d| d.name().unwrap_or_else(|_| "?".into()))
         .collect())
 }
-

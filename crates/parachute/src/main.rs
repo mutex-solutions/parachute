@@ -4,6 +4,7 @@ use parachute_core::{Backend, view};
 use parachute_linux::LinuxBackend;
 use std::time::Instant;
 
+mod listen;
 mod mcp;
 
 #[derive(Parser)]
@@ -74,6 +75,48 @@ enum Cmd {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Listen for a spoken task, do it, and answer aloud. Run it again while it
+    /// records to stop the recording (toggle).
+    Listen {
+        /// One request, then exit (default: keep listening until a stop word or an empty toggle)
+        #[arg(long)]
+        once: bool,
+        /// Hear the request from a WAV file instead of the microphone (paced in real time)
+        #[arg(long, value_name = "FILE")]
+        audio: Option<std::path::PathBuf>,
+        /// Also play the WAV file aloud while it is heard (for demos)
+        #[arg(long, requires = "audio")]
+        play_audio: bool,
+        /// Push-to-talk hold: ignore the end-of-speech detector and record until `--stop`
+        #[arg(long)]
+        hold: bool,
+        /// Stop the recording of the running `parachute listen` (a key release), then exit
+        #[arg(long)]
+        stop: bool,
+        /// Microphone: a device name or part of one (default: the default input)
+        #[arg(long, env = "PARACHUTE_MIC")]
+        mic: Option<String>,
+        /// List the microphones and exit
+        #[arg(long)]
+        list_mics: bool,
+        /// Do not speak
+        #[arg(long)]
+        quiet: bool,
+        /// Model id (default: PARACHUTE_MODEL)
+        #[arg(long)]
+        model: Option<String>,
+        /// Approve risky actions (buy, send, delete...) without asking
+        #[arg(long)]
+        yes: bool,
+        #[arg(long, default_value_t = 12)]
+        max_turns: u32,
+        /// Print the view the model sees each turn
+        #[arg(short, long)]
+        verbose: bool,
+        /// Print the timings as JSON
+        #[arg(long)]
+        json: bool,
+    },
     /// Serve Parachute's tools to other agents over MCP (stdio)
     Mcp {
         /// Approve risky actions (buy, send, delete...) without asking; otherwise they are refused
@@ -86,6 +129,42 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
     if let Cmd::Mcp { yes } = cli.cmd {
         return mcp::serve(cli.platform, cli.serial, yes);
+    }
+    if let Cmd::Listen {
+        once,
+        audio,
+        play_audio,
+        hold,
+        stop,
+        mic,
+        list_mics,
+        quiet,
+        model,
+        yes,
+        max_turns,
+        verbose,
+        json,
+    } = cli.cmd
+    {
+        if cli.platform == Target::Android {
+            anyhow::bail!("parachute listen runs on the Linux desktop; Android has its own voice in the app");
+        }
+        let code = listen::run(listen::ListenArgs {
+            once,
+            audio,
+            play_audio,
+            hold,
+            stop,
+            mic,
+            list_mics,
+            quiet,
+            model,
+            yes,
+            max_turns,
+            verbose,
+            json,
+        })?;
+        std::process::exit(code);
     }
     if cli.platform == Target::Android {
         return android(cli.cmd, cli.serial.as_deref());
@@ -172,7 +251,7 @@ fn main() -> Result<()> {
         }
         Cmd::Terminal => parachute_linux::terminal::show()?,
         Cmd::Windows => print!("{}", mcp::linux_windows()?),
-        Cmd::Mcp { .. } => unreachable!("handled above"),
+        Cmd::Mcp { .. } | Cmd::Listen { .. } => unreachable!("handled above"),
     }
     Ok(())
 }
@@ -361,12 +440,12 @@ fn android(cmd: Cmd, serial: Option<&str>) -> Result<()> {
         }
         Cmd::Windows => print!("{}", mcp::android_apps(&b)),
         Cmd::Terminal => anyhow::bail!("there is no agent terminal on Android"),
-        Cmd::Mcp { .. } => unreachable!("handled in main"),
+        Cmd::Mcp { .. } | Cmd::Listen { .. } => unreachable!("handled in main"),
     }
     Ok(())
 }
 
-struct TtyApprover;
+pub(crate) struct TtyApprover;
 
 impl parachute_core::agent::policy::Approver for TtyApprover {
     fn approve(&mut self, what: &str) -> bool {

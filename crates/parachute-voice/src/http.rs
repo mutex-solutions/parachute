@@ -21,10 +21,7 @@ pub fn v1_url(base: &str, path: &str) -> String {
 /// True when `url` points at this computer or a private network, so audio sent
 /// there does not leave the LAN.
 pub fn stays_local(url: &str) -> bool {
-    let rest = url
-        .split_once("://")
-        .map(|(_, r)| r)
-        .unwrap_or(url);
+    let rest = url.split_once("://").map(|(_, r)| r).unwrap_or(url);
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
     let authority = authority.rsplit('@').next().unwrap_or(authority);
     let host = if let Some(v6) = authority.strip_prefix('[') {
@@ -119,17 +116,33 @@ mod tests {
 
     #[test]
     fn urls() {
-        for base in ["http://h:8000", "http://h:8000/", "http://h:8000/v1", "http://h:8000/v1/"] {
+        for base in [
+            "http://h:8000",
+            "http://h:8000/",
+            "http://h:8000/v1",
+            "http://h:8000/v1/",
+        ] {
             assert_eq!(v1_url(base, "audio/speech"), "http://h:8000/v1/audio/speech");
         }
     }
 
     #[test]
     fn locality() {
-        for u in ["http://127.0.0.1:8000", "http://localhost/v1", "http://192.168.100.178:9000", "http://10.1.2.3", "http://[::1]:80/x", "http://u:p@127.0.0.1"] {
+        for u in [
+            "http://127.0.0.1:8000",
+            "http://localhost/v1",
+            "http://192.168.100.178:9000",
+            "http://10.1.2.3",
+            "http://[::1]:80/x",
+            "http://u:p@127.0.0.1",
+        ] {
             assert!(stays_local(u), "{u}");
         }
-        for u in ["https://api.elevenlabs.io", "https://8.8.8.8", "https://example.com:443/v1"] {
+        for u in [
+            "https://api.elevenlabs.io",
+            "https://8.8.8.8",
+            "https://example.com:443/v1",
+        ] {
             assert!(!stays_local(u), "{u}");
         }
     }

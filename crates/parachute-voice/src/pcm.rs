@@ -13,8 +13,7 @@ pub fn rms_dbfs(samples: &[i16]) -> f32 {
     if samples.is_empty() {
         return -120.0;
     }
-    let acc: f64 = samples.iter().map(|&s| f64::from(s) * f64::from(s)).sum::<f64>()
-        / samples.len() as f64;
+    let acc: f64 = samples.iter().map(|&s| f64::from(s) * f64::from(s)).sum::<f64>() / samples.len() as f64;
     if acc <= 0.0 {
         return -120.0;
     }

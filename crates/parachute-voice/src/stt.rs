@@ -165,16 +165,15 @@ pub fn from_lookup(lookup: Lookup) -> Result<Arc<dyn Stt>> {
         Some(c) => c.to_lowercase(),
         None if get(lookup, "SPEECH_BASE_URL").is_some() => "local".into(),
         None if get(lookup, "ELEVENLABS_API_KEY").is_some() => "elevenlabs".into(),
-        None => bail!(
-            "no speech-to-text configured: set SPEECH_BASE_URL (local server) or ELEVENLABS_API_KEY"
-        ),
+        None => {
+            bail!("no speech-to-text configured: set SPEECH_BASE_URL (local server) or ELEVENLABS_API_KEY")
+        }
     };
     let model = get(lookup, "PARACHUTE_STT_MODEL");
     let language = get(lookup, "PARACHUTE_STT_LANGUAGE");
     match choice.as_str() {
         "local" | "openai" => {
-            let base = get(lookup, "SPEECH_BASE_URL")
-                .context("PARACHUTE_STT=local needs SPEECH_BASE_URL")?;
+            let base = get(lookup, "SPEECH_BASE_URL").context("PARACHUTE_STT=local needs SPEECH_BASE_URL")?;
             let mut s = OpenAiStt::new(
                 &base,
                 get(lookup, "SPEECH_API_KEY"),
@@ -217,7 +216,10 @@ mod tests {
 
     #[test]
     fn choice_from_environment() {
-        let m = map(&[("SPEECH_BASE_URL", "http://127.0.0.1:9"), ("ELEVENLABS_API_KEY", "k")]);
+        let m = map(&[
+            ("SPEECH_BASE_URL", "http://127.0.0.1:9"),
+            ("ELEVENLABS_API_KEY", "k"),
+        ]);
         let s = from_lookup(&|k| m.get(k).cloned()).unwrap();
         assert_eq!(s.name(), "local");
         assert!(s.stays_local());

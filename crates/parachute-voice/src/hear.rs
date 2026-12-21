@@ -125,11 +125,11 @@ pub fn hear(
             last_voiced = vad.last_voiced;
             speech_end = Some(Instant::now());
         }
-        if let Some(reason) = vad_end {
-            if opts.vad_end {
-                break Ended::Vad(reason);
-            }
-            // Push-to-talk: the key decides; keep listening for more speech.
+        // Push-to-talk (vad_end off): the key decides; keep listening for more speech.
+        if let Some(reason) = vad_end
+            && opts.vad_end
+        {
+            break Ended::Vad(reason);
         }
         let secs = rec.len() as f32 / RATE as f32;
         if secs >= opts.max_s {

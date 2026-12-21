@@ -119,6 +119,12 @@ impl Speaker {
     pub fn first_sound(&self) -> Option<Instant> {
         self.first.lock().ok().and_then(|f| *f)
     }
+
+    /// [`first_sound`](Self::first_sound), and re-arm it for the next phrase.
+    /// Call after [`wait`](Self::wait) so nothing is playing.
+    pub fn take_first_sound(&self) -> Option<Instant> {
+        self.first.lock().ok().and_then(|mut f| f.take())
+    }
 }
 
 impl Drop for Speaker {

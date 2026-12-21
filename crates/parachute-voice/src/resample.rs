@@ -54,19 +54,15 @@ impl StreamResampler {
     /// pass-through that copies rather than converting.
     pub fn new(from_rate: u32, to_rate: u32) -> Result<Self, String> {
         if from_rate == 0 || to_rate == 0 {
-            return Err(format!(
-                "invalid sample rates: {} -> {}",
-                from_rate, to_rate
-            ));
+            return Err(format!("invalid sample rates: {} -> {}", from_rate, to_rate));
         }
 
         let inner = if from_rate == to_rate {
             None
         } else {
             Some(
-                FftFixedIn::<f32>::new(from_rate as usize, to_rate as usize, CHUNK, 1, 1).map_err(
-                    |e| format!("could not build resampler {from_rate} -> {to_rate}: {e}"),
-                )?,
+                FftFixedIn::<f32>::new(from_rate as usize, to_rate as usize, CHUNK, 1, 1)
+                    .map_err(|e| format!("could not build resampler {from_rate} -> {to_rate}: {e}"))?,
             )
         };
 

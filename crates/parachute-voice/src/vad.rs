@@ -69,8 +69,14 @@ pub enum EndReason {
 /// What a [`Vad::feed`] call found. Offsets count samples since the stream start.
 #[derive(Debug, Clone, PartialEq)]
 pub enum VadEvent {
-    Start { at: u64 },
-    End { at: u64, reason: EndReason, pcm: Vec<i16> },
+    Start {
+        at: u64,
+    },
+    End {
+        at: u64,
+        reason: EndReason,
+        pcm: Vec<i16>,
+    },
 }
 
 /// One stream's detector. Feed it every sample in order.
@@ -175,14 +181,13 @@ impl Vad {
             self.silent += n;
         }
         self.track_steady(db, voiced, n);
-        let escaped = self.cfg.noise_escape_ms > 0
-            && self.steady >= self.ms_to_samples(self.cfg.noise_escape_ms);
+        let escaped =
+            self.cfg.noise_escape_ms > 0 && self.steady >= self.ms_to_samples(self.cfg.noise_escape_ms);
         if escaped {
             // That steady sound is the room now: the next request has to rise above it.
             self.noise_db = self.noise_db.max(self.steady_hi);
         }
-        let too_long =
-            self.buf.len() as f32 / self.cfg.rate as f32 >= self.cfg.max_utterance_s;
+        let too_long = self.buf.len() as f32 / self.cfg.rate as f32 >= self.cfg.max_utterance_s;
         let reason = if self.silent >= self.ms_to_samples(self.cfg.hangover_ms) {
             EndReason::Silence
         } else if escaped {
@@ -275,7 +280,7 @@ pub(crate) mod tests {
         let speech_end = 16 * 1500;
         let after = (at as i64 - speech_end) / 16;
         assert!((500..=540).contains(&after), "ended {after} ms after speech");
-        assert_eq!(vad.last_voiced as i64, speech_end as i64 - (speech_end as i64 % 480));
+        assert_eq!(vad.last_voiced as i64, speech_end - speech_end % 480);
         assert!(pcm.len() > 16 * 1200);
     }
 

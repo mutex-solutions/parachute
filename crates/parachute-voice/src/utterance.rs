@@ -98,24 +98,85 @@ fn norm(text: &str) -> String {
 
 const STOP_WORDS: &[&str] = &[
     // English
-    "stop", "stop it", "stop now", "stop that", "stop stop", "cancel", "cancel that",
-    "cancel it", "abort", "halt", "never mind", "nevermind", "freeze",
+    "stop",
+    "stop it",
+    "stop now",
+    "stop that",
+    "stop stop",
+    "cancel",
+    "cancel that",
+    "cancel it",
+    "abort",
+    "halt",
+    "never mind",
+    "nevermind",
+    "freeze",
     // French
-    "arrête", "arrete", "arrêtez", "arretez", "arrête-toi", "arrête toi", "arrête ça",
-    "stoppe", "annule", "annuler",
+    "arrête",
+    "arrete",
+    "arrêtez",
+    "arretez",
+    "arrête-toi",
+    "arrête toi",
+    "arrête ça",
+    "stoppe",
+    "annule",
+    "annuler",
     // Spanish, Portuguese
-    "para", "pare", "detente", "alto", "cancela", "basta", "parar",
+    "para",
+    "pare",
+    "detente",
+    "alto",
+    "cancela",
+    "basta",
+    "parar",
     // German
-    "stopp", "abbrechen", "aufhören", "hör auf",
+    "stopp",
+    "abbrechen",
+    "aufhören",
+    "hör auf",
     // Arabic
-    "توقف", "وقف", "قف", "أوقف", "اوقف", "كفى", "إلغاء", "الغاء", "ألغ", "الغ",
+    "توقف",
+    "وقف",
+    "قف",
+    "أوقف",
+    "اوقف",
+    "كفى",
+    "إلغاء",
+    "الغاء",
+    "ألغ",
+    "الغ",
     // Hindi, Chinese, Japanese, Korean, Russian
-    "रुको", "बंद करो", "रुक जाओ", "停", "停止", "停下", "别动", "取消", "止めて", "やめて",
-    "ストップ", "止まれ", "멈춰", "그만", "정지", "стоп", "остановись", "хватит", "отмена",
+    "रुको",
+    "बंद करो",
+    "रुक जाओ",
+    "停",
+    "停止",
+    "停下",
+    "别动",
+    "取消",
+    "止めて",
+    "やめて",
+    "ストップ",
+    "止まれ",
+    "멈춰",
+    "그만",
+    "정지",
+    "стоп",
+    "остановись",
+    "хватит",
+    "отмена",
 ];
 
 const POLITE: &[&str] = &[
-    "hey", "ok", "okay", "please", "parachute", "s'il te plait", "por favor", "bitte",
+    "hey",
+    "ok",
+    "okay",
+    "please",
+    "parachute",
+    "s'il te plait",
+    "por favor",
+    "bitte",
     "من فضلك",
 ];
 
@@ -174,10 +235,25 @@ mod tests {
 
     #[test]
     fn stop_words_are_whole_utterances() {
-        for s in ["Stop.", "stop stop", "Okay, cancel that!", "Never mind", "Arrête !", "停止。", "Stop, please", "hey parachute stop"] {
+        for s in [
+            "Stop.",
+            "stop stop",
+            "Okay, cancel that!",
+            "Never mind",
+            "Arrête !",
+            "停止。",
+            "Stop, please",
+            "hey parachute stop",
+        ] {
             assert!(is_stop(s), "{s}");
         }
-        for s in ["stop the timer", "cancel my meeting", "open the files app", "", "[BLANK_AUDIO]"] {
+        for s in [
+            "stop the timer",
+            "cancel my meeting",
+            "open the files app",
+            "",
+            "[BLANK_AUDIO]",
+        ] {
             assert!(!is_stop(s), "{s}");
         }
     }

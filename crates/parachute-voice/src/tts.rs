@@ -115,13 +115,14 @@ impl Tts for OpenAiTts {
     }
 
     fn id(&self) -> String {
-        format!("openai|{}|{}|{}|{}", self.base_url, self.model, self.voice, self.pcm_rate)
+        format!(
+            "openai|{}|{}|{}|{}",
+            self.base_url, self.model, self.voice, self.pcm_rate
+        )
     }
 
     fn speak(&self, text: &str, out: Sink) -> Result<()> {
-        let mut req = self
-            .agent
-            .post(&http::v1_url(&self.base_url, "audio/speech"));
+        let mut req = self.agent.post(&http::v1_url(&self.base_url, "audio/speech"));
         if let Some(key) = &self.api_key {
             req = req.set("Authorization", &format!("Bearer {key}"));
         }
@@ -212,8 +213,10 @@ impl CachedTts {
     }
 
     fn path(&self, text: &str) -> PathBuf {
-        self.dir
-            .join(format!("{:016x}.pcm", fnv(&format!("{}\n{text}", self.inner.id()))))
+        self.dir.join(format!(
+            "{:016x}.pcm",
+            fnv(&format!("{}\n{text}", self.inner.id()))
+        ))
     }
 }
 
@@ -284,8 +287,7 @@ pub fn from_lookup(lookup: Lookup) -> Result<Option<Arc<dyn Tts>>> {
     match choice.as_str() {
         "off" | "none" => Ok(None),
         "local" | "openai" => {
-            let base = get(lookup, "SPEECH_BASE_URL")
-                .context("PARACHUTE_TTS=local needs SPEECH_BASE_URL")?;
+            let base = get(lookup, "SPEECH_BASE_URL").context("PARACHUTE_TTS=local needs SPEECH_BASE_URL")?;
             let mut t = OpenAiTts::new(
                 &base,
                 get(lookup, "SPEECH_API_KEY"),
@@ -380,7 +382,10 @@ mod tests {
         assert!(first.unwrap() < Duration::from_millis(300), "{first:?}");
         assert!(start.elapsed() >= Duration::from_millis(450));
         let req = seen.join().unwrap().remove(0);
-        assert!(req.head.starts_with("POST /v1/text-to-speech/v1/stream?output_format=pcm_16000 "));
+        assert!(
+            req.head
+                .starts_with("POST /v1/text-to-speech/v1/stream?output_format=pcm_16000 ")
+        );
         let body: serde_json::Value = serde_json::from_slice(&req.body).unwrap();
         assert_eq!(body["model_id"], "eleven_flash_v2_5");
     }
@@ -392,7 +397,10 @@ mod tests {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../target/test-tmp")
             .join(format!("tts-cache-{}", std::process::id()));
-        let cached = CachedTts { inner, dir: dir.clone() };
+        let cached = CachedTts {
+            inner,
+            dir: dir.clone(),
+        };
         for _ in 0..2 {
             let mut n = 0;
             cached

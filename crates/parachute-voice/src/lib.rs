@@ -56,7 +56,10 @@ mod tests {
 
     #[test]
     fn answers_are_shortened_for_speech() {
-        assert_eq!(spoken("Done. The folder is open. It has 3 files.", 200), "Done. The folder is open.");
+        assert_eq!(
+            spoken("Done. The folder is open. It has 3 files.", 200),
+            "Done. The folder is open."
+        );
         assert_eq!(spoken("one two three four", 9), "one two");
         assert_eq!(spoken("  Opened   Downloads  ", 200), "Opened Downloads");
     }

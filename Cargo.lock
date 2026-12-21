@@ -1267,6 +1267,7 @@ dependencies = [
  "parachute-android",
  "parachute-core",
  "parachute-linux",
+ "parachute-voice",
  "rmcp",
  "schemars",
  "serde",
