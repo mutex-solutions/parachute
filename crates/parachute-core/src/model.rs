@@ -47,6 +47,10 @@ pub struct Ui {
     pub files: BTreeSet<String>,
     /// Recent output of the agent's terminal session, if the platform has one.
     pub terminal: Option<String>,
+    /// Extra facts about the window from the platform, shown on the window
+    /// line, e.g. a terminal's tty, foreground command and cwd, or a note
+    /// that the tree was cut off at its deadline.
+    pub context: Option<String>,
 }
 
 impl Ui {

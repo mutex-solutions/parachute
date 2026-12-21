@@ -370,7 +370,7 @@ impl Atspi {
             nodes.push(Node { id, role, name: raw.name.trim().to_string(), value, states, depth });
         }
         Ok((
-            Ui { window: Some(title), app: None, focus, nodes, unavailable: false, files: BTreeSet::new(), terminal: None },
+            Ui { window: Some(title), app: None, focus, nodes, unavailable: false, files: BTreeSet::new(), terminal: None, context: None },
             Some(app_name),
         ))
     }
