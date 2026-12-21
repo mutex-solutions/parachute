@@ -11,6 +11,16 @@ use jni::sys::jstring;
 use parachute_core::{Backend, Program, Session, view};
 use serde_json::{Value, json};
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+/// The task in flight: its id (chosen by the app) and its stop flag.
+static RUNNING: Mutex<Option<(i64, Arc<AtomicBool>)>> = Mutex::new(None);
+
+fn running() -> std::sync::MutexGuard<'static, Option<(i64, Arc<AtomicBool>)>> {
+    // The guarded value is a plain pair, so a poisoned lock is still usable.
+    RUNNING.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 struct Jni<'a, 'l> {
     env: &'a mut JNIEnv<'l>,
@@ -54,7 +64,8 @@ impl Transport for Jni<'_, '_> {
     }
 }
 
-/// Requests: {"op":"tree","limit":300} | {"op":"do","program":{...}} | {"op":"call","method":"...","args":{...}}.
+/// Requests: {"op":"tree","limit":300} | {"op":"do","program":{...}} | {"op":"call","method":"...","args":{...}}
+/// | {"op":"task","id":1,"task":"...","settings":{...}} | {"op":"test_model","settings":{...}}.
 fn run(transport: Jni, request: &str) -> Value {
     let req: Value = match serde_json::from_str(request) {
         Ok(v) => v,
@@ -90,6 +101,14 @@ fn run(transport: Jni, request: &str) -> Value {
                 Err(e) => json!({"ok": false, "error": e.text()}),
             }
         }
+        "task" => {
+            let cancel = Arc::new(AtomicBool::new(false));
+            *running() = Some((req["id"].as_i64().unwrap_or(0), Arc::clone(&cancel)));
+            let out = crate::ondevice::run_task(transport, &req, cancel);
+            *running() = None;
+            out
+        }
+        "test_model" => crate::ondevice::test_model(&req),
         other => json!({"ok": false, "error": format!("unknown op {other:?}")}),
     }
 }
@@ -102,6 +121,20 @@ pub extern "system" fn Java_dev_parachute_android_Core_nativeVersion<'l>(
     env.new_string(concat!("parachute-android ", env!("CARGO_PKG_VERSION")))
         .map(|s| s.into_raw())
         .unwrap_or(std::ptr::null_mut())
+}
+
+/// Stops task `id` if it is the one running. Safe from any thread; returns at once.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_parachute_android_Core_nativeCancel<'l>(
+    _env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    id: jni::sys::jlong,
+) {
+    if let Some((running_id, cancel)) = running().as_ref()
+        && *running_id == id
+    {
+        cancel.store(true, Ordering::Relaxed);
+    }
 }
 
 #[unsafe(no_mangle)]

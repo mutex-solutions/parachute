@@ -10,6 +10,7 @@
 pub mod adb;
 #[cfg(target_os = "android")]
 mod jni_shell;
+pub mod ondevice;
 pub mod tree;
 
 use parachute_core::{Action, Backend, DispatchError, Effect, Ui};
@@ -468,7 +469,7 @@ impl<T: Transport> parachute_core::agent::Platform for AndroidPlatform<T> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use parachute_core::{Program, Session};
     use std::cell::RefCell;
@@ -476,15 +477,17 @@ mod tests {
 
     /// A phone with one screen: Settings' Display page with a Dark theme switch and a search field.
     #[derive(Default)]
-    struct Phone {
+    pub(crate) struct Phone {
         generation: u64,
-        dark: bool,
+        pub(crate) dark: bool,
         query: String,
-        calls: Vec<String>,
+        pub(crate) calls: Vec<String>,
+        /// What the user answers when asked about a risky step.
+        pub(crate) approve: bool,
     }
 
     #[derive(Clone, Default)]
-    struct Fake(Rc<RefCell<Phone>>);
+    pub(crate) struct Fake(pub(crate) Rc<RefCell<Phone>>);
 
     impl Transport for Fake {
         fn call(&mut self, method: &str, args: Value) -> Result<Value, CallError> {
@@ -532,6 +535,7 @@ mod tests {
                     Err(CallError::Refused("no field has input focus".into()))
                 }
                 "settle" => Ok(json!({"how": "quiet"})),
+                "approve" => Ok(json!({"approved": p.approve})),
                 _ => Ok(json!({"done": true})),
             }
         }
@@ -619,6 +623,7 @@ mod tests {
             inner: &mut platform,
             approver: &mut deny,
             refused: Vec::new(),
+            cancel: None,
         };
         assert!(Session::new(&program, &mut guarded).run().is_err());
         assert_eq!(guarded.refused, vec!["click \"Call\"".to_string()]);

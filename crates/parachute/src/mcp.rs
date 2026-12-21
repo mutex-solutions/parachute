@@ -285,6 +285,7 @@ fn run_program<P: Platform + ?Sized>(p: &mut P, program: &Program, yes: bool) ->
         inner: p,
         approver,
         refused: Vec::new(),
+        cancel: None,
     };
     let t = std::time::Instant::now();
     let mut session = Session::new(program, guarded);

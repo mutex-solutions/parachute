@@ -1,0 +1,470 @@
+//! On-device mode: a whole task run inside the app, with the model settings the app
+//! passes per task. There are no environment variables on Android.
+//!
+//! The same [`Transport`] that carries the device methods also carries two calls back
+//! to the app: `progress {line}` for the live log and `approve {what}` for a risky step,
+//! which blocks until the user has answered on screen.
+use crate::{AndroidPlatform, CallError, Transport};
+use parachute_core::agent::decider::{Chain, Decider, Jev, ModelDecider};
+use parachute_core::agent::model::{Api, HttpModel, Model, Msg, Reply};
+use parachute_core::agent::policy::Approver;
+use parachute_core::agent::{self, Options};
+use serde_json::{Value, json};
+use std::cell::RefCell;
+use std::net::IpAddr;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
+use std::time::Duration;
+
+/// Model settings for one task, as the app's settings screen stores them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Settings {
+    pub api: Api,
+    pub base_url: String,
+    pub key: String,
+    pub model: String,
+    /// A faster model for the final "is it done?" check.
+    pub check_model: Option<String>,
+    /// TypeSafe Jev key; Jev is then the first done-checker.
+    pub jev_key: Option<String>,
+}
+
+fn text(v: &Value, name: &str) -> Option<String> {
+    v[name]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+}
+
+impl Settings {
+    /// Reads `{"api","base_url","key","model","check_model","jev_key"}`. The error names
+    /// the setting that is missing or wrong and never contains a key.
+    pub fn parse(v: &Value) -> Result<Self, String> {
+        let api = match text(v, "api").as_deref() {
+            Some("anthropic") | None => Api::Anthropic,
+            Some("openai") => Api::OpenAi,
+            Some(other) => return Err(format!("API kind must be anthropic or openai, not {other:?}")),
+        };
+        let base_url = text(v, "base_url").unwrap_or_else(|| {
+            match api {
+                Api::Anthropic => "https://api.anthropic.com",
+                Api::OpenAi => "https://api.openai.com",
+            }
+            .into()
+        });
+        check_url(&base_url)?;
+        Ok(Self {
+            api,
+            base_url,
+            key: text(v, "key").ok_or("no API key: enter it in Settings")?,
+            model: text(v, "model").ok_or("no model: enter it in Settings")?,
+            check_model: text(v, "check_model"),
+            jev_key: text(v, "jev_key"),
+        })
+    }
+}
+
+/// The host part of an http(s) URL, without port, brackets or user info.
+fn host_of(url: &str) -> Option<(&str, &str)> {
+    let (scheme, rest) = url.split_once("://")?;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    if authority.contains('@') {
+        return None;
+    }
+    let host = match authority.strip_prefix('[') {
+        Some(v6) => v6.split_once(']')?.0,
+        None => authority.rsplit_once(':').map_or(authority, |(h, _)| h),
+    };
+    (!host.is_empty()).then_some((scheme, host))
+}
+
+/// Plain http is for the user's own network only: this phone, a LAN or a tailnet. Anything public needs https.
+pub fn cleartext_allowed(host: &str) -> bool {
+    let host = host.to_ascii_lowercase();
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        return match ip {
+            IpAddr::V4(a) => {
+                let o = a.octets();
+                a.is_private()
+                    || a.is_loopback()
+                    || a.is_link_local()
+                    || (o[0] == 100 && (64..128).contains(&o[1]))
+            }
+            IpAddr::V6(a) => {
+                let first = a.segments()[0];
+                a.is_loopback() || first & 0xfe00 == 0xfc00 || first & 0xffc0 == 0xfe80
+            }
+        };
+    }
+    host == "localhost"
+        || !host.contains('.')
+        || [".local", ".lan", ".internal", ".home.arpa", ".ts.net"]
+            .iter()
+            .any(|s| host.ends_with(s))
+}
+
+/// Accepts https anywhere and http only where [`cleartext_allowed`] holds.
+pub fn check_url(url: &str) -> Result<(), String> {
+    match host_of(url) {
+        Some(("https", _)) => Ok(()),
+        Some(("http", host)) if cleartext_allowed(host) => Ok(()),
+        Some(("http", host)) => Err(format!(
+            "plain http is only allowed for hosts on your own network; use https for {host}"
+        )),
+        _ => Err("the base URL must look like https://host or http://lan-host:port".into()),
+    }
+}
+
+/// One transport shared by the platform, the log and the approver. The agent loop is single-threaded,
+/// so the borrows never overlap.
+pub struct Shared<T>(Rc<RefCell<T>>);
+
+impl<T> Shared<T> {
+    pub fn new(transport: T) -> Self {
+        Self(Rc::new(RefCell::new(transport)))
+    }
+}
+
+impl<T> Clone for Shared<T> {
+    fn clone(&self) -> Self {
+        Self(Rc::clone(&self.0))
+    }
+}
+
+impl<T: Transport> Transport for Shared<T> {
+    fn call(&mut self, method: &str, args: Value) -> Result<Value, CallError> {
+        self.0.borrow_mut().call(method, args)
+    }
+}
+
+/// Asks the user in the app. No answer, a lost call or a stopped run all mean no.
+struct AskUser<T> {
+    transport: Shared<T>,
+    cancel: Arc<AtomicBool>,
+}
+
+impl<T: Transport> Approver for AskUser<T> {
+    fn approve(&mut self, what: &str) -> bool {
+        if self.cancel.load(Ordering::Relaxed) {
+            return false;
+        }
+        self.transport
+            .call("approve", json!({"what": what}))
+            .is_ok_and(|v| v["approved"].as_bool() == Some(true))
+            && !self.cancel.load(Ordering::Relaxed)
+    }
+}
+
+/// A model whose call returns as soon as the run is stopped. The HTTP request itself cannot be
+/// interrupted, so it finishes on its own thread and its answer is dropped.
+pub struct Interruptible {
+    pub inner: Arc<dyn Model + Send + Sync>,
+    pub cancel: Arc<AtomicBool>,
+}
+
+impl Model for Interruptible {
+    fn name(&self) -> String {
+        self.inner.name()
+    }
+
+    fn complete(&self, system: &str, messages: &[Msg]) -> anyhow::Result<Reply> {
+        let (tx, rx) = mpsc::channel();
+        let (inner, system, messages) = (Arc::clone(&self.inner), system.to_string(), messages.to_vec());
+        std::thread::Builder::new()
+            .name("parachute-model".into())
+            .spawn(move || {
+                // The receiver is gone after a stop; nothing to do with the answer then.
+                let _ = tx.send(inner.complete(&system, &messages));
+            })?;
+        loop {
+            match rx.recv_timeout(Duration::from_millis(50)) {
+                Ok(reply) => return reply,
+                Err(mpsc::RecvTimeoutError::Timeout) if self.cancel.load(Ordering::Relaxed) => {
+                    anyhow::bail!("{}", agent::STOPPED)
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => (),
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    anyhow::bail!("the model call ended without an answer")
+                }
+            }
+        }
+    }
+}
+
+/// Runs the shared agent loop on the phone with the given model and checker.
+/// Returns `{"ok":true,"outcome":{...}}`, or `{"ok":false,"error":"..."}` when the run could not start.
+pub fn run<T: Transport>(
+    transport: T,
+    task: &str,
+    model: &dyn Model,
+    decider: &mut dyn Decider,
+    opts: &Options,
+) -> Value {
+    let shared = Shared::new(transport);
+    let mut platform = AndroidPlatform::new(shared.clone());
+    if let Some(e) = &platform.read_error {
+        return json!({"ok": false, "error": e});
+    }
+    let mut approver = AskUser {
+        transport: shared.clone(),
+        cancel: opts.cancel.clone().unwrap_or_default(),
+    };
+    let mut progress = shared;
+    let outcome = agent::run_task(
+        &mut platform,
+        model,
+        decider,
+        &mut approver,
+        task,
+        opts,
+        &mut |line| {
+            // The log is best effort; a lost line must not end the run.
+            let _ = progress.call("progress", json!({"line": line}));
+        },
+    );
+    json!({"ok": true, "outcome": outcome})
+}
+
+fn http(s: &Settings, model: &str, cancel: &Arc<AtomicBool>) -> Interruptible {
+    Interruptible {
+        inner: Arc::new(HttpModel::new(s.api, &s.base_url, &s.key, model)),
+        cancel: Arc::clone(cancel),
+    }
+}
+
+/// `{"op":"task","task":"...","settings":{...},"max_turns":12}`: builds the model clients from the
+/// settings and runs the task to the end, or until `cancel` is set.
+pub fn run_task<T: Transport>(transport: T, request: &Value, cancel: Arc<AtomicBool>) -> Value {
+    let settings = match Settings::parse(&request["settings"]) {
+        Ok(s) => s,
+        Err(e) => return json!({"ok": false, "error": e}),
+    };
+    let Some(task) = text(request, "task") else {
+        return json!({"ok": false, "error": "no task"});
+    };
+    let model = http(&settings, &settings.model, &cancel);
+    let check_model = settings
+        .check_model
+        .as_deref()
+        .map(|m| http(&settings, m, &cancel));
+    let mut jev = settings.jev_key.as_ref().map(|key| Jev {
+        key: key.clone(),
+        model: "jev-latest".into(),
+    });
+    let mut model_decider = ModelDecider {
+        model: check_model.as_ref().map_or(&model as &dyn Model, |m| m),
+    };
+    let mut deciders: Vec<&mut dyn Decider> = Vec::new();
+    if let Some(j) = jev.as_mut() {
+        deciders.push(j);
+    }
+    deciders.push(&mut model_decider);
+    let mut chain = Chain { deciders };
+    let opts = Options {
+        max_turns: request["max_turns"]
+            .as_u64()
+            .map_or(12, |n| n.clamp(1, 40) as u32),
+        cancel: Some(cancel),
+        ..Options::default()
+    };
+    run(transport, &task, &model, &mut chain, &opts)
+}
+
+/// `{"op":"test_model","settings":{...}}`: one tiny model call, for the settings screen's Test button.
+pub fn test_model(request: &Value) -> Value {
+    let settings = match Settings::parse(&request["settings"]) {
+        Ok(s) => s,
+        Err(e) => return json!({"ok": false, "error": e}),
+    };
+    let model = HttpModel::new(settings.api, &settings.base_url, &settings.key, &settings.model);
+    let msg = Msg {
+        user: true,
+        text: "Reply with the single word OK.".into(),
+    };
+    match model.complete("You are a connection test.", &[msg]) {
+        Ok(r) => json!({"ok": true, "ms": r.ms, "reply": r.text.chars().take(80).collect::<String>()}),
+        Err(e) => json!({"ok": false, "error": format!("{e:#}")}),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tests::Fake;
+    use parachute_core::agent::decider::Offline;
+    use std::sync::Mutex;
+
+    /// Answers with the next scripted reply; the last one repeats.
+    struct Scripted(Mutex<Vec<&'static str>>);
+
+    impl Model for Scripted {
+        fn name(&self) -> String {
+            "scripted".into()
+        }
+        fn complete(&self, _: &str, _: &[Msg]) -> anyhow::Result<Reply> {
+            let mut replies = self.0.lock().map_err(|_| anyhow::anyhow!("poisoned"))?;
+            let text = if replies.len() > 1 {
+                replies.remove(0)
+            } else {
+                replies[0]
+            };
+            Ok(Reply {
+                text: text.into(),
+                ms: 7,
+                ..Reply::default()
+            })
+        }
+    }
+
+    const DARK: &str = r#"{"note":"turn on dark theme","program":{"version":1,"steps":[{"act":{"window":"com.android.settings","target":{"role":"switch","name":"Dark theme"},"action":"click"}}],"goal":{"exists":{"role":"switch","name":"Dark theme","state":"checked"}}},"finishes_task":true}"#;
+    const CALL: &str = r#"{"note":"press call","program":{"version":1,"steps":[{"act":{"window":"com.android.settings","target":{"role":"button","name":"Call"},"action":"click"}}],"goal":{"window":"com.android.settings"}},"finishes_task":true}"#;
+
+    fn calls(phone: &Fake, method: &str) -> usize {
+        phone
+            .0
+            .borrow()
+            .calls
+            .iter()
+            .filter(|c| c.starts_with(method))
+            .count()
+    }
+
+    #[test]
+    fn a_task_runs_in_the_app_and_reports_progress_and_timing() {
+        let phone = Fake::default();
+        let model = Scripted(Mutex::new(vec![DARK]));
+        let out = run(
+            phone.clone(),
+            "Turn on Dark theme",
+            &model,
+            &mut Offline,
+            &Options::default(),
+        );
+        assert_eq!(out["ok"], true, "{out}");
+        assert_eq!(out["outcome"]["ok"], true, "{out}");
+        assert_eq!(out["outcome"]["model_calls_ms"], json!([7]));
+        assert_eq!(
+            out["outcome"]["turns"][0]["actions"].as_array().map(Vec::len),
+            Some(1)
+        );
+        assert!(phone.0.borrow().dark);
+        assert!(calls(&phone, "progress") >= 2);
+        assert_eq!(calls(&phone, "approve"), 0);
+    }
+
+    #[test]
+    fn a_risky_tap_asks_the_user_and_is_not_made_without_a_yes() {
+        for approved in [false, true] {
+            let phone = Fake::default();
+            phone.0.borrow_mut().approve = approved;
+            let model = Scripted(Mutex::new(vec![CALL]));
+            let out = run(phone.clone(), "Call", &model, &mut Offline, &Options::default());
+            assert_eq!(calls(&phone, "approve"), 1);
+            assert_eq!(calls(&phone, "click"), usize::from(approved));
+            assert_eq!(out["outcome"]["ok"], approved, "{out}");
+        }
+    }
+
+    #[test]
+    fn stop_ends_the_run_before_the_next_effect() {
+        let phone = Fake::default();
+        let cancel = Arc::new(AtomicBool::new(true));
+        let model = Scripted(Mutex::new(vec![DARK]));
+        let opts = Options {
+            cancel: Some(cancel),
+            ..Options::default()
+        };
+        let out = run(phone.clone(), "Turn on Dark theme", &model, &mut Offline, &opts);
+        assert_eq!(out["outcome"]["summary"], agent::STOPPED);
+        assert_eq!(out["outcome"]["ok"], false);
+        assert_eq!(calls(&phone, "click"), 0);
+    }
+
+    #[test]
+    fn a_stopped_model_call_returns_at_once() {
+        struct Slow;
+        impl Model for Slow {
+            fn name(&self) -> String {
+                "slow".into()
+            }
+            fn complete(&self, _: &str, _: &[Msg]) -> anyhow::Result<Reply> {
+                std::thread::sleep(Duration::from_secs(5));
+                Ok(Reply::default())
+            }
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        let model = Interruptible {
+            inner: Arc::new(Slow),
+            cancel: Arc::clone(&cancel),
+        };
+        let stopper = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            cancel.store(true, Ordering::Relaxed);
+        });
+        let start = std::time::Instant::now();
+        assert!(model.complete("s", &[]).is_err());
+        assert!(start.elapsed() < Duration::from_secs(1));
+        stopper.join().ok();
+    }
+
+    #[test]
+    fn settings_need_a_key_and_a_model_and_refuse_public_cleartext() {
+        let ok = json!({"api": "anthropic", "base_url": "http://10.100.10.12:8317", "key": "k", "model": "m", "check_model": " "});
+        let s = Settings::parse(&ok).unwrap();
+        assert_eq!((s.api, s.check_model, s.jev_key), (Api::Anthropic, None, None));
+        assert_eq!(
+            Settings::parse(&json!({"api": "openai", "key": "k", "model": "m"}))
+                .unwrap()
+                .base_url,
+            "https://api.openai.com"
+        );
+        assert!(
+            Settings::parse(&json!({"key": "k"}))
+                .unwrap_err()
+                .contains("model")
+        );
+        assert!(
+            Settings::parse(&json!({"model": "m"}))
+                .unwrap_err()
+                .contains("key")
+        );
+        assert!(Settings::parse(&json!({"api": "x", "key": "k", "model": "m"})).is_err());
+        let public = json!({"base_url": "http://api.example.com", "key": "sk-secret", "model": "m"});
+        let e = Settings::parse(&public).unwrap_err();
+        assert!(e.contains("https") && !e.contains("sk-secret"));
+    }
+
+    #[test]
+    fn cleartext_is_for_private_hosts_only() {
+        for url in [
+            "http://10.100.10.12:8317",
+            "http://192.168.1.5/v1",
+            "http://172.20.0.1",
+            "http://100.101.102.103:8080",
+            "http://127.0.0.1:11434",
+            "http://localhost:11434",
+            "http://[fd7a:115c:a1e0::1]:8317",
+            "http://gateway:8317",
+            "http://box.tailnet-1234.ts.net",
+            "http://nas.local",
+            "https://api.anthropic.com",
+        ] {
+            assert!(check_url(url).is_ok(), "{url}");
+        }
+        for url in [
+            "http://8.8.8.8",
+            "http://100.200.1.1",
+            "http://172.32.0.1",
+            "http://api.openai.com",
+            "http://user@10.0.0.1",
+            "ftp://10.0.0.1",
+            "10.0.0.1:8317",
+            "http://",
+        ] {
+            assert!(check_url(url).is_err(), "{url}");
+        }
+    }
+}

@@ -11,6 +11,9 @@ use decider::{Decider, Verdict};
 use model::{Model, Msg, extract_json};
 use policy::{Approver, Guarded};
 use serde::Serialize;
+use std::cell::RefCell;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 /// What each platform plugs in on top of the runtime's `Backend`.
@@ -43,7 +46,18 @@ pub struct Options {
     pub max_turns: u32,
     pub view_limit: usize,
     pub verbose: bool,
+    /// The user's Stop. Checked before every model call and every effect, so a run ends within one step.
+    pub cancel: Option<Arc<AtomicBool>>,
 }
+
+impl Options {
+    fn cancelled(&self) -> bool {
+        self.cancel.as_ref().is_some_and(|c| c.load(Ordering::Relaxed))
+    }
+}
+
+/// The summary of a run the user stopped.
+pub const STOPPED: &str = "stopped by the user";
 
 impl Default for Options {
     fn default() -> Self {
@@ -52,6 +66,7 @@ impl Default for Options {
             max_turns: 12,
             view_limit: 250,
             verbose: false,
+            cancel: None,
         }
     }
 }
@@ -75,6 +90,8 @@ pub struct Outcome {
     pub input_tokens: u64,
     pub output_tokens: u64,
     pub ms: u64,
+    /// Wall time of each planner call, in order (also the ones that answered done or were unusable).
+    pub model_calls_ms: Vec<u64>,
     /// Where the time went, in milliseconds.
     pub timing: Timing,
 }
@@ -147,6 +164,7 @@ pub fn run_task<P: Platform + ?Sized>(
     let mut turns = Vec::new();
     let (mut calls, mut tin, mut tout) = (0u32, 0u64, 0u64);
     let mut failures_in_a_row = 0;
+    let call_ms: RefCell<Vec<u64>> = RefCell::new(Vec::new());
     let finish =
         |ok: bool, summary: String, verdict: Option<Verdict>, turns: Vec<Turn>, calls, tin, tout| Outcome {
             ok,
@@ -157,6 +175,7 @@ pub fn run_task<P: Platform + ?Sized>(
             input_tokens: tin,
             output_tokens: tout,
             ms: start.elapsed().as_millis() as u64,
+            model_calls_ms: call_ms.borrow().clone(),
             timing: {
                 let mut t = TIMING.with(|c| c.get());
                 let total = start.elapsed().as_millis() as u64;
@@ -166,6 +185,10 @@ pub fn run_task<P: Platform + ?Sized>(
         };
 
     for turn in 0..opts.max_turns {
+        if opts.cancelled() {
+            log(STOPPED);
+            return finish(false, STOPPED.into(), None, turns, calls, tin, tout);
+        }
         let (view_text, app) = observe(platform, opts.view_limit);
         let map = app.as_deref().and_then(maps::for_app).unwrap_or_default();
         let hist = if history.is_empty() {
@@ -189,6 +212,10 @@ pub fn run_task<P: Platform + ?Sized>(
                 text: user,
             }],
         ) {
+            _ if opts.cancelled() => {
+                log(STOPPED);
+                return finish(false, STOPPED.into(), None, turns, calls, tin, tout);
+            }
             Ok(r) => r,
             Err(e) => {
                 return finish(
@@ -203,6 +230,7 @@ pub fn run_task<P: Platform + ?Sized>(
             }
         };
         add_time(|x| x.model_ms += reply.ms);
+        call_ms.borrow_mut().push(reply.ms);
         calls += 1;
         tin += reply.input_tokens;
         tout += reply.output_tokens;
@@ -216,7 +244,7 @@ pub fn run_task<P: Platform + ?Sized>(
         };
 
         if let Some(done) = answer["done"].as_str() {
-            log(&format!("model says done: {done}"));
+            log(&format!("model says done: {done} ({} ms model)", reply.ms));
             let (v, why) = verify(platform, decider, task, opts, log);
             if v == Verdict::Contradicted {
                 history.push(format!(
@@ -288,6 +316,7 @@ pub fn run_task<P: Platform + ?Sized>(
                 inner: &mut *platform,
                 approver: &mut *approver,
                 refused: Vec::new(),
+                cancel: opts.cancel.as_deref(),
             };
             let mut session = Session::new(&program, &mut guarded);
             let r = match session.run() {
@@ -322,6 +351,10 @@ pub fn run_task<P: Platform + ?Sized>(
             run_ms,
             actions,
         });
+        if opts.cancelled() {
+            log(STOPPED);
+            return finish(false, STOPPED.into(), None, turns, calls, tin, tout);
+        }
         if !refused.is_empty() {
             let what = refused.join(", ");
             log(&format!("stopped: the user did not approve {what}"));

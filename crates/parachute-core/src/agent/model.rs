@@ -85,16 +85,21 @@ impl HttpModel {
             .map(String::from)
             .or_else(|| env(&["PARACHUTE_MODEL", "ANTHROPIC_MODEL"]))
             .unwrap_or_else(|| default_model.into());
-        Ok(Self {
+        Ok(Self::new(api, &base, &key, &model))
+    }
+
+    /// A client from explicit settings, for hosts that have no environment (the Android app).
+    pub fn new(api: Api, base_url: &str, key: &str, model: &str) -> Self {
+        Self {
             api,
-            base_url: base.trim_end_matches('/').to_string(),
-            key,
-            model,
+            base_url: base_url.trim().trim_end_matches('/').to_string(),
+            key: key.trim().to_string(),
+            model: model.trim().to_string(),
             max_tokens: 4096,
             agent: ureq::AgentBuilder::new()
                 .timeout(Duration::from_secs(180))
                 .build(),
-        })
+        }
     }
 }
 

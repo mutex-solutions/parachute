@@ -1,5 +1,6 @@
 //! Runtime policy: risky clicks and keys need the user's yes, whatever the model wrote.
 use crate::{Action, Backend, DispatchError, Effect, Ui};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 const RISKY: &[&str] = &[
     "delete",
@@ -222,6 +223,14 @@ pub struct Guarded<'a, B: Backend + ?Sized> {
     pub inner: &'a mut B,
     pub approver: &'a mut dyn Approver,
     pub refused: Vec<String>,
+    /// Set by the user's Stop: no further effect is delivered and waits end at once.
+    pub cancel: Option<&'a AtomicBool>,
+}
+
+impl<B: Backend + ?Sized> Guarded<'_, B> {
+    fn cancelled(&self) -> bool {
+        self.cancel.is_some_and(|c| c.load(Ordering::Relaxed))
+    }
 }
 
 impl<B: Backend + ?Sized> Backend for Guarded<'_, B> {
@@ -235,9 +244,15 @@ impl<B: Backend + ?Sized> Backend for Guarded<'_, B> {
         self.inner.snapshot()
     }
     fn advance(&mut self, until: u64) {
-        self.inner.advance(until)
+        // Not advancing the clock makes the runtime end the wait (a clock failure) instead of sleeping on.
+        if !self.cancelled() {
+            self.inner.advance(until)
+        }
     }
     fn dispatch(&mut self, effect: Effect) -> Result<(), DispatchError> {
+        if self.cancelled() {
+            return Err(DispatchError::Denied);
+        }
         if let Some(label) = risky_label(self.inner.snapshot(), &effect)
             && !self.approver.approve(&label)
         {
