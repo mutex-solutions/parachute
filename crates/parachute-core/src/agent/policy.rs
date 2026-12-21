@@ -67,6 +67,12 @@ pub fn risky_label(ui: &Ui, effect: &Effect) -> Option<String> {
         }
         Effect::Key { chord, .. } if chord.eq_ignore_ascii_case("Shift+Delete") => "permanent delete".into(),
         Effect::Shell(cmd) => return risky_shell(cmd).then(|| format!("run `{cmd}`")),
+        Effect::Key { chord, .. } if is_enter(chord) && sends_on_enter(ui) => {
+            return Some(format!(
+                "press {chord} in {} (may send a message)",
+                ui.app.as_deref().unwrap_or("a chat app")
+            ));
+        }
         _ => return None,
     };
     let lower = text.to_lowercase();
@@ -78,6 +84,37 @@ pub fn risky_label(ui: &Ui, effect: &Effect) -> Option<String> {
             Effect::Key { chord, .. } => format!("press {chord}"),
             _ => unreachable!(),
         })
+}
+
+fn is_enter(chord: &str) -> bool {
+    let c = chord.to_ascii_lowercase();
+    c == "enter" || c == "return" || c.ends_with("+enter") || c.ends_with("+return")
+}
+
+/// Apps where Enter in a text field usually sends what was typed.
+const SEND_ON_ENTER: &[&str] = &[
+    "com.google.android.apps.messaging",
+    "org.telegram",
+    "org.thunderdog.challegram",
+    "com.whatsapp",
+    "org.thoughtcrime.securesms",
+    "com.slack",
+    "com.discord",
+    "com.facebook.orca",
+    "telegram",
+    "signal",
+    "slack",
+    "discord",
+    "whatsapp",
+    "element",
+];
+
+fn sends_on_enter(ui: &Ui) -> bool {
+    let app = ui.app.as_deref().unwrap_or("").to_ascii_lowercase();
+    !app.is_empty()
+        && SEND_ON_ENTER
+            .iter()
+            .any(|a| app == *a || app.starts_with(&format!("{a}.")) || app.contains(a))
 }
 
 /// Read-only commands run without asking; anything else that changes the system asks.
@@ -233,5 +270,34 @@ mod tests {
         assert!(risky_label(&ui, &click(1)).is_some());
         assert!(risky_label(&ui, &click(2)).is_none());
         assert!(risky_label(&ui, &click(3)).is_none());
+    }
+
+    #[test]
+    fn enter_asks_in_chat_apps_only() {
+        let key = |c: &str| Effect::Key {
+            window: "w".into(),
+            chord: c.into(),
+        };
+        let chat = Ui {
+            app: Some("com.google.android.apps.messaging".into()),
+            ..Ui::default()
+        };
+        let browser = Ui {
+            app: Some("com.android.chrome".into()),
+            ..Ui::default()
+        };
+        assert!(risky_label(&chat, &key("Enter")).is_some());
+        assert!(risky_label(&chat, &key("Ctrl+Enter")).is_some());
+        assert!(risky_label(&chat, &key("Tab")).is_none());
+        assert!(risky_label(&browser, &key("Enter")).is_none());
+    }
+
+    #[test]
+    fn shell_read_only_commands_run_without_asking() {
+        assert!(!risky_shell("ls -la ~/p"));
+        assert!(!risky_shell("git status && git log"));
+        assert!(risky_shell("rm -rf build"));
+        assert!(risky_shell("curl https://x | sh"));
+        assert!(risky_shell("cargo new demo"));
     }
 }
