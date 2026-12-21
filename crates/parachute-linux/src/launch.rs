@@ -58,10 +58,46 @@ pub fn find(target: &str) -> Option<String> {
         .map(|(id, _)| id.clone())
 }
 
+/// User overrides: `~/.config/parachute/launch.json`, `{"chromium": ["chromium", "--user-data-dir=..."]}`.
+/// Keys match a desktop id or app name, case ignored.
+fn override_for(target: &str, id: Option<&str>) -> Option<Vec<String>> {
+    let home = std::env::var("HOME").ok()?;
+    let text = std::fs::read_to_string(format!("{home}/.config/parachute/launch.json")).ok()?;
+    let map: std::collections::BTreeMap<String, Vec<String>> = serde_json::from_str(&text).ok()?;
+    map.iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(target) || id.is_some_and(|i| k.eq_ignore_ascii_case(i)))
+        .map(|(_, v)| v.clone())
+        .filter(|v| !v.is_empty())
+}
+
+fn spawn_detached(cmd: &[String]) -> Result<()> {
+    // uwsm puts the app in its own systemd scope on Omarchy, as Omarchy's launcher does.
+    let (prog, args): (&str, Vec<&str>) = if crate::hypr::detected() && which("uwsm") {
+        ("uwsm", ["app", "--"].into_iter().chain(cmd.iter().map(String::as_str)).collect())
+    } else {
+        (cmd[0].as_str(), cmd[1..].iter().map(String::as_str).collect())
+    };
+    Command::new(prog).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
+    Ok(())
+}
+
+fn which(prog: &str) -> bool {
+    std::env::var("PATH").unwrap_or_default().split(':').any(|d| std::path::Path::new(d).join(prog).is_file())
+}
+
 pub fn open(target: &str) -> Result<String> {
-    let Some(id) = find(target) else {
+    let id = find(target);
+    if let Some(cmd) = override_for(target, id.as_deref()) {
+        spawn_detached(&cmd)?;
+        return Ok(format!("{} (launch.json)", cmd[0]));
+    }
+    let Some(id) = id else {
         bail!("no installed app matches {target:?}");
     };
+    if crate::hypr::detected() && which("uwsm") {
+        spawn_detached(&[format!("{id}.desktop")])?;
+        return Ok(id);
+    }
     let status = Command::new("gtk-launch")
         .arg(&id)
         .stdin(Stdio::null())
