@@ -62,6 +62,31 @@ parachute terminal                      # watch the agent's own terminal session
 
 `~/.config/parachute/maps/*.json` adds hints for apps the model often gets wrong. Built-in maps are in `maps/`.
 
+## Use from other agents
+
+`parachute mcp` serves Parachute over MCP on stdio, so Claude Code, Codex or any MCP client can use it. Add it to Claude Code with:
+
+```sh
+claude mcp add parachute -- parachute mcp
+```
+
+Or, for another client, add this to its MCP config:
+
+```json
+{"mcpServers": {"parachute": {"command": "parachute", "args": ["mcp"]}}}
+```
+
+Tools:
+
+| Tool | What it does |
+|---|---|
+| `observe` | The active window (or `app`'s window) as Parachute's model sees it, plus the other windows. Same as `parachute tree`. |
+| `windows` | The window list (apps on Android). Same as `parachute windows`. |
+| `run_program` | Runs a JSON program and reports ok or the failure. Same as `parachute do`. |
+| `run_task` | Runs Parachute's own agent loop on a task, with the model set by the `PARACHUTE_*` variables. Same as `parachute run --json`. |
+
+Every tool takes an optional `platform` (`linux` or `android`); the default comes from `--platform` (and `--serial`), e.g. `parachute --platform android mcp`. Risky steps are refused unless the server was started with `parachute mcp --yes`, and the result says what was refused. One tool call runs at a time.
+
 ## Licence
 
 Apache-2.0. Third-party code is listed in `NOTICE`.
