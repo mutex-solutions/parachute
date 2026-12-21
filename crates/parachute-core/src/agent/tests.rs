@@ -1,5 +1,5 @@
 //! The agent loop with a scripted, streaming model and the mock backend.
-use super::decider::Offline;
+use super::decider::{self, Decider, Offline, Verdict};
 use super::model::{Model, Msg, Reply};
 use super::policy::{AllowAll, DenyRisky};
 use super::*;
@@ -66,6 +66,8 @@ impl Platform for Phone {
 /// the phone had received. `cut` ends the reply early, as the token limit would.
 struct Scripted {
     reply: String,
+    /// Replies for later calls, in order (the last one repeats).
+    later: RefCell<Vec<String>>,
     cut: Option<usize>,
     effects: Rc<Cell<usize>>,
     seen: RefCell<Vec<usize>>,
@@ -79,7 +81,20 @@ impl Model for Scripted {
         unreachable!("the loop streams")
     }
     fn stream(&self, _: &str, _: &[Msg], on_text: &mut dyn FnMut(&str) -> bool) -> anyhow::Result<Reply> {
-        let text: String = self.reply.chars().take(self.cut.unwrap_or(usize::MAX)).collect();
+        let next = {
+            let mut later = self.later.borrow_mut();
+            if later.is_empty() {
+                None
+            } else {
+                Some(later.remove(0))
+            }
+        };
+        let text: String = next
+            .as_ref()
+            .unwrap_or(&self.reply)
+            .chars()
+            .take(self.cut.unwrap_or(usize::MAX))
+            .collect();
         let chars: Vec<char> = text.chars().collect();
         let mut sent = String::new();
         for chunk in chars.chunks(4) {
@@ -112,6 +127,7 @@ fn run(reply: String, cut: Option<usize>, stream: bool, risky_ok: bool) -> (Outc
     let mut phone = Phone::new(effects.clone());
     let model = Scripted {
         reply,
+        later: RefCell::new(Vec::new()),
         cut,
         effects: effects.clone(),
         seen: RefCell::new(Vec::new()),
@@ -202,4 +218,73 @@ fn an_invalid_streamed_step_is_reported_and_nothing_after_runs() {
     let (out, _, effects) = run(reply(&format!("{KEY},{bad},{KEY}")), None, true, true);
     assert!(!out.ok);
     assert_eq!(effects, 1);
+}
+
+/// Answers every early check with one verdict and counts the calls; the final check is uncertain.
+struct EarlyJev(Verdict, Rc<Cell<usize>>);
+
+impl Decider for EarlyJev {
+    fn name(&self) -> &'static str {
+        "early-test"
+    }
+    fn is_done(&mut self, _: &str, _: &str) -> anyhow::Result<decider::Decision> {
+        Ok(decider::Decision {
+            verdict: Verdict::Uncertain,
+            why: String::new(),
+            ms: 0,
+            tokens: 0,
+        })
+    }
+    fn early(&self, _: &str, _: &str) -> Option<std::sync::mpsc::Receiver<Verdict>> {
+        self.1.set(self.1.get() + 1);
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(self.0).ok()?;
+        Some(rx)
+    }
+}
+
+/// Turn 1 runs one key press and does not claim to finish; turn 2 would press twice more.
+fn two_turns(early: Verdict) -> (Outcome, usize, usize) {
+    let effects = Rc::new(Cell::new(0));
+    let asked = Rc::new(Cell::new(0));
+    let mut phone = Phone::new(effects.clone());
+    let first = reply(KEY).replace("\"finishes_task\":true", "\"finishes_task\":false");
+    let model = Scripted {
+        reply: reply(&format!("{KEY},{KEY}")),
+        later: RefCell::new(vec![first]),
+        cut: None,
+        effects: effects.clone(),
+        seen: RefCell::new(Vec::new()),
+    };
+    let opts = Options {
+        max_turns: 2,
+        ..Options::default()
+    };
+    let mut jev = EarlyJev(early, asked.clone());
+    let out = run_task(
+        &mut phone,
+        &model,
+        &mut jev,
+        &mut AllowAll,
+        "t",
+        &opts,
+        &mut |_| (),
+    );
+    (out, effects.get(), asked.get())
+}
+
+#[test]
+fn a_confident_early_check_ends_the_run_before_the_next_reply_acts() {
+    let (out, effects, asked) = two_turns(Verdict::Confirmed);
+    assert!(out.ok, "{}", out.summary);
+    assert_eq!(asked, 1);
+    assert_eq!(effects, 1, "nothing of the second reply ran");
+}
+
+#[test]
+fn an_unsure_early_check_changes_nothing() {
+    let (out, effects, asked) = two_turns(Verdict::Uncertain);
+    assert_eq!(asked, 1);
+    assert_eq!(effects, 3, "the second reply ran in full");
+    assert!(!out.ok, "the final check was unsure, so the run is not done");
 }

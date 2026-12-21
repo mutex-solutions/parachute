@@ -6,12 +6,14 @@
 //! The goal is asserted on a fresh read after the whole reply has arrived, as it always was.
 //! A step that is still open when the reply ends (cut off by the token limit) never runs, and once
 //! a step fails, nothing after it runs and the rest of the reply is not read.
+use super::decider::Verdict;
 use super::partial::StepStream;
 use super::policy::{Approver, Guarded};
 use super::{Options, Platform};
 use crate::{Backend, DispatchError, Effect, MAX_PROGRAM_STEPS, Program, Session, Step, Ui};
 use serde_json::Value;
-use std::time::Instant;
+use std::sync::mpsc::Receiver;
+use std::time::{Duration, Instant};
 
 /// Why a streamed segment stopped early.
 #[derive(Debug)]
@@ -37,6 +39,12 @@ pub struct Live {
     /// When the first effect of the run was delivered.
     pub first_effect: Option<Instant>,
     enabled: bool,
+    /// An early "is it done?" asked after the previous segment; answered before any step runs.
+    pub gate: Option<Receiver<Verdict>>,
+    /// The early check confirmed the task is done, so nothing of this reply ran.
+    pub early_done: bool,
+    /// Time spent waiting for the early check.
+    pub gate_ms: u64,
 }
 
 impl Live {
@@ -52,7 +60,24 @@ impl Live {
             run_ms: 0,
             first_effect: None,
             enabled,
+            gate: None,
+            early_done: false,
+            gate_ms: 0,
         }
+    }
+
+    /// Waits (up to 3 s) for the early check, once. True when it confirmed the task is done.
+    pub fn gate_confirms(&mut self) -> bool {
+        let Some(rx) = self.gate.take() else {
+            return false;
+        };
+        let t = Instant::now();
+        let v = rx
+            .recv_timeout(Duration::from_secs(3))
+            .unwrap_or(Verdict::Uncertain);
+        self.gate_ms += t.elapsed().as_millis() as u64;
+        self.early_done = v == Verdict::Confirmed;
+        self.early_done
     }
 
     /// Takes the next piece of reply text and runs every step it completes.
@@ -79,6 +104,9 @@ impl Live {
                     return false;
                 }
             };
+            if self.gate_confirms() {
+                return false;
+            }
             let t = Instant::now();
             let result = self.run(
                 platform,

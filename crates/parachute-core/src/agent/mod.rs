@@ -57,6 +57,9 @@ pub struct Options {
     pub target_maps: bool,
     /// Open the model's and checkers' connections on a background thread when the run starts.
     pub prewarm: bool,
+    /// After a segment whose goal held, ask the fast checker (Jev) whether the whole task is done,
+    /// alongside the next planner call; if it is confident, end there instead of waiting for "done".
+    pub early_check: bool,
 }
 
 impl Options {
@@ -79,6 +82,7 @@ impl Default for Options {
             stream: true,
             target_maps: true,
             prewarm: true,
+            early_check: true,
         }
     }
 }
@@ -183,6 +187,8 @@ pub fn run_task<P: Platform + ?Sized>(
     let mut turns = Vec::new();
     let (mut calls, mut tin, mut tout) = (0u32, 0u64, 0u64);
     let mut failures_in_a_row = 0;
+    // Evidence for an early "is it done?" after a segment that held but did not claim to finish.
+    let mut ask_early: Option<String> = None;
     let call_ms: RefCell<Vec<u64>> = RefCell::new(Vec::new());
     let first_text: RefCell<Vec<u64>> = RefCell::new(Vec::new());
     let first_action: std::cell::Cell<Option<Instant>> = std::cell::Cell::new(None);
@@ -243,6 +249,10 @@ pub fn run_task<P: Platform + ?Sized>(
         }
         // Steps run as soon as they are complete in the streamed reply (segment mode only).
         let mut live = segment::Live::new(opts.stream && opts.mode == Mode::Segments);
+        live.gate = ask_early
+            .take()
+            .and_then(|evidence| decider.early(&evidence, &view_text));
+        let early_asked = live.gate.is_some();
         let streamed = model.stream(
             &system,
             &[Msg {
@@ -294,6 +304,26 @@ pub fn run_task<P: Platform + ?Sized>(
         tout += reply.output_tokens;
         let streamed_steps = live.ran.len();
         let answer = extract_json(&reply.text);
+        // The early check is due before anything of this reply runs, including a "done".
+        let wants_gate = live.gate.is_some()
+            && answer
+                .as_ref()
+                .is_some_and(|a| a["done"].is_string() || a["program"].is_object());
+        if wants_gate || live.early_done {
+            let confirmed = live.early_done || live.gate_confirms();
+            add_time(|x| x.check_ms += live.gate_ms);
+            if confirmed {
+                let summary = turns.last().map_or_else(String::new, |t| t.note.clone());
+                log(&format!(
+                    "check (early, {}): Confirmed after the last segment ({} ms waited); the planner's next reply was not used",
+                    decider.name(),
+                    live.gate_ms
+                ));
+                return finish(true, summary, Some(Verdict::Confirmed), turns, calls, tin, tout);
+            }
+        } else if early_asked {
+            log("early check not used");
+        }
         if live.stop.is_none() && live.refused.is_empty() && streamed_steps == 0 {
             let Some(answer) = answer.as_ref() else {
                 history.push(format!(
@@ -465,6 +495,13 @@ pub fn run_task<P: Platform + ?Sized>(
         match result {
             Ok(_) => {
                 failures_in_a_row = 0;
+                if !finishes && opts.early_check && opts.mode == Mode::Segments {
+                    ask_early = Some(format!(
+                        "{task}\n\nSTEPS THE AGENT RAN (each checked by the runtime on a fresh read of the screen):\n{}\n\nThe last step's goal held on a fresh read: {}",
+                        history.join("\n"),
+                        answer["program"]["goal"]
+                    ));
+                }
                 if finishes {
                     let evidence = format!(
                         "{task}\n\nSTEPS THE AGENT RAN (each checked by the runtime on a fresh read of the screen):\n{}\n\nThe final step's goal held on a fresh read: {}",

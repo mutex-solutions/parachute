@@ -272,6 +272,8 @@ pub(crate) fn run_agent<P: parachute_core::agent::Platform + ?Sized>(
         target_maps: std::env::var("PARACHUTE_TARGET_MAPS").map_or(true, |v| v.trim() != "0"),
         // PARACHUTE_PREWARM=0 opens no connections ahead of the first call.
         prewarm: std::env::var("PARACHUTE_PREWARM").map_or(true, |v| v.trim() != "0"),
+        // PARACHUTE_EARLY_CHECK=0 waits for the planner to say done.
+        early_check: std::env::var("PARACHUTE_EARLY_CHECK").map_or(true, |v| v.trim() != "0"),
         ..Options::default()
     };
     eprintln!(
