@@ -1,0 +1,12 @@
+//! Parachute core: the program language, its runtime and the UI model.
+//! No OS code lives here, so it builds for Linux and Android alike. See SPEC.md.
+mod language;
+mod model;
+mod runtime;
+
+pub mod mock;
+pub mod view;
+
+pub use language::{Action, Patch, Predicate, Program, Query, Step};
+pub use model::{Backend, DispatchError, Effect, Node, Truth, Ui};
+pub use runtime::{Failure, Hit, Reason, Session, Stats};

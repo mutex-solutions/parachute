@@ -1,0 +1,391 @@
+//! A small AT-SPI client over zbus. Reads the active window as a pruned
+//! `parachute_core::Ui` and performs semantic actions on its nodes.
+//!
+//! Calls for one tree level are sent together, so a walk costs a few round
+//! trips per level instead of five per node.
+use anyhow::{Context, Result, anyhow};
+use futures_util::future::join_all;
+use parachute_core::{Node, Ui};
+use std::collections::{BTreeSet, HashMap};
+use zbus::zvariant::{OwnedObjectPath, OwnedValue};
+use zbus::{Connection, Proxy};
+
+const ACC: &str = "org.a11y.atspi.Accessible";
+const REGISTRY: &str = "org.a11y.atspi.Registry";
+const ROOT: &str = "/org/a11y/atspi/accessible/root";
+const NULL_PATH: &str = "/org/a11y/atspi/null";
+
+/// An accessible object's address on the AT-SPI bus.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ObjRef {
+    pub bus: String,
+    pub path: String,
+}
+
+/// AT-SPI state names by bit index (atspi-constants.h, AtspiStateType).
+const STATES: &[&str] = &[
+    "invalid", "active", "armed", "busy", "checked", "collapsed", "defunct", "editable",
+    "enabled", "expandable", "expanded", "focusable", "focused", "has_tooltip", "horizontal",
+    "iconified", "modal", "multi_line", "multiselectable", "opaque", "pressed", "resizable",
+    "selectable", "selected", "sensitive", "showing", "single_line", "stale", "transient",
+    "vertical", "visible", "manages_descendants", "indeterminate", "required", "truncated",
+    "animated", "invalid_entry", "supports_autocompletion", "selectable_text", "is_default",
+    "visited", "checkable", "has_popup", "read_only",
+];
+
+/// Roles we keep even without a name: things you can act on.
+const INTERACTIVE: &[&str] = &[
+    "button", "toggle", "checkbox", "radio", "menuitem", "menu", "input", "combobox", "tab",
+    "item", "link", "slider", "spinbutton", "switch", "cell", "scrollbar", "dialog", "alert",
+];
+
+/// Containers we never show, only descend through.
+const SKIP: &[&str] = &[
+    "filler", "panel", "unknown", "redundant_object", "section", "scroll_pane", "viewport",
+    "layered_pane", "split_pane", "internal_frame", "grouping", "invalid",
+];
+
+fn short_role(role: &str, states: &BTreeSet<String>) -> String {
+    let r = match role {
+        "push button" | "button" => "button",
+        "toggle button" => "toggle",
+        "check box" => "checkbox",
+        "radio button" => "radio",
+        "menu item" | "check menu item" | "radio menu item" | "tearoff menu item" => "menuitem",
+        "entry" | "password text" | "search box" => "input",
+        "text" | "text box" | "paragraph" | "document text" | "editbar" if states.contains("editable") => "input",
+        "text box" => "text",
+        "page tab" => "tab",
+        "page tab list" => "tablist",
+        "list item" | "tree item" => "item",
+        "table cell" => "cell",
+        "label" | "static" | "caption" => "text",
+        "combo box" => "combobox",
+        "spin button" => "spinbutton",
+        "tool bar" => "toolbar",
+        "menu bar" => "menubar",
+        "status bar" => "statusbar",
+        "file chooser" => "dialog",
+        "frame" | "window" => "window",
+        "alert" | "notification" => "alert",
+        "document web" | "document frame" => "document",
+        other => return other.replace(' ', "_"),
+    };
+    r.to_string()
+}
+
+struct Raw {
+    obj: ObjRef,
+    name: String,
+    role: String,
+    states: BTreeSet<String>,
+    children: Vec<ObjRef>,
+    interfaces: Vec<String>,
+    value: String,
+}
+
+pub struct Atspi {
+    conn: Connection,
+    ids: HashMap<ObjRef, u64>,
+    refs: HashMap<u64, ObjRef>,
+    next_id: u64,
+    pub max_nodes: usize,
+}
+
+async fn a11y_connection() -> Result<Connection> {
+    // The accessibility bus is separate from the session bus; ask the session bus for it.
+    let session = Connection::session().await.context(
+        "no D-Bus session bus (run inside your desktop session, or set DBUS_SESSION_BUS_ADDRESS)",
+    )?;
+    let addr: String = session
+        .call_method(Some("org.a11y.Bus"), "/org/a11y/bus", Some("org.a11y.Bus"), "GetAddress", &())
+        .await
+        .context("org.a11y.Bus not found: is at-spi2-core installed and running?")?
+        .body()
+        .deserialize()?;
+    let conn = zbus::connection::Builder::address(addr.as_str())?.build().await?;
+    Ok(conn)
+}
+
+impl Atspi {
+    pub async fn connect() -> Result<Self> {
+        Ok(Self {
+            conn: a11y_connection().await?,
+            ids: HashMap::new(),
+            refs: HashMap::new(),
+            next_id: 1,
+            max_nodes: 600,
+        })
+    }
+
+    pub fn connection(&self) -> &Connection {
+        &self.conn
+    }
+
+    async fn proxy(&self, obj: &ObjRef, iface: &'static str) -> Result<Proxy<'static>> {
+        Ok(zbus::proxy::Builder::new(&self.conn)
+            .destination(obj.bus.clone())?
+            .path(obj.path.clone())?
+            .interface(iface)?
+            .cache_properties(zbus::proxy::CacheProperties::No)
+            .build()
+            .await?)
+    }
+
+    async fn children(&self, obj: &ObjRef) -> Result<Vec<ObjRef>> {
+        let p = self.proxy(obj, ACC).await?;
+        let kids: Vec<(String, OwnedObjectPath)> = p.call("GetChildren", &()).await?;
+        Ok(kids
+            .into_iter()
+            .filter(|(_, path)| path.as_str() != NULL_PATH)
+            .map(|(bus, path)| ObjRef { bus, path: path.to_string() })
+            .collect())
+    }
+
+    async fn raw(&self, obj: ObjRef, want_children: bool) -> Option<Raw> {
+        let p = self.proxy(&obj, ACC).await.ok()?;
+        let (name, role, state, ifaces) = tokio::join!(
+            p.get_property::<String>("Name"),
+            p.call::<_, _, String>("GetRoleName", &()),
+            p.call::<_, _, Vec<u32>>("GetState", &()),
+            p.call::<_, _, Vec<String>>("GetInterfaces", &()),
+        );
+        let debug = std::env::var_os("PARACHUTE_DEBUG").is_some();
+        if debug && (role.is_err() || state.is_err()) {
+            eprintln!("raw fail {}: role={:?} state={:?}", obj.path, role.as_ref().err(), state.as_ref().err());
+        }
+        let mut states = BTreeSet::new();
+        for (word, bits) in state.ok()?.iter().enumerate() {
+            for bit in 0..32 {
+                if bits & (1 << bit) != 0 {
+                    if let Some(s) = STATES.get(word * 32 + bit) {
+                        states.insert((*s).to_string());
+                    }
+                }
+            }
+        }
+        if states.contains("sensitive") {
+            states.insert("enabled".into());
+        }
+        let interfaces = ifaces.unwrap_or_default();
+        let role = role.ok()?;
+        let children = if want_children {
+            match self.children(&obj).await {
+                Ok(c) => c,
+                Err(e) => {
+                    if debug { eprintln!("children fail {} ({role}): {e}", obj.path); }
+                    vec![]
+                }
+            }
+        } else {
+            vec![]
+        };
+        let mut value = String::new();
+        let texty = matches!(role.as_str(), "entry" | "text" | "text box" | "password text" | "spin button" | "combo box" | "search box" | "paragraph");
+        if texty && role != "password text" && interfaces.iter().any(|i| i == "org.a11y.atspi.Text") {
+            if let Ok(t) = self.proxy(&obj, "org.a11y.atspi.Text").await {
+                if let Ok(s) = t.call::<_, _, String>("GetText", &(0i32, 2000i32)).await {
+                    value = s;
+                }
+            }
+        }
+        if value.is_empty() && interfaces.iter().any(|i| i == "org.a11y.atspi.Value") && role != "scroll bar" {
+            if let Ok(v) = self.proxy(&obj, "org.a11y.atspi.Value").await {
+                if let Ok(x) = v.get_property::<f64>("CurrentValue").await {
+                    value = format!("{x}");
+                }
+            }
+        }
+        Some(Raw { obj, name: name.unwrap_or_default(), role, states, children, interfaces, value })
+    }
+
+    /// Top-level apps: (name, root object).
+    pub async fn apps(&self) -> Result<Vec<(String, ObjRef)>> {
+        let root = ObjRef { bus: REGISTRY.into(), path: ROOT.into() };
+        let apps = self.children(&root).await?;
+        let names = join_all(apps.iter().map(|a| async move {
+            let p = self.proxy(a, ACC).await.ok()?;
+            p.get_property::<String>("Name").await.ok()
+        }))
+        .await;
+        Ok(apps
+            .into_iter()
+            .zip(names)
+            .filter_map(|(a, n)| Some((n?, a)))
+            .filter(|(n, _)| !n.is_empty())
+            .collect())
+    }
+
+    /// Windows of every app: (app name, window title, states, object).
+    pub async fn windows(&self) -> Result<Vec<(String, String, BTreeSet<String>, ObjRef)>> {
+        let apps = self.apps().await?;
+        let per_app = join_all(apps.iter().map(|(name, app)| async move {
+            let wins = self.children(app).await.unwrap_or_default();
+            let raws = join_all(wins.into_iter().map(|w| self.raw(w, false))).await;
+            raws.into_iter()
+                .flatten()
+                .map(|r| (name.clone(), r.name, r.states, r.obj))
+                .collect::<Vec<_>>()
+        }))
+        .await;
+        Ok(per_app.into_iter().flatten().collect())
+    }
+
+    /// The window to work in: the active one, or the newest window of `app`.
+    pub async fn pick_window(&self, app: Option<&str>) -> Result<Option<(String, String, ObjRef)>> {
+        let wins = self.windows().await?;
+        let want = |a: &str| app.is_none_or(|x| a.eq_ignore_ascii_case(x) || a.to_lowercase().contains(&x.to_lowercase()));
+        let active = wins.iter().find(|(a, _, s, _)| want(a) && s.contains("active"));
+        let chosen = active.or_else(|| {
+            if app.is_some() {
+                wins.iter().rev().find(|(a, _, s, _)| want(a) && s.contains("showing"))
+                    .or_else(|| wins.iter().rev().find(|(a, ..)| want(a)))
+            } else {
+                None
+            }
+        });
+        Ok(chosen.map(|(a, t, _, o)| (a.clone(), t.clone(), o.clone())))
+    }
+
+    fn id_for(&mut self, obj: &ObjRef) -> u64 {
+        if let Some(id) = self.ids.get(obj) {
+            return *id;
+        }
+        let id = self.next_id;
+        self.next_id += 1;
+        self.ids.insert(obj.clone(), id);
+        self.refs.insert(id, obj.clone());
+        id
+    }
+
+    pub fn resolve(&self, id: u64) -> Option<&ObjRef> {
+        self.refs.get(&id)
+    }
+
+    /// Walk a window breadth-first, one batch of calls per level, and prune.
+    pub async fn snapshot(&mut self, app: Option<&str>) -> Result<(Ui, Option<String>)> {
+        let Some((app_name, title, win)) = self.pick_window(app).await? else {
+            return Ok((Ui { window: None, ..Ui::default() }, None));
+        };
+        // Fetch breadth-first (one batch of calls per level), then print depth-first.
+        // Each entry: (raw, depth among shown ancestors, nearest shown ancestor).
+        let mut order: Vec<(Raw, u16, Option<usize>)> = Vec::new();
+        let mut level: Vec<(ObjRef, u16, bool, Option<usize>)> = vec![(win, 0, true, None)];
+        let mut budget = 4000usize; // objects visited, shown or not
+        let this: &Self = self;
+        while !level.is_empty() && budget > 0 {
+            let take = level.len().min(budget);
+            budget -= take;
+            let raws = join_all(level.drain(..take).map(|(o, d, root, parent)| async move {
+                (this.raw(o, true).await, d, root, parent)
+            }))
+            .await;
+            let mut next = Vec::new();
+            for (raw, depth, is_root, parent) in raws {
+                let Some(raw) = raw else { continue };
+                if std::env::var_os("PARACHUTE_DEBUG").is_some() {
+                    eprintln!("d{depth} {} {:?} kids={} {:?}", raw.role, raw.name, raw.children.len(), raw.states.iter().filter(|s| matches!(s.as_str(), "showing"|"visible"|"editable")).collect::<Vec<_>>());
+                }
+                // Hidden subtrees are skipped whole. The window root itself always counts.
+                if !is_root && !(raw.states.contains("showing") || raw.states.contains("visible")) {
+                    continue;
+                }
+                let role = short_role(&raw.role, &raw.states);
+                let named = !raw.name.trim().is_empty() || !raw.value.is_empty();
+                let shown = !is_root
+                    && !SKIP.contains(&role.as_str())
+                    && (INTERACTIVE.contains(&role.as_str()) || named);
+                let (child_depth, child_parent) = if shown {
+                    (depth + 1, Some(order.len()))
+                } else {
+                    (depth, parent)
+                };
+                let kids = raw.children.clone();
+                if shown {
+                    order.push((raw, depth, parent));
+                }
+                for c in kids {
+                    next.push((c, child_depth, false, child_parent));
+                }
+            }
+            level = next;
+        }
+        let mut kids: HashMap<Option<usize>, Vec<usize>> = HashMap::new();
+        for (i, (_, _, parent)) in order.iter().enumerate() {
+            kids.entry(*parent).or_default().push(i);
+        }
+        let mut dfs = Vec::with_capacity(order.len());
+        let mut stack: Vec<usize> = kids.get(&None).cloned().unwrap_or_default();
+        stack.reverse();
+        while let Some(i) = stack.pop() {
+            dfs.push(i);
+            if let Some(ch) = kids.get(&Some(i)) {
+                stack.extend(ch.iter().rev());
+            }
+        }
+        let mut slots: Vec<Option<(Raw, u16, Option<usize>)>> = order.into_iter().map(Some).collect();
+        let order: Vec<(Raw, u16)> = dfs.into_iter().filter_map(|i| slots[i].take()).map(|(r, d, _)| (r, d)).collect();
+        let mut nodes = Vec::new();
+        let mut focus = None;
+        for (raw, depth) in order.into_iter().take(self.max_nodes) {
+            let role = short_role(&raw.role, &raw.states);
+            let id = self.id_for(&raw.obj);
+            if raw.states.contains("focused") {
+                focus = Some(id);
+            }
+            let mut states = raw.states.clone();
+            // Never send a password's contents anywhere.
+            let value = if raw.role == "password text" { String::new() } else { raw.value.clone() };
+            if raw.interfaces.iter().any(|i| i == "org.a11y.atspi.Action") {
+                states.insert("actionable".into());
+            }
+            nodes.push(Node { id, role, name: raw.name.trim().to_string(), value, states, depth });
+        }
+        Ok((
+            Ui { window: Some(title), app: None, focus, nodes, unavailable: false, files: BTreeSet::new() },
+            Some(app_name),
+        ))
+    }
+
+    pub async fn do_click(&self, obj: &ObjRef) -> Result<()> {
+        let p = self.proxy(obj, "org.a11y.atspi.Action").await?;
+        let actions: Vec<(String, String, String)> = p.call("GetActions", &()).await
+            .map_err(|_| anyhow!("no Action interface"))?;
+        let pick = ["click", "press", "activate", "toggle", "open", "jump", "select"]
+            .iter()
+            .find_map(|want| actions.iter().position(|(n, _, _)| n.eq_ignore_ascii_case(want)))
+            .or(if actions.is_empty() { None } else { Some(0) })
+            .ok_or_else(|| anyhow!("node has no actions"))?;
+        let _: bool = p.call("DoAction", &(pick as i32)).await?;
+        Ok(())
+    }
+
+    pub async fn grab_focus(&self, obj: &ObjRef) -> Result<()> {
+        let p = self.proxy(obj, "org.a11y.atspi.Component").await?;
+        let _: bool = p.call("GrabFocus", &()).await?;
+        Ok(())
+    }
+
+    pub async fn set_text(&self, obj: &ObjRef, text: &str) -> Result<bool> {
+        let p = self.proxy(obj, "org.a11y.atspi.EditableText").await?;
+        Ok(p.call("SetTextContents", &(text,)).await?)
+    }
+
+    /// Key events through AT-SPI's device controller. Works on X11 and on
+    /// compositors that implement it; the caller verifies the effect anyway.
+    pub async fn generate_key(&self, keysym: u32, kind: u32) -> Result<()> {
+        let p = zbus::proxy::Builder::<Proxy>::new(&self.conn)
+            .destination(REGISTRY)?
+            .path("/org/a11y/atspi/registry/deviceeventcontroller")?
+            .interface("org.a11y.atspi.DeviceEventController")?
+            .cache_properties(zbus::proxy::CacheProperties::No)
+            .build()
+            .await?;
+        // kind: 0 press, 1 release, 2 press+release, 3 string. keysym form uses kind 2 with "".
+        let _: () = p.call("GenerateKeyboardEvent", &(keysym as i32, "", kind)).await?;
+        Ok(())
+    }
+}
+
+#[allow(dead_code)]
+fn _unused(_: OwnedValue) {}

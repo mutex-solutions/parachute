@@ -1,0 +1,161 @@
+use crate::{Action, Predicate, Query};
+use serde::Serialize;
+use std::collections::BTreeSet;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Node {
+    /// Generation-specific, never reused for a replacement node.
+    pub id: u64,
+    pub role: String,
+    pub name: String,
+    pub value: String,
+    pub states: BTreeSet<String>,
+    /// Depth below the window root, for display only.
+    pub depth: u16,
+}
+
+impl Node {
+    pub fn new(id: u64, role: &str, name: &str) -> Self {
+        Self {
+            id,
+            role: role.into(),
+            name: name.into(),
+            value: String::new(),
+            states: BTreeSet::from(["enabled".into()]),
+            depth: 0,
+        }
+    }
+
+    pub fn matches(&self, q: &Query) -> bool {
+        q.role.as_ref().is_none_or(|s| *s == self.role)
+            && q.name.as_ref().is_none_or(|s| *s == self.name)
+            && q.value.as_ref().is_none_or(|s| *s == self.value)
+            && q.state.as_ref().is_none_or(|s| self.states.contains(s))
+    }
+}
+
+/// Complete foreground snapshot unless `unavailable`. Files are independent.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Ui {
+    pub window: Option<String>,
+    /// The app that owns the window. A step may name the app instead of the
+    /// title, because many apps change their title as the document changes.
+    pub app: Option<String>,
+    pub focus: Option<u64>,
+    pub nodes: Vec<Node>,
+    pub unavailable: bool,
+    pub files: BTreeSet<String>,
+}
+
+impl Ui {
+    /// True if `w` is the window's exact title or its app's name.
+    pub fn in_window(&self, w: &str) -> bool {
+        self.window.as_deref() == Some(w) || self.app.as_deref() == Some(w)
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Truth {
+    True,
+    False,
+    Unknown,
+}
+
+impl From<bool> for Truth {
+    fn from(value: bool) -> Self {
+        if value { Self::True } else { Self::False }
+    }
+}
+
+impl Predicate {
+    pub fn eval(&self, ui: &Ui) -> Truth {
+        self.observe(ui, &mut |_, _| {})
+    }
+
+    /// Visit every leaf in source order so a disjunction switching witnesses
+    /// cannot silently carry over a stability interval.
+    pub(crate) fn observe(&self, ui: &Ui, record: &mut impl FnMut(Truth, Option<u64>)) -> Truth {
+        use Truth::*;
+        let (result, witness) = match self {
+            Self::Not(p) => {
+                return match p.observe(ui, record) {
+                    True => False,
+                    False => True,
+                    Unknown => Unknown,
+                };
+            }
+            Self::All(ps) | Self::Any(ps) => {
+                let (identity, decisive) = if matches!(self, Self::All(_)) {
+                    (True, False)
+                } else {
+                    (False, True)
+                };
+                let mut result = identity;
+                for p in ps {
+                    let t = p.observe(ui, record);
+                    if t == decisive || (t == Unknown && result == identity) {
+                        result = t;
+                    }
+                }
+                return result;
+            }
+            Self::File(path) => (ui.files.contains(path).into(), None),
+            _ if ui.unavailable => (Unknown, None),
+            Self::Window(s) => (ui.in_window(s).into(), None),
+            Self::Exists(q) | Self::Focus(q) => {
+                let focus = matches!(self, Self::Focus(_));
+                let id = ui
+                    .nodes
+                    .iter()
+                    .find(|n| (!focus || ui.focus == Some(n.id)) && n.matches(q))
+                    .map(|n| n.id);
+                (id.is_some().into(), id)
+            }
+        };
+        record(result, witness);
+        result
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Effect {
+    Act {
+        window: String,
+        id: u64,
+        action: Action,
+    },
+    Key {
+        window: String,
+        chord: String,
+    },
+    Type {
+        window: String,
+        text: String,
+    },
+    Open(String),
+    Call(String),
+}
+
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum DispatchError {
+    Stale,
+    Denied,
+    /// A lost acknowledgement is not proof that the action didn't happen.
+    Indeterminate,
+}
+
+/// Time is monotonic integer milliseconds. Reads must be fresh even if no
+/// notification arrived. Effects must recheck identity/scope before delivery.
+pub trait Backend {
+    fn now(&self) -> u64;
+    /// Re-read live state. Called before every snapshot the runtime uses.
+    /// The mock's state is already current, so the default does nothing.
+    fn refresh(&mut self) {}
+    fn snapshot(&self) -> &Ui;
+    /// Advance to the next notification or `until`, whichever is earlier.
+    /// For a future deadline, must make progress without overshooting it.
+    fn advance(&mut self, until: u64);
+    fn dispatch(&mut self, effect: Effect) -> Result<(), DispatchError>;
+}

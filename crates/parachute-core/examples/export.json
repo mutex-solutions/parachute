@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "steps": [
+    {"open": "demo:editor"},
+    {"wait_until": {"test": {"window": "Editor"}, "timeout_ms": 500}},
+    {"call": "export_pdf"},
+    {"wait_until": {
+      "test": {"any": [
+        {"file": "out.pdf"},
+        {"all": [{"window": "Export options"}, {"exists": {"role": "button", "name": "Continue", "state": "enabled"}}]}
+      ]},
+      "timeout_ms": 1000, "stable_ms": 10
+    }},
+    {"if": {"test": {"window": "Export options"}, "then": [
+      {"act": {"window": "Export options", "target": {"role": "button", "name": "Continue"}, "action": "click"}}
+    ]}},
+    {"wait_until": {"test": {"file": "out.pdf"}, "timeout_ms": 500, "stable_ms": 20}}
+  ],
+  "goal": {"all": [{"file": "out.pdf"}, {"window": "Editor"}]}
+}

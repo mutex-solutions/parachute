@@ -1,0 +1,20 @@
+[package]
+name = "parachute-agent"
+description = "Parachute: an open screen agent for Linux and Android. CLI and MCP server."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "../../README.md"
+
+[[bin]]
+name = "parachute"
+path = "src/main.rs"
+
+[dependencies]
+parachute-core = { path = "../parachute-core" }
+parachute-linux = { path = "../parachute-linux" }
+clap = { version = "4", features = ["derive"] }
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true

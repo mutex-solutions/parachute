@@ -1,0 +1,372 @@
+//! Linux backend for Parachute.
+pub mod atspi;
+pub mod input;
+pub mod launch;
+pub mod mutter;
+
+use anyhow::Result;
+use parachute_core::{Action, Backend, DispatchError, Effect, Ui};
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+pub use atspi::Atspi;
+
+/// One line per effect, for the action log and for `--verbose`.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct Logged {
+    pub at_ms: u64,
+    pub effect: String,
+    pub ok: bool,
+    pub note: String,
+}
+
+pub struct LinuxBackend {
+    rt: tokio::runtime::Runtime,
+    atspi: Atspi,
+    keyboard: Option<input::Keyboard>,
+    keyboard_error: Option<String>,
+    mutter: Option<mutter::MutterKeys>,
+    mutter_tried: bool,
+    start: Instant,
+    clock: std::cell::Cell<u64>,
+    ui: Ui,
+    /// Restrict the view to this app (name substring). None = the active window.
+    pub app: Option<String>,
+    pub app_name: Option<String>,
+    files: Vec<String>,
+    pub log: Vec<Logged>,
+    pub dry_run: bool,
+}
+
+fn expand(path: &str) -> PathBuf {
+    if let Some(rest) = path.strip_prefix("~/") {
+        if let Some(home) = std::env::var_os("HOME") {
+            return PathBuf::from(home).join(rest);
+        }
+    }
+    PathBuf::from(path)
+}
+
+/// X keysyms for the AT-SPI key fallback.
+fn keysym(key: &str) -> Option<u32> {
+    let k = key.to_ascii_lowercase();
+    Some(match k.as_str() {
+        "ctrl" | "control" => 0xffe3,
+        "shift" => 0xffe1,
+        "alt" => 0xffe9,
+        "super" | "meta" | "win" => 0xffeb,
+        "enter" | "return" => 0xff0d,
+        "esc" | "escape" => 0xff1b,
+        "tab" => 0xff09,
+        "space" => 0x20,
+        "backspace" => 0xff08,
+        "delete" | "del" => 0xffff,
+        "home" => 0xff50,
+        "left" => 0xff51,
+        "up" => 0xff52,
+        "right" => 0xff53,
+        "down" => 0xff54,
+        "pageup" => 0xff55,
+        "pagedown" => 0xff56,
+        "end" => 0xff57,
+        f if f.len() >= 2 && f.starts_with('f') && f[1..].parse::<u32>().is_ok_and(|n| (1..=12).contains(&n)) => {
+            0xffbe + f[1..].parse::<u32>().unwrap() - 1
+        }
+        s if s.chars().count() == 1 => s.chars().next().unwrap() as u32,
+        _ => return None,
+    })
+}
+
+impl LinuxBackend {
+    pub fn new(app: Option<String>) -> Result<Self> {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+        let atspi = rt.block_on(Atspi::connect())?;
+        let mut b = Self {
+            rt,
+            atspi,
+            keyboard: None,
+            keyboard_error: None,
+            mutter: None,
+            mutter_tried: false,
+            start: Instant::now(),
+            clock: std::cell::Cell::new(0),
+            ui: Ui::default(),
+            app,
+            app_name: None,
+            files: Vec::new(),
+            log: Vec::new(),
+            dry_run: false,
+        };
+        b.refresh();
+        Ok(b)
+    }
+
+    pub fn watch_files(&mut self, files: Vec<String>) {
+        self.files = files;
+        self.refresh();
+    }
+
+    pub fn ui(&self) -> &Ui {
+        &self.ui
+    }
+
+    fn real_ms(&self) -> u64 {
+        self.start.elapsed().as_millis() as u64
+    }
+
+    pub fn windows(&self) -> Result<Vec<(String, String, BTreeSet<String>)>> {
+        Ok(self.rt.block_on(self.atspi.windows())?.into_iter().map(|(a, t, s, _)| (a, t, s)).collect())
+    }
+
+    fn keyboard(&mut self) -> Option<&mut input::Keyboard> {
+        if self.keyboard.is_none() && self.keyboard_error.is_none() {
+            match input::Keyboard::open() {
+                Ok(k) => self.keyboard = Some(k),
+                Err(e) => self.keyboard_error = Some(format!("{e:#}")),
+            }
+        }
+        self.keyboard.as_mut()
+    }
+
+    pub fn keyboard_status(&mut self) -> Result<(), String> {
+        if self.keyboard().is_some() { Ok(()) } else { Err(self.keyboard_error.clone().unwrap_or_default()) }
+    }
+
+    fn atspi_chord(&self, chord: &str) -> Result<()> {
+        let syms: Vec<u32> = chord
+            .split('+')
+            .map(|p| keysym(p.trim()).ok_or_else(|| anyhow::anyhow!("unknown key {p}")))
+            .collect::<Result<_>>()?;
+        let (last, mods) = syms.split_last().unwrap();
+        self.rt.block_on(async {
+            for m in mods {
+                self.atspi.generate_key(*m, 0).await?;
+            }
+            self.atspi.generate_key(*last, 2).await?;
+            for m in mods.iter().rev() {
+                self.atspi.generate_key(*m, 1).await?;
+            }
+            anyhow::Ok(())
+        })
+    }
+
+    fn mutter(&mut self) -> bool {
+        if !self.mutter_tried {
+            self.mutter_tried = true;
+            self.mutter = self.rt.block_on(mutter::MutterKeys::open()).ok();
+        }
+        self.mutter.is_some()
+    }
+
+    fn mutter_keys(&mut self, keys: &[(evdev::KeyCode, bool)]) -> Result<()> {
+        let m = self.mutter.as_ref().unwrap();
+        self.rt.block_on(async {
+            for (k, down) in keys {
+                m.key(k.0, *down).await?;
+                tokio::time::sleep(Duration::from_millis(3)).await;
+            }
+            anyhow::Ok(())
+        })
+    }
+
+    /// Which keyboard route works here: "uinput", "gnome" or an error.
+    pub fn key_route(&mut self) -> Result<&'static str, String> {
+        if self.keyboard().is_some() {
+            return Ok("uinput");
+        }
+        if self.mutter() {
+            return Ok("gnome remote desktop");
+        }
+        Err(self.keyboard_error.clone().unwrap_or_default())
+    }
+
+    fn press(&mut self, chord: &str) -> Result<String> {
+        if let Some(k) = self.keyboard() {
+            k.chord(chord)?;
+            return Ok("uinput".into());
+        }
+        if self.mutter() {
+            let keys = input::parse_chord(chord)?;
+            let mut seq: Vec<_> = keys.iter().map(|k| (*k, true)).collect();
+            seq.extend(keys.iter().rev().map(|k| (*k, false)));
+            self.mutter_keys(&seq)?;
+            return Ok("gnome remote desktop".into());
+        }
+        self.atspi_chord(chord)?;
+        Ok("at-spi key event (uinput unavailable)".into())
+    }
+
+    fn type_text(&mut self, text: &str) -> Result<String> {
+        if let Some(k) = self.keyboard() {
+            k.text(text)?;
+            return Ok("uinput".into());
+        }
+        if input::can_type(text) && self.mutter() {
+            let shift = evdev::KeyCode::KEY_LEFTSHIFT;
+            let mut seq = Vec::new();
+            for c in text.chars() {
+                let (k, sh) = input::char_key(c).unwrap();
+                if sh { seq.push((shift, true)); }
+                seq.push((k, true));
+                seq.push((k, false));
+                if sh { seq.push((shift, false)); }
+            }
+            self.mutter_keys(&seq)?;
+            return Ok("gnome remote desktop".into());
+        }
+        // Fall back to inserting at the caret of the focused editable node.
+        let focus = self.ui.focus.and_then(|id| self.atspi.resolve(id).cloned());
+        let Some(obj) = focus else { anyhow::bail!("no keyboard and no focused text field") };
+        self.rt.block_on(async {
+            let p = zbus::proxy::Builder::<zbus::Proxy>::new(&self.atspi_conn())
+                .destination(obj.bus.clone())?
+                .path(obj.path.clone())?
+                .interface("org.a11y.atspi.Text")?
+                .cache_properties(zbus::proxy::CacheProperties::No)
+                .build()
+                .await?;
+            let caret: i32 = p.get_property("CaretOffset").await.unwrap_or(-1);
+            let e = zbus::proxy::Builder::<zbus::Proxy>::new(&self.atspi_conn())
+                .destination(obj.bus.clone())?
+                .path(obj.path.clone())?
+                .interface("org.a11y.atspi.EditableText")?
+                .cache_properties(zbus::proxy::CacheProperties::No)
+                .build()
+                .await?;
+            let _: bool = e.call("InsertText", &(caret.max(0), text, text.chars().count() as i32)).await?;
+            anyhow::Ok(())
+        })?;
+        Ok("inserted with EditableText (uinput unavailable)".into())
+    }
+
+    fn atspi_conn(&self) -> zbus::Connection {
+        self.atspi.connection().clone()
+    }
+
+    fn run_effect(&mut self, effect: &Effect) -> Result<String, (DispatchError, String)> {
+        let stale = |m: &str| (DispatchError::Stale, m.to_string());
+        let fail = |e: anyhow::Error| (DispatchError::Indeterminate, format!("{e:#}"));
+        match effect {
+            Effect::Act { window, id, action } => {
+                if !self.ui.in_window(window) {
+                    return Err(stale("window changed"));
+                }
+                let obj = self.atspi.resolve(*id).cloned().ok_or_else(|| stale("node gone"))?;
+                if !self.ui.nodes.iter().any(|n| n.id == *id) {
+                    return Err(stale("node no longer shown"));
+                }
+                let r = match action {
+                    Action::Click => self.rt.block_on(self.atspi.do_click(&obj)).map(|_| "DoAction".to_string()),
+                    Action::Focus => self.rt.block_on(self.atspi.grab_focus(&obj)).map(|_| "GrabFocus".to_string()),
+                    Action::SetValue(text) => match self.rt.block_on(self.atspi.set_text(&obj, text)) {
+                        Ok(_) => Ok("SetTextContents".to_string()),
+                        Err(_) => {
+                            // No EditableText: focus, select all, type.
+                            let _ = self.rt.block_on(self.atspi.grab_focus(&obj));
+                            std::thread::sleep(Duration::from_millis(60));
+                            self.press("Ctrl+A")
+                                .and_then(|_| if text.is_empty() { self.press("Delete") } else { self.type_text(text) })
+                                .map(|how| format!("focus + select all + {how}"))
+                        }
+                    },
+                };
+                // A failed call is not proof nothing happened; the runtime re-reads anyway.
+                r.map_err(|e| (DispatchError::Denied, format!("{e:#}")))
+            }
+            Effect::Key { window, chord } => {
+                if !self.ui.in_window(window) {
+                    return Err(stale("window changed"));
+                }
+                self.press(chord).map_err(fail)
+            }
+            Effect::Type { window, text } => {
+                if !self.ui.in_window(window) {
+                    return Err(stale("window changed"));
+                }
+                self.type_text(text).map_err(fail)
+            }
+            Effect::Open(target) => launch::open(target)
+                .map(|id| format!("launched {id}"))
+                .map_err(|e| (DispatchError::Denied, format!("{e:#}"))),
+            Effect::Call(name) => Err((DispatchError::Denied, format!("unknown skill {name}"))),
+        }
+    }
+}
+
+impl Backend for LinuxBackend {
+    fn now(&self) -> u64 {
+        self.clock.get()
+    }
+
+    fn refresh(&mut self) {
+        let snap = self.rt.block_on(self.atspi.snapshot(self.app.as_deref()));
+        let mut ui = match snap {
+            Ok((mut ui, app)) => {
+                ui.app = app.clone();
+                if app.is_some() {
+                    self.app_name = app;
+                }
+                ui
+            }
+            Err(_) => Ui { unavailable: true, ..Ui::default() },
+        };
+        ui.files = self
+            .files
+            .iter()
+            .filter(|f| expand(f).exists())
+            .cloned()
+            .collect();
+        self.ui = ui;
+        let real = self.real_ms();
+        if real > self.clock.get() {
+            self.clock.set(real);
+        }
+    }
+
+    fn snapshot(&self) -> &Ui {
+        &self.ui
+    }
+
+    fn advance(&mut self, until: u64) {
+        let real = self.real_ms();
+        if until > real {
+            std::thread::sleep(Duration::from_millis(until - real));
+        }
+        // Report exactly the requested wake time; the next refresh catches up to real time.
+        if until > self.clock.get() {
+            self.clock.set(until);
+        } else {
+            self.clock.set(self.clock.get() + 1);
+        }
+    }
+
+    fn dispatch(&mut self, effect: Effect) -> Result<(), DispatchError> {
+        let at_ms = self.real_ms();
+        let desc = describe(&effect);
+        if self.dry_run {
+            self.log.push(Logged { at_ms, effect: desc, ok: true, note: "dry run".into() });
+            return Ok(());
+        }
+        let r = self.run_effect(&effect);
+        let (ok, note) = match &r {
+            Ok(n) => (true, n.clone()),
+            Err((_, n)) => (false, n.clone()),
+        };
+        self.log.push(Logged { at_ms, effect: desc, ok, note });
+        // Let the app react before the runtime's next fresh read.
+        std::thread::sleep(Duration::from_millis(40));
+        r.map(|_| ()).map_err(|(e, _)| e)
+    }
+}
+
+pub fn describe(effect: &Effect) -> String {
+    match effect {
+        Effect::Act { action: Action::SetValue(v), id, .. } => format!("set_value #{id} ({} chars)", v.chars().count()),
+        Effect::Act { action, id, .. } => format!("{action:?} #{id}").to_lowercase(),
+        Effect::Key { chord, .. } => format!("key {chord}"),
+        Effect::Type { text, .. } => format!("type ({} chars)", text.chars().count()),
+        Effect::Open(t) => format!("open {t}"),
+        Effect::Call(n) => format!("call {n}"),
+    }
+}
