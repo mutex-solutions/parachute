@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">Parachute</string>
+    <string name="accessibility_service_description">Lets Parachute read the screen and act for you.</string>
+</resources>

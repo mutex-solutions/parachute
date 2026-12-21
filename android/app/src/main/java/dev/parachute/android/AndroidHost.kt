@@ -1,0 +1,165 @@
+package dev.parachute.android
+
+import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction
+import com.phoneuse.agent.GlobalAction
+import com.phoneuse.agent.ServiceUnavailableException
+import com.phoneuse.agent.SettleKind
+import com.phoneuse.screen.ScreenSnapshot
+import com.phoneuse.screen.UiNode
+import com.phoneuse.service.AccessibilityTreeReader
+import com.phoneuse.service.PhoneUseAccessibilityService
+import kotlinx.coroutines.runBlocking
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * The one method dispatcher of the Android platform layer. Two transports reach it with the same methods and
+ * JSON: the Rust core in this process through JNI ([Host.call]) and the Rust core on a computer through
+ * [HostSocket]. The vendored OpenPhoneUse controller does the work.
+ *
+ * Node handles: `observe` numbers the nodes of one read and returns its generation `gen`. Every method that
+ * names a node takes `gen` and `id`; a handle from an older read is refused as stale, never guessed.
+ */
+class AndroidHost : Host {
+    private var gen = 0L
+    private var nodes: List<UiNode> = emptyList()
+
+    /** JNI entry: the same envelope as the socket, without the id. */
+    override fun call(method: String, argsJson: String): String = try {
+        JSONObject().put("ok", true).put("result", invoke(method, JSONObject(argsJson.ifEmpty { "{}" }))).toString()
+    } catch (e: Exception) {
+        JSONObject().put("ok", false).put("error", message(e)).toString()
+    }
+
+    /** Runs one method. Blocks; never call it on the main thread. Throws with a short reason on failure. */
+    @Synchronized
+    fun invoke(method: String, a: JSONObject): Any {
+        val service = PhoneUseAccessibilityService.instance ?: throw ServiceUnavailableException()
+        val c = service.controller
+        return runBlocking {
+            when (method) {
+                "observe" -> observe(c.snapshot())
+                "click" -> {
+                    val node = node(a)
+                    var how = "action"
+                    var done = c.click(node)
+                    if (!done) {
+                        // No clickable node there (a custom view): touch the part of it that is not covered.
+                        val b = node.uncovered ?: node.bounds
+                        how = "tap"
+                        done = !b.isEmpty && c.tap(b.centerX, b.centerY)
+                    }
+                    JSONObject().put("done", done).put("how", how)
+                }
+                "set_text" -> done(c.setText(node(a), a.getString("text")))
+                "focus" -> {
+                    val node = node(a)
+                    val live = AccessibilityTreeReader(service).resolve(node) ?: throw IllegalStateException("stale: node gone")
+                    val ok = live.performAction(AccessibilityNodeInfo.ACTION_FOCUS) ||
+                        (node.editable && live.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                    done(ok)
+                }
+                "global" -> when (val action = a.getString("action").lowercase()) {
+                    "enter" -> {
+                        // Enter is the keyboard's action key (Search, Go, Next, Send) on the field that has input focus.
+                        val f = service.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+                            ?: throw IllegalStateException("no field has input focus")
+                        if (f.packageName?.toString() == AccessibilityTreeReader.OWN_PACKAGE) throw IllegalStateException("no field has input focus")
+                        done(f.performAction(AccessibilityAction.ACTION_IME_ENTER.id))
+                    }
+                    else -> {
+                        val g = try { GlobalAction.valueOf(action.uppercase()) } catch (_: IllegalArgumentException) {
+                            throw IllegalArgumentException("unknown global action $action")
+                        }
+                        done(c.globalAction(g))
+                    }
+                }
+                "scroll" -> done(c.scroll(if (a.has("id")) node(a) else null, a.getString("direction")))
+                "launch" -> done(c.launchApp(a.getString("package"), a.optBoolean("fresh", false)))
+                "open_uri" -> done(c.openUri(a.getString("uri")))
+                "apps" -> JSONObject().put("apps", JSONArray(c.installedApps().map {
+                    JSONObject().put("package", it.packageName).put("label", it.label)
+                }))
+                "settle" -> {
+                    val kind = when (a.optString("kind", "action")) {
+                        "app" -> SettleKind.APP
+                        "link" -> SettleKind.LINK
+                        else -> SettleKind.ACTION
+                    }
+                    JSONObject().put("how", c.settleAfterAction(null, kind))
+                }
+                else -> throw IllegalArgumentException("unknown method $method")
+            }
+        }
+    }
+
+    private fun done(ok: Boolean) = JSONObject().put("done", ok)
+
+    private fun node(a: JSONObject): UiNode {
+        if (a.getLong("gen") != gen) throw IllegalStateException("stale: the screen was read again since this handle")
+        return nodes.getOrNull(a.getInt("id")) ?: throw IllegalStateException("stale: unknown node")
+    }
+
+    /** The whole read as a flat, depth-first list. Pruning and wording for the model happen in the Rust core. */
+    private fun observe(snap: ScreenSnapshot): JSONObject {
+        val flat = ArrayList<UiNode>()
+        val out = JSONArray()
+        fun walk(n: UiNode, depth: Int, system: Boolean) {
+            if (!n.covered) {
+                val o = JSONObject().put("id", flat.size).put("depth", depth).put("window", n.windowId)
+                n.className?.let { o.put("class", it) }
+                if (!n.showingHint) n.text?.takeIf { it.isNotEmpty() }?.let { o.put("text", it.take(MAX_TEXT)) }
+                n.contentDescription?.takeIf { it.isNotEmpty() }?.let { o.put("desc", it.take(MAX_TEXT)) }
+                (n.hint ?: n.text.takeIf { n.showingHint })?.takeIf { it.isNotEmpty() }?.let { o.put("hint", it.take(MAX_TEXT)) }
+                n.viewId?.let { o.put("view_id", it) }
+                o.put("bounds", JSONArray(listOf(n.bounds.left, n.bounds.top, n.bounds.right, n.bounds.bottom)))
+                val flags = JSONArray()
+                if (system) flags.put("system")
+                if (n.clickable) flags.put("clickable")
+                if (n.longClickable) flags.put("long_clickable")
+                if (n.editable) flags.put("editable")
+                if (n.scrollable) flags.put("scrollable")
+                if (n.checkable) flags.put("checkable")
+                if (n.checked) flags.put("checked")
+                if (!n.enabled) flags.put("disabled")
+                if (n.focused) flags.put("focused")
+                if (n.selected) flags.put("selected")
+                if (n.password) flags.put("password")
+                if (n.moreAfter) flags.put("more_after")
+                if (n.moreBefore) flags.put("more_before")
+                if (!n.visibleToUser) flags.put("hidden")
+                if (n.heading) flags.put("heading")
+                if (n.hasRange) flags.put("range")
+                o.put("flags", flags)
+                flat.add(n)
+                out.put(o)
+            }
+            for (child in n.children) walk(child, depth + 1, system)
+        }
+        for (root in snap.roots) walk(root, 0, root.windowId in snap.systemWindowIds)
+        gen += 1
+        nodes = flat
+        return JSONObject()
+            .put("gen", gen)
+            .put("app", snap.packageName ?: JSONObject.NULL)
+            .put("keyboard", snap.keyboardVisible)
+            .put("truncated", snap.truncated)
+            .put("own_app_in_front", snap.ownAppInFront)
+            .put("active_is_system", snap.activeIsSystem)
+            .put("size", JSONArray(listOf(snap.displayWidth, snap.displayHeight)))
+            .put("nodes", out)
+    }
+
+    companion object {
+        private const val MAX_TEXT = 400
+
+        /** One dispatcher for the whole process, so both transports share node handles. */
+        val shared: AndroidHost by lazy { AndroidHost() }
+
+        fun message(e: Exception): String = when (e) {
+            is ServiceUnavailableException -> "accessibility service is off"
+            else -> e.message ?: e.toString()
+        }
+    }
+}
