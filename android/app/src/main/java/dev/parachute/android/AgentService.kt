@@ -1,0 +1,110 @@
+package dev.parachute.android
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.IBinder
+import android.util.Log
+
+/**
+ * The foreground service that is up while a task runs. It keeps the process in the foreground when the user is
+ * in another app and carries the notification with the Stop action. The task itself runs in [TaskRunner].
+ */
+class AgentService : Service() {
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_STOP) {
+            TaskRunner.stop()
+            return START_NOT_STICKY
+        }
+        // Every start must reach startForeground, also one that is about to stop.
+        try {
+            val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0
+            startForeground(RUNNING_ID, running(this, "Starting…"), type)
+        } catch (e: Exception) {
+            Log.w(TAG, "foreground refused: ${e.javaClass.simpleName}")
+        }
+        live = this
+        if (!TaskRunner.running) end()
+        return START_NOT_STICKY
+    }
+
+    private fun end() {
+        live = null
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
+    override fun onDestroy() {
+        if (live === this) live = null
+        super.onDestroy()
+    }
+
+    companion object {
+        private const val TAG = "ParachuteService"
+        private const val CHANNEL = "task"
+        private const val RUNNING_ID = 1
+        private const val RESULT_ID = 2
+        const val ACTION_STOP = "dev.parachute.android.STOP"
+
+        @Volatile private var live: AgentService? = null
+
+        fun start(context: Context) {
+            channel(context)
+            // The last result would otherwise fold the running notification, and its Stop action, into a group.
+            runCatching { manager(context).cancel(RESULT_ID) }
+            try {
+                context.startForegroundService(Intent(context, AgentService::class.java))
+            } catch (e: Exception) {
+                // Started from the background without leave to: the task still runs, with the overlay's Stop.
+                Log.w(TAG, "service not started: ${e.javaClass.simpleName}")
+            }
+        }
+
+        /** The latest progress line, shown in the notification. */
+        fun update(line: String) {
+            val s = live ?: return
+            runCatching { manager(s).notify(RUNNING_ID, running(s, line)) }
+        }
+
+        /** Ends the service and leaves the result as a normal notification. */
+        fun finish(context: Context, result: String) {
+            live?.end()
+            runCatching {
+                manager(context).notify(
+                    RESULT_ID,
+                    Notification.Builder(context, CHANNEL).setSmallIcon(R.drawable.ic_parachute)
+                        .setContentTitle("Parachute").setContentText(result).setStyle(Notification.BigTextStyle().bigText(result))
+                        .setContentIntent(open(context)).setAutoCancel(true).build(),
+                )
+            }
+        }
+
+        private fun manager(c: Context) = c.getSystemService(NotificationManager::class.java)
+
+        private fun channel(c: Context) = manager(c).createNotificationChannel(
+            NotificationChannel(CHANNEL, "Tasks", NotificationManager.IMPORTANCE_LOW).apply { description = "The running task and its result" },
+        )
+
+        private fun open(c: Context): PendingIntent =
+            PendingIntent.getActivity(c, 0, Intent(c, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+
+        private fun running(c: Context, line: String): Notification {
+            val stop = PendingIntent.getService(
+                c, 1, Intent(c, AgentService::class.java).setAction(ACTION_STOP), PendingIntent.FLAG_IMMUTABLE,
+            )
+            return Notification.Builder(c, CHANNEL).setSmallIcon(R.drawable.ic_parachute)
+                .setContentTitle("Parachute is working").setContentText(line.take(120))
+                .setOngoing(true).setOnlyAlertOnce(true).setContentIntent(open(c))
+                .addAction(Notification.Action.Builder(null, "Stop", stop).build())
+                .build()
+        }
+    }
+}

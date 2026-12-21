@@ -1,0 +1,250 @@
+package dev.parachute.android.voice
+
+import android.content.Context
+import android.content.Intent
+import android.media.AudioFormat
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.ParcelFileDescriptor
+import android.os.SystemClock
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
+import android.util.Log
+import dev.parachute.android.AppSettings
+import dev.parachute.android.VoiceTiming
+import java.io.File
+import java.util.Locale
+import kotlin.concurrent.thread
+
+/**
+ * One spoken task: opens the microphone, shows what is heard, and returns the text with its timing.
+ *
+ * Two engines. With an ElevenLabs key: our own recording ([Capture]) sent to Scribe. Otherwise Android's
+ * SpeechRecognizer without the system dialog, on-device when the phone offers it, else the default recognition
+ * service; partial results arrive live. The recognizer flow (prefer on-device, fall back when its language is
+ * missing, never trust a missing final callback) follows OpenPhoneUse's VoiceRecognizer.kt (MIT) and Mika's
+ * SystemSpeech.kt (Apache-2.0); see NOTICE.
+ *
+ * Main thread only. [testAudio] replaces the microphone with a WAV file, for devices without one.
+ */
+class VoiceInput(
+    private val context: Context,
+    private val onState: (State, String) -> Unit,
+    private val onText: (String, VoiceTiming) -> Unit,
+) {
+    enum class State { IDLE, LISTENING, TRANSCRIBING, ERROR }
+
+    private val main = Handler(Looper.getMainLooper())
+    private var recognizer: SpeechRecognizer? = null
+    private var capture: Capture? = null
+    private var session = 0
+    var listening = false
+        private set
+
+    fun start(settings: AppSettings, testAudio: File? = null) {
+        cancel()
+        val id = ++session
+        listening = true
+        onState(State.LISTENING, "Listening…")
+        if (settings.elevenKey.isNotBlank()) {
+            scribe(id, settings.elevenKey, testAudio)
+        } else {
+            val onDevice = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                runCatching { SpeechRecognizer.isOnDeviceRecognitionAvailable(context) }.getOrDefault(false)
+            system(id, onDevice, testAudio)
+        }
+    }
+
+    /** Done talking: use what was heard so far. */
+    fun stop() {
+        capture?.finish()
+        recognizer?.stopListening()
+    }
+
+    fun cancel() {
+        session++
+        listening = false
+        main.removeCallbacksAndMessages(null)
+        capture?.finish()
+        capture = null
+        recognizer?.let { r -> runCatching { r.cancel(); r.destroy() } }
+        recognizer = null
+    }
+
+    private fun fail(id: Int, why: String) {
+        if (id != session) return
+        cancel()
+        onState(State.ERROR, why)
+    }
+
+    private fun deliver(id: Int, text: String, timing: VoiceTiming) {
+        if (id != session) return
+        cancel()
+        if (text.isBlank()) {
+            onState(State.ERROR, "Didn't catch that. Try again.")
+        } else {
+            onState(State.IDLE, text)
+            onText(text, timing)
+        }
+    }
+
+    // ---- ElevenLabs Scribe -------------------------------------------------------------------------------------
+
+    private fun scribe(id: Int, key: String, testAudio: File?) {
+        thread(name = "parachute-listen") {
+            try {
+                val c = Capture(if (testAudio != null) FileSource(testAudio) else MicSource())
+                main.post { if (id == session) capture = c else c.finish() }
+                val heard = c.record()
+                if (id != session) return@thread
+                if (heard == null) {
+                    main.post { fail(id, "Didn't hear anything. Try again.") }
+                    return@thread
+                }
+                main.post { if (id == session) onState(State.TRANSCRIBING, "Transcribing…") }
+                val text = ElevenLabs.transcribe(key, heard.wav)
+                val timing = VoiceTiming("elevenlabs ${ElevenLabs.STT_MODEL}", heard.lastVoiceAt, heard.endpointAt, SystemClock.uptimeMillis())
+                main.post { deliver(id, text, timing) }
+            } catch (e: Exception) {
+                Log.w(TAG, "scribe failed: ${e.javaClass.simpleName}")
+                main.post { fail(id, e.message?.take(120) ?: "Voice input failed.") }
+            }
+        }
+    }
+
+    // ---- Android SpeechRecognizer ------------------------------------------------------------------------------
+
+    private fun system(id: Int, onDevice: Boolean, testAudio: File?) {
+        if (!onDevice && !SpeechRecognizer.isRecognitionAvailable(context)) {
+            fail(id, "Voice input isn't available on this device. Add an ElevenLabs key in Settings.")
+            return
+        }
+        val r = try {
+            if (onDevice && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
+            else SpeechRecognizer.createSpeechRecognizer(context)
+        } catch (e: RuntimeException) {
+            if (onDevice) system(id, false, testAudio) else fail(id, "Voice input could not start.")
+            return
+        }
+        recognizer = r
+        val engine = if (onDevice) "android on-device" else "android default"
+        // Language and region only: recognizers reject script tags such as zh-Hans-CN.
+        val locale = Locale.getDefault().let { Locale(it.language, it.country).toLanguageTag() }
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+            .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+            .putExtra(RecognizerIntent.EXTRA_LANGUAGE, locale)
+            .putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
+        var pipe: ParcelFileDescriptor? = null
+        if (testAudio != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pipe = feed(testAudio)
+            intent.putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE, pipe)
+                .putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_CHANNEL_COUNT, 1)
+                .putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
+                .putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_SAMPLING_RATE, Capture.SAMPLE_RATE)
+        }
+        r.setRecognitionListener(object : RecognitionListener {
+            private var partial = ""
+            private var lastVoiceAt = 0L
+            private var endpointAt = 0L
+
+            private fun current(block: () -> Unit) { if (id == session) block() }
+            private fun texts(b: Bundle?) = b?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
+            private fun finish(text: String) {
+                val now = SystemClock.uptimeMillis()
+                val end = if (endpointAt > 0) endpointAt else now
+                deliver(id, text, VoiceTiming(engine, if (lastVoiceAt > 0) minOf(lastVoiceAt, end) else end, end, now))
+            }
+
+            override fun onReadyForSpeech(params: Bundle?) = Unit
+            override fun onBeginningOfSpeech() = current { lastVoiceAt = SystemClock.uptimeMillis() }
+            override fun onRmsChanged(rmsdB: Float) = current { if (rmsdB >= VOICE_RMS_DB && endpointAt == 0L) lastVoiceAt = SystemClock.uptimeMillis() }
+            override fun onBufferReceived(buffer: ByteArray?) = Unit
+            override fun onEvent(eventType: Int, params: Bundle?) = Unit
+
+            override fun onEndOfSpeech() = current {
+                endpointAt = SystemClock.uptimeMillis()
+                onState(State.TRANSCRIBING, partial.ifBlank { "Transcribing…" })
+                // Some engines never send a final. Use the last partial if they stay silent.
+                main.postDelayed({ current { finish(partial) } }, FINAL_WAIT_MS)
+            }
+
+            override fun onPartialResults(partialResults: Bundle?) = current {
+                texts(partialResults).firstOrNull()?.takeIf { it.isNotBlank() }?.let {
+                    partial = it
+                    if (endpointAt == 0L) lastVoiceAt = SystemClock.uptimeMillis()
+                    onState(State.LISTENING, it)
+                }
+            }
+
+            override fun onResults(results: Bundle?) = current { finish(texts(results).firstOrNull().orEmpty().ifBlank { partial }) }
+
+            override fun onError(error: Int) = current {
+                Log.i(TAG, "recognizer error $error ($engine)")
+                when {
+                    partial.isNotBlank() -> finish(partial)
+                    // The on-device engine has no model for this language, or cannot run: use the default service.
+                    onDevice && error in ON_DEVICE_FALLBACK -> {
+                        recognizer?.let { runCatching { it.destroy() } }
+                        recognizer = null
+                        runCatching { pipe?.close() }
+                        system(id, false, testAudio)
+                    }
+                    else -> fail(id, message(error))
+                }
+            }
+        })
+        try {
+            r.startListening(intent)
+        } catch (e: RuntimeException) {
+            fail(id, "Voice input could not start.")
+        } finally {
+            // The recognition service has its own copy of the descriptor now.
+            runCatching { pipe?.close() }
+        }
+    }
+
+    /** A pipe that plays [file] at the speed of speech, then silence, into the recognizer. */
+    private fun feed(file: File): ParcelFileDescriptor {
+        val (read, write) = ParcelFileDescriptor.createPipe()
+        thread(name = "parachute-test-audio") {
+            runCatching {
+                ParcelFileDescriptor.AutoCloseOutputStream(write).use { out ->
+                    val source = FileSource(file)
+                    val frame = ShortArray(Capture.FRAME_SAMPLES)
+                    val bytes = ByteArray(frame.size * 2)
+                    val end = SystemClock.uptimeMillis() + 30_000
+                    while (SystemClock.uptimeMillis() < end) {
+                        source.read(frame)
+                        java.nio.ByteBuffer.wrap(bytes).order(java.nio.ByteOrder.LITTLE_ENDIAN).asShortBuffer().put(frame)
+                        out.write(bytes)
+                    }
+                }
+            }
+        }
+        return read
+    }
+
+    private fun message(error: Int): String = when (error) {
+        SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "Didn't catch that. Try again."
+        SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT, SpeechRecognizer.ERROR_SERVER -> "No connection for voice input."
+        SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Allow the microphone to talk to Parachute."
+        SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "Voice input is busy. Try again in a moment."
+        SpeechRecognizer.ERROR_AUDIO -> "Couldn't use the microphone."
+        12, 13 -> "This language isn't available for voice input."
+        else -> "Voice input failed ($error)."
+    }
+
+    private companion object {
+        const val TAG = "ParachuteVoice"
+        const val FINAL_WAIT_MS = 4_000L
+        const val VOICE_RMS_DB = 2f
+
+        /** ERROR_CLIENT, ERROR_SERVER, ERROR_LANGUAGE_NOT_SUPPORTED, ERROR_LANGUAGE_UNAVAILABLE, ERROR_SERVER_DISCONNECTED, ERROR_CANNOT_CHECK_SUPPORT. */
+        val ON_DEVICE_FALLBACK = setOf(4, 5, 11, 12, 13, 14)
+    }
+}

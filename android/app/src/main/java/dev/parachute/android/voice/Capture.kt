@@ -1,0 +1,178 @@
+// SPDX-License-Identifier: Apache-2.0
+// Origin: adapted from jarvis-assistant (https://github.com/Bwarhness/jarvis-assistant), commit b7570cc,
+// app/src/main/java/dk/foss/jarvis/voice/AudioCapture.kt (Apache-2.0): the capture loop with noise-floor
+// calibration, pre-roll, end-of-speech silence, minimum-speech rule and the WAV header.
+// Changed by Parachute: 20 ms frames, a shorter end silence, the audio can come from a file (for tests),
+// the result is WAV bytes in memory with the time speech ended, no Android main-thread posting.
+package dev.parachute.android.voice
+
+import android.annotation.SuppressLint
+import android.media.AudioFormat
+import android.media.AudioRecord
+import android.media.MediaRecorder
+import android.os.SystemClock
+import java.io.ByteArrayOutputStream
+import java.io.Closeable
+import java.io.File
+import java.io.InputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import kotlin.math.sqrt
+
+/** 16 kHz mono 16-bit PCM, one frame at a time. */
+interface PcmSource : Closeable {
+    /** Fills [frame] and returns the samples read, 0 or less when the source has ended. Blocks in real time. */
+    fun read(frame: ShortArray): Int
+}
+
+/** The microphone. The caller has checked RECORD_AUDIO. */
+@SuppressLint("MissingPermission")
+class MicSource : PcmSource {
+    private val record = AudioRecord(
+        MediaRecorder.AudioSource.VOICE_RECOGNITION, Capture.SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO,
+        AudioFormat.ENCODING_PCM_16BIT,
+        maxOf(AudioRecord.getMinBufferSize(Capture.SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT), Capture.SAMPLE_RATE),
+    )
+
+    init {
+        check(record.state == AudioRecord.STATE_INITIALIZED) { "the microphone is not available" }
+        record.startRecording()
+    }
+
+    override fun read(frame: ShortArray): Int = record.read(frame, 0, frame.size)
+
+    override fun close() {
+        runCatching { record.stop() }
+        record.release()
+    }
+}
+
+/**
+ * A 16 kHz mono 16-bit WAV file played at the speed of speech, as if it came from the microphone. For tests on
+ * devices without one (the emulator); silence follows the file so the end of speech is found the normal way.
+ */
+class FileSource(file: File) : PcmSource {
+    private val input: InputStream = file.inputStream().buffered().also { it.skip(WAV_HEADER.toLong()) }
+    private val startAt = SystemClock.uptimeMillis()
+    private var played = 0L
+
+    override fun read(frame: ShortArray): Int {
+        val bytes = ByteArray(frame.size * 2)
+        var n = 0
+        while (n < bytes.size) {
+            val r = input.read(bytes, n, bytes.size - n)
+            if (r <= 0) break
+            n += r
+        }
+        // After the file: silence, so a file without trailing silence still ends.
+        ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(frame)
+        played += frame.size * 1000L / Capture.SAMPLE_RATE
+        val ahead = startAt + played - SystemClock.uptimeMillis()
+        if (ahead > 0) Thread.sleep(ahead)
+        return frame.size
+    }
+
+    override fun close() = input.close()
+
+    private companion object {
+        const val WAV_HEADER = 44
+    }
+}
+
+/** One utterance: WAV bytes, and when its speech ended and when the end was decided (uptime milliseconds). */
+class Utterance(val wav: ByteArray, val lastVoiceAt: Long, val endpointAt: Long)
+
+/** Records one utterance and finds its end by loudness. Blocking; run it on a worker thread. */
+class Capture(private val source: PcmSource) {
+    @Volatile private var active = true
+
+    /** Ends the recording now; what was heard so far is the utterance. */
+    fun finish() { active = false }
+
+    /** Null when nobody spoke. [onLevel] gets 0..1 per frame for a level meter; [onSpeech] fires once. */
+    fun record(onSpeech: () -> Unit = {}, onLevel: (Float) -> Unit = {}): Utterance? = source.use { src ->
+        val frame = ShortArray(FRAME_SAMPLES)
+        val pcm = ByteArrayOutputStream()
+        // The frames just before speech was detected: without them the first word loses its start.
+        val preRoll = ArrayDeque<ByteArray>()
+        var threshold = SPEECH_RMS
+        var calibration = 0.0
+        var calibrated = 0
+        var speechStarted = false
+        var loudFrames = 0
+        var silenceMs = 0
+        var elapsedMs = 0
+        var lastVoiceAt = 0L
+        while (active) {
+            val n = src.read(frame)
+            if (n <= 0) break
+            elapsedMs += FRAME_MS
+            val level = rms(frame, n)
+            onLevel((level / 8000.0).coerceIn(0.0, 1.0).toFloat())
+            if (elapsedMs <= CALIBRATION_MS) {
+                // The room's noise sets the bar: speech must be clearly louder than it.
+                calibration += level
+                calibrated++
+                threshold = (calibration / calibrated * NOISE_MULTIPLIER).coerceIn(NOISE_FLOOR_MIN, SPEECH_RMS)
+            }
+            val bytes = ByteArray(n * 2)
+            ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().put(frame, 0, n)
+            if (level > threshold) {
+                loudFrames++
+                if (loudFrames >= START_FRAMES && !speechStarted) {
+                    speechStarted = true
+                    while (preRoll.isNotEmpty()) pcm.write(preRoll.removeFirst())
+                    onSpeech()
+                }
+                silenceMs = 0
+                lastVoiceAt = SystemClock.uptimeMillis()
+            } else if (speechStarted) {
+                silenceMs += FRAME_MS
+            }
+            if (speechStarted) {
+                pcm.write(bytes)
+            } else {
+                preRoll.addLast(bytes)
+                if (preRoll.size > PREROLL_MS / FRAME_MS) preRoll.removeFirst()
+            }
+            if ((speechStarted && silenceMs >= END_SILENCE_MS) || elapsedMs >= MAX_MS || (!speechStarted && elapsedMs >= NO_SPEECH_MS)) break
+        }
+        // Too little real speech is noise; a transcriber invents words for it.
+        if (!speechStarted || loudFrames < MIN_SPEECH_MS / FRAME_MS) return null
+        Utterance(wav(pcm.toByteArray()), lastVoiceAt, SystemClock.uptimeMillis())
+    }
+
+    private fun rms(buf: ShortArray, n: Int): Double {
+        var sum = 0.0
+        for (i in 0 until n) { val v = buf[i].toDouble(); sum += v * v }
+        return sqrt(sum / n)
+    }
+
+    companion object {
+        const val SAMPLE_RATE = 16000
+        const val FRAME_MS = 20
+        const val FRAME_SAMPLES = SAMPLE_RATE * FRAME_MS / 1000
+        private const val PREROLL_MS = 400
+        private const val SPEECH_RMS = 1000.0
+        private const val NOISE_MULTIPLIER = 2.5
+        private const val NOISE_FLOOR_MIN = 300.0
+        private const val CALIBRATION_MS = 300
+        private const val START_FRAMES = 3
+
+        /** Silence that ends the utterance. Under about 500 ms cuts people off after a short pause. */
+        const val END_SILENCE_MS = 700
+        private const val NO_SPEECH_MS = 8000
+        private const val MAX_MS = 30000
+        private const val MIN_SPEECH_MS = 300
+
+        /** [pcm] with a 44-byte WAV header in front. */
+        fun wav(pcm: ByteArray): ByteArray {
+            val h = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)
+            h.put("RIFF".toByteArray()).putInt(pcm.size + 36).put("WAVE".toByteArray())
+            h.put("fmt ".toByteArray()).putInt(16).putShort(1).putShort(1)
+            h.putInt(SAMPLE_RATE).putInt(SAMPLE_RATE * 2).putShort(2).putShort(16)
+            h.put("data".toByteArray()).putInt(pcm.size)
+            return h.array() + pcm
+        }
+    }
+}

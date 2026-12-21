@@ -1,0 +1,143 @@
+package dev.parachute.android
+
+import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioTrack
+import android.os.SystemClock
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
+import android.util.Log
+import dev.parachute.android.voice.ElevenLabs
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.concurrent.thread
+
+/**
+ * Speaks short lines: the acknowledgement and the result. With an ElevenLabs key it streams Flash audio; without
+ * one, or when that fails, it uses the phone's own TextToSpeech. A new line replaces the one being spoken.
+ * Every [say] reports when its first audio started (uptime milliseconds), which is what the latency log needs.
+ */
+object Speaker {
+    private const val TAG = "ParachuteSpeaker"
+    private var tts: TextToSpeech? = null
+    private var ready = false
+    private var pending: Pair<String, (Long) -> Unit>? = null
+    private val started = ConcurrentHashMap<String, (Long) -> Unit>()
+    private val utterance = AtomicInteger()
+
+    /** Bumped by every [say] and [stop]; a stream that sees another number stops playing. */
+    private val turn = AtomicInteger()
+
+    /** Starts the phone's speech engine ahead of the first line, so that line does not wait for it. */
+    @Synchronized
+    fun warm(context: Context) {
+        if (tts != null) return
+        tts = TextToSpeech(context.applicationContext) { status -> onInit(status) }
+    }
+
+    fun say(context: Context, text: String, settings: AppSettings, onFirstAudio: (Long) -> Unit = {}) {
+        val mine = turn.incrementAndGet()
+        synchronized(this) { tts?.stop() }
+        if (settings.elevenKey.isBlank()) {
+            system(context, text, onFirstAudio)
+            return
+        }
+        thread(name = "parachute-speak") {
+            try {
+                stream(settings, text, mine, onFirstAudio)
+            } catch (e: Exception) {
+                Log.w(TAG, "ElevenLabs speech failed (${e.javaClass.simpleName}); using the phone's voice")
+                if (turn.get() == mine) system(context, text, onFirstAudio)
+            }
+        }
+    }
+
+    fun stop() {
+        turn.incrementAndGet()
+        synchronized(this) {
+            pending = null
+            tts?.stop()
+        }
+    }
+
+    private fun stream(settings: AppSettings, text: String, mine: Int, onFirstAudio: (Long) -> Unit) {
+        val rate = ElevenLabs.TTS_SAMPLE_RATE
+        val track = AudioTrack.Builder()
+            .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANT).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+            .setAudioFormat(AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT).setSampleRate(rate).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
+            .setBufferSizeInBytes(maxOf(AudioTrack.getMinBufferSize(rate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT), rate))
+            .setTransferMode(AudioTrack.MODE_STREAM)
+            .build()
+        try {
+            var first = true
+            // A chunk can end in the middle of a 16-bit sample; the odd byte waits for the next chunk.
+            var carry: Byte? = null
+            ElevenLabs.speak(settings.elevenKey, settings.elevenVoice, text) { buf, n ->
+                if (turn.get() != mine) return@speak false
+                var data = buf
+                var len = n
+                carry?.let { c -> data = ByteArray(n + 1).also { it[0] = c; System.arraycopy(buf, 0, it, 1, n) }; len = n + 1 }
+                carry = if (len % 2 == 1) data[len - 1] else null
+                len -= len % 2
+                if (first && len > 0) {
+                    first = false
+                    track.play()
+                    onFirstAudio(SystemClock.uptimeMillis())
+                }
+                track.write(data, 0, len)
+                true
+            }
+            // Let the buffered tail play out unless a newer line took over.
+            if (turn.get() == mine && !first) {
+                track.stop()
+                val end = SystemClock.uptimeMillis() + 15_000
+                while (turn.get() == mine && track.playState == AudioTrack.PLAYSTATE_PLAYING && SystemClock.uptimeMillis() < end) Thread.sleep(50)
+            }
+            if (first) throw java.io.IOException("no audio")
+        } finally {
+            runCatching { track.pause(); track.flush() }
+            track.release()
+        }
+    }
+
+    @Synchronized
+    private fun system(context: Context, text: String, onFirstAudio: (Long) -> Unit) {
+        val engine = tts
+        if (engine == null || !ready) {
+            pending = text to onFirstAudio
+            warm(context)
+            return
+        }
+        val id = "parachute-${utterance.incrementAndGet()}"
+        started[id] = onFirstAudio
+        engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, id)
+    }
+
+    @Synchronized
+    private fun onInit(status: Int) {
+        val engine = tts ?: return
+        if (status != TextToSpeech.SUCCESS) {
+            Log.w(TAG, "text-to-speech unavailable ($status)")
+            engine.shutdown()
+            tts = null
+            pending = null
+            return
+        }
+        ready = true
+        engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+            override fun onStart(utteranceId: String?) {
+                started.remove(utteranceId)?.invoke(SystemClock.uptimeMillis())
+            }
+            override fun onDone(utteranceId: String?) { started.remove(utteranceId) }
+            @Deprecated("Deprecated in Java")
+            override fun onError(utteranceId: String?) { started.remove(utteranceId) }
+        })
+        pending?.let { (text, cb) ->
+            pending = null
+            val id = "parachute-${utterance.incrementAndGet()}"
+            started[id] = cb
+            engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, id)
+        }
+    }
+}

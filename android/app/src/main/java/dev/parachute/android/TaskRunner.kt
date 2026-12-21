@@ -1,0 +1,222 @@
+package dev.parachute.android
+
+import android.content.Context
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.util.Log
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.util.concurrent.CopyOnWriteArraySet
+import kotlin.concurrent.thread
+
+/** When the words of a spoken task ended and when their text was ready (uptime milliseconds). */
+data class VoiceTiming(
+    val engine: String,
+    /** The last moment speech was heard. */
+    val lastVoiceAt: Long,
+    /** When the recognizer decided the speaker had finished. */
+    val endpointAt: Long,
+    val transcriptAt: Long,
+)
+
+/**
+ * Runs one task at a time through the Rust core on a worker thread, and tells the UI, the notification and the
+ * overlay what happens. It lives as long as the process, so a run survives the activity going to the back.
+ */
+object TaskRunner {
+    interface Listener {
+        fun onLine(line: String) {}
+        fun onRunning(running: Boolean) {}
+        fun onResult(result: JSONObject) {}
+    }
+
+    private const val TAG = "Parachute"
+    private const val ACK = "On it."
+    private const val MAX_LINES = 400
+    private val ACTIONS = setOf("click", "set_text", "focus", "global", "scroll", "launch", "open_uri")
+
+    private val main = Handler(Looper.getMainLooper())
+    private val listeners = CopyOnWriteArraySet<Listener>()
+    private val log = ArrayList<String>()
+    private var nextId = 1L
+
+    @Volatile private var runningId = 0L
+    @Volatile private var stopped = false
+
+    val running: Boolean get() = runningId != 0L
+
+    /** The lines of the current or last run. */
+    fun lines(): List<String> = synchronized(log) { ArrayList(log) }
+
+    fun addListener(l: Listener) { listeners.add(l) }
+    fun removeListener(l: Listener) { listeners.remove(l) }
+
+    /** Starts [task]. False when another task is running or the setup is incomplete (a line says why). */
+    @Synchronized
+    fun start(context: Context, task: String, voice: VoiceTiming? = null): Boolean {
+        val app = context.applicationContext
+        if (running) return false
+        synchronized(log) { log.clear() }
+        val settings = SettingsStore(app).load()
+        val problem = when {
+            task.isBlank() -> "Say or type a task first."
+            !settings.ready -> "Enter the model's API key and model name in Settings first."
+            com.phoneuse.service.PhoneUseAccessibilityService.instance == null ->
+                "Turn on Parachute's accessibility service first."
+            else -> null
+        }
+        if (problem != null) {
+            line(problem)
+            return false
+        }
+        val id = nextId++
+        runningId = id
+        stopped = false
+        val startAt = SystemClock.uptimeMillis()
+        line("task: $task")
+        each { it.onRunning(true) }
+        AgentService.start(app)
+        main.post { Overlay.showStop { stop() } }
+        var ackAt = 0L
+        if (settings.speak) Speaker.say(app, ACK, settings) { ackAt = it }
+        thread(name = "parachute-task") {
+            val host = TaskHost()
+            val request = JSONObject().put("op", "task").put("id", id).put("task", task).put("settings", settings.forCore())
+            val reply = try {
+                JSONObject(Core.nativeRun(host, request.toString()))
+            } catch (e: Throwable) {
+                JSONObject().put("ok", false).put("error", "the core failed: ${e.javaClass.simpleName}")
+            }
+            finish(app, settings, task, reply, voice, startAt, { ackAt }, host.firstActionAt)
+        }
+        return true
+    }
+
+    /** The user's Stop, from the app, the notification or the overlay. Safe to call at any time. */
+    fun stop() {
+        val id = runningId
+        if (id == 0L || stopped) return
+        stopped = true
+        line("stopping…")
+        Core.nativeCancel(id)
+        Speaker.stop()
+        main.post { Overlay.cancelAsk() }
+    }
+
+    private fun finish(
+        app: Context, settings: AppSettings, task: String, reply: JSONObject, voice: VoiceTiming?,
+        startAt: Long, ackAt: () -> Long, firstActionAt: Long,
+    ) {
+        val endAt = SystemClock.uptimeMillis()
+        val outcome = reply.optJSONObject("outcome")
+        val ok = outcome?.optBoolean("ok") == true
+        val summary = outcome?.optString("summary")?.takeIf { it.isNotBlank() } ?: reply.optString("error", "no result")
+        val spoken = when {
+            stopped -> "Stopped."
+            ok -> "Done. ${summary.take(160)}"
+            else -> "I could not finish. ${summary.take(160)}"
+        }
+        line(if (ok) "DONE: $summary" else if (stopped) "STOPPED" else "NOT DONE: $summary")
+        main.post { Overlay.hide() }
+        AgentService.finish(app, spoken)
+        runningId = 0L
+        each { it.onRunning(false) }
+
+        val timing = timing(outcome, voice, startAt, endAt, firstActionAt)
+        val result = JSONObject().put("task", task).put("ok", ok).put("stopped", stopped).put("summary", summary)
+            .put("model", settings.model).put("timing", timing)
+        outcome?.let { result.put("outcome", it) }
+        var reported = false
+        fun report(resultAudioAt: Long) {
+            synchronized(this) { if (reported) return; reported = true }
+            ackAt().takeIf { it > 0 }?.let { timing.put("ack_first_audio_ms", it - startAt) }
+            if (resultAudioAt > 0) {
+                timing.put("result_first_audio_ms", resultAudioAt - endAt)
+                voice?.let { timing.put("speech_end_to_result_spoken_ms", resultAudioAt - it.lastVoiceAt) }
+            }
+            line("timing $timing")
+            runCatching { File(app.filesDir, "runs.jsonl").appendText(result.toString() + "\n") }
+            each { it.onResult(result) }
+        }
+        if (settings.speak) {
+            Speaker.say(app, spoken, settings) { report(it) }
+            // If no audio starts (no speech engine), still report.
+            main.postDelayed({ report(0) }, 8_000)
+        } else {
+            report(0)
+        }
+    }
+
+    /** Where the time went, in milliseconds. Voice fields are present only for a spoken task. */
+    private fun timing(outcome: JSONObject?, voice: VoiceTiming?, startAt: Long, endAt: Long, firstActionAt: Long): JSONObject {
+        val t = JSONObject().put("source", if (voice != null) "voice" else "text")
+        voice?.let {
+            t.put("stt_engine", it.engine)
+            t.put("speech_end_to_endpoint_ms", it.endpointAt - it.lastVoiceAt)
+            t.put("endpoint_to_transcript_ms", it.transcriptAt - it.endpointAt)
+            t.put("speech_end_to_transcript_ms", it.transcriptAt - it.lastVoiceAt)
+            t.put("transcript_to_task_start_ms", startAt - it.transcriptAt)
+        }
+        outcome?.let { o ->
+            t.put("model_calls_ms", o.optJSONArray("model_calls_ms") ?: JSONArray())
+            val turns = o.optJSONArray("turns") ?: JSONArray()
+            val runs = JSONArray()
+            var actions = 0
+            for (i in 0 until turns.length()) {
+                val turn = turns.getJSONObject(i)
+                runs.put(turn.optLong("run_ms"))
+                actions += turn.optJSONArray("actions")?.length() ?: 0
+            }
+            t.put("segment_run_ms", runs).put("actions", actions)
+            o.optJSONObject("timing")?.let { t.put("phases_ms", it) }
+        }
+        if (firstActionAt > 0) {
+            t.put("task_start_to_first_action_ms", firstActionAt - startAt)
+            voice?.let { t.put("speech_end_to_first_action_ms", firstActionAt - it.lastVoiceAt) }
+        }
+        t.put("task_ms", endAt - startAt)
+        voice?.let { t.put("speech_end_to_task_done_ms", endAt - it.lastVoiceAt) }
+        return t
+    }
+
+    internal fun line(text: String) {
+        Log.i(TAG, text)
+        synchronized(log) {
+            log.add(text)
+            if (log.size > MAX_LINES) log.removeAt(0)
+        }
+        each { it.onLine(text) }
+        if (running) AgentService.update(text)
+    }
+
+    private fun each(f: (Listener) -> Unit) = main.post { listeners.forEach(f) }
+
+    /** The core's view of the app during a task: the device methods, plus the live log and the approval question. */
+    private class TaskHost : Host {
+        @Volatile var firstActionAt = 0L
+
+        override fun call(method: String, argsJson: String): String = when (method) {
+            "progress" -> {
+                line(JSONObject(argsJson).optString("line"))
+                OK
+            }
+            "approve" -> {
+                val what = JSONObject(argsJson).optString("what")
+                line("asking you: $what")
+                val yes = Overlay.askBlocking(what)
+                line(if (yes) "you allowed: $what" else "you did not allow: $what")
+                JSONObject().put("ok", true).put("result", JSONObject().put("approved", yes)).toString()
+            }
+            else -> {
+                if (firstActionAt == 0L && method in ACTIONS) firstActionAt = SystemClock.uptimeMillis()
+                AndroidHost.shared.call(method, argsJson)
+            }
+        }
+
+        private companion object {
+            const val OK = """{"ok":true,"result":{}}"""
+        }
+    }
+}
