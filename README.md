@@ -13,6 +13,7 @@ Status: early. Omarchy (Hyprland) is the first-class desktop. GNOME works too. A
 | `parachute-core` | Shared by every platform: the program language and runtime, the agent loop, model clients, prompts, app maps, safety policy and done-checkers. |
 | `parachute-android` + `android/` | The Android platform and app: accessibility service, on-device agent with voice, or driven from a computer over ADB. |
 | `parachute-linux` | The Linux platform: AT-SPI accessibility, Hyprland IPC, keyboard input, app launching, and the agent's own terminal (tmux). |
+| `parachute-voice` | Microphone, endpointing, speech-to-text and text-to-speech backends, playback. |
 | `parachute` | The `parachute` command. |
 
 ## Build
@@ -88,6 +89,21 @@ adb reverse tcp:8317 tcp:8317
 ```
 
 Debug builds also take test commands over adb; see `android/app/src/debug/java/dev/parachute/android/DebugReceiver.kt`.
+
+## Talk to it
+
+`parachute listen` takes the task by voice and answers aloud: press a key, speak,
+hear "On it.", then the result.
+
+```sh
+export SPEECH_BASE_URL=http://127.0.0.1:8000   # an OpenAI-compatible speech server, or:
+export ELEVENLABS_API_KEY=...                  # ElevenLabs Scribe and Flash
+parachute listen --once                        # speak; it stops when you stop talking
+parachute listen --audio command.wav           # the same, from a WAV file
+```
+
+Building with voice needs the ALSA headers (`alsa-lib`; `libasound2-dev` on Debian and Ubuntu).
+Key bindings for Omarchy and plain Hyprland, and every setting, are in [docs/omarchy.md](docs/omarchy.md).
 
 ## Use from other agents
 

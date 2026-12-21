@@ -64,6 +64,24 @@ follows voice/SystemSpeech.kt in falling back from the on-device recognizer when
 language is missing and in sending language-region tags only.
 
 -------------------------------------------------------------------------------
+freefall, commit 67d3757
+Copyright (c) 2026 Freefall contributors
+Used in: crates/parachute-voice/src/vad.rs (energy VAD with noise escape, from
+src/freefall/audio/vad.py), crates/parachute-voice/src/utterance.rs
+(heard_speech, clean_transcript, is_stop and its stop-word list, from
+audio/utterance.py), crates/parachute-voice/src/early.rs (speculative early
+transcription, from audio/early.py). Ported from Python.
+
+-------------------------------------------------------------------------------
+peteonrails/voxtype, commit 2b5eca0
+https://github.com/peteonrails/voxtype
+Copyright (c) 2025 Peter Jackson
+Used in: crates/parachute-voice/src/resample.rs (copied from
+src/audio/resampler.rs; tracing macros replaced by eprintln!). The thread and
+channel shape of crates/parachute-voice/src/device.rs follows
+src/audio/cpal_capture.rs.
+
+-------------------------------------------------------------------------------
 MIT License text (applies to the portions above, with the copyright lines
 given for each project):
 

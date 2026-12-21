@@ -1,0 +1,27 @@
+[package]
+name = "parachute-voice"
+description = "Voice for Parachute: mic capture, endpointing, speech-to-text and text-to-speech backends, playback"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+homepage.workspace = true
+
+[features]
+default = ["device"]
+# Microphone capture and speaker playback through cpal (ALSA, which PipeWire serves).
+# Needs the ALSA development files (alsa-lib / libasound2-dev) at build time.
+device = ["dep:cpal"]
+
+[dependencies]
+anyhow.workspace = true
+serde_json.workspace = true
+ureq = { version = "2", features = ["json"] }
+hound = "3"
+rubato = "0.16"
+cpal = { version = "0.15", optional = true }
+
+[lints]
+workspace = true

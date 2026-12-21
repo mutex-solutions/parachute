@@ -1,0 +1,163 @@
+//! Small HTTP helpers shared by the speech backends.
+
+use std::time::Duration;
+
+/// An agent with the timeouts every speech call uses.
+pub fn agent(timeout: Duration) -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(5))
+        .timeout(timeout)
+        .build()
+}
+
+/// Join an OpenAI-style base URL and a path under `/v1`. The base may be a bare host
+/// (`http://host:8000`), end with `/v1`, or end with a slash.
+pub fn v1_url(base: &str, path: &str) -> String {
+    let base = base.trim().trim_end_matches('/');
+    let base = base.strip_suffix("/v1").unwrap_or(base);
+    format!("{base}/v1/{}", path.trim_start_matches('/'))
+}
+
+/// True when `url` points at this computer or a private network, so audio sent
+/// there does not leave the LAN.
+pub fn stays_local(url: &str) -> bool {
+    let rest = url.split_once("://").map(|(_, r)| r).unwrap_or(url);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let authority = authority.rsplit('@').next().unwrap_or(authority);
+    let host = if let Some(v6) = authority.strip_prefix('[') {
+        v6.split(']').next().unwrap_or("")
+    } else {
+        authority.split(':').next().unwrap_or("")
+    };
+    if host.eq_ignore_ascii_case("localhost") || host.ends_with(".local") {
+        return true;
+    }
+    match host.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(ip)) => ip.is_loopback() || ip.is_private() || ip.is_link_local(),
+        Ok(std::net::IpAddr::V6(ip)) => ip.is_loopback(),
+        Err(_) => false,
+    }
+}
+
+/// A `multipart/form-data` body.
+pub struct Multipart {
+    boundary: String,
+    body: Vec<u8>,
+}
+
+impl Multipart {
+    pub fn new() -> Self {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        Self {
+            boundary: format!("parachute-{nanos:x}"),
+            body: Vec::new(),
+        }
+    }
+
+    pub fn text(mut self, name: &str, value: &str) -> Self {
+        self.body.extend_from_slice(
+            format!(
+                "--{}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n",
+                self.boundary
+            )
+            .as_bytes(),
+        );
+        self
+    }
+
+    pub fn file(mut self, name: &str, filename: &str, mime: &str, data: &[u8]) -> Self {
+        self.body.extend_from_slice(
+            format!(
+                "--{}\r\nContent-Disposition: form-data; name=\"{name}\"; filename=\"{filename}\"\r\nContent-Type: {mime}\r\n\r\n",
+                self.boundary
+            )
+            .as_bytes(),
+        );
+        self.body.extend_from_slice(data);
+        self.body.extend_from_slice(b"\r\n");
+        self
+    }
+
+    /// (content type, body)
+    pub fn finish(mut self) -> (String, Vec<u8>) {
+        self.body
+            .extend_from_slice(format!("--{}--\r\n", self.boundary).as_bytes());
+        (
+            format!("multipart/form-data; boundary={}", self.boundary),
+            self.body,
+        )
+    }
+}
+
+impl Default for Multipart {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Turn a ureq error into one line, with the server's message when it sent one.
+pub fn describe(e: ureq::Error) -> anyhow::Error {
+    match e {
+        ureq::Error::Status(code, r) => {
+            let body = r.into_string().unwrap_or_default();
+            let body: String = body.chars().take(300).collect();
+            anyhow::anyhow!("HTTP {code}: {body}")
+        }
+        other => anyhow::anyhow!("{other}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn urls() {
+        for base in [
+            "http://h:8000",
+            "http://h:8000/",
+            "http://h:8000/v1",
+            "http://h:8000/v1/",
+        ] {
+            assert_eq!(v1_url(base, "audio/speech"), "http://h:8000/v1/audio/speech");
+        }
+    }
+
+    #[test]
+    fn locality() {
+        for u in [
+            "http://127.0.0.1:8000",
+            "http://localhost/v1",
+            "http://192.168.100.178:9000",
+            "http://10.1.2.3",
+            "http://[::1]:80/x",
+            "http://u:p@127.0.0.1",
+        ] {
+            assert!(stays_local(u), "{u}");
+        }
+        for u in [
+            "https://api.elevenlabs.io",
+            "https://8.8.8.8",
+            "https://example.com:443/v1",
+        ] {
+            assert!(!stays_local(u), "{u}");
+        }
+    }
+
+    #[test]
+    fn multipart_shape() {
+        let (ct, body) = Multipart::new()
+            .text("model", "m1")
+            .file("file", "a.wav", "audio/wav", b"RIFF")
+            .finish();
+        let b = String::from_utf8(body).unwrap();
+        let boundary = ct.split("boundary=").nth(1).unwrap();
+        assert!(b.starts_with(&format!("--{boundary}\r\n")));
+        assert!(b.contains("name=\"model\"\r\n\r\nm1\r\n"));
+        assert!(b.contains("filename=\"a.wav\"\r\nContent-Type: audio/wav\r\n\r\nRIFF\r\n"));
+        assert!(b.ends_with(&format!("--{boundary}--\r\n")));
+    }
+}
