@@ -319,9 +319,14 @@ pub fn run_task<P: Platform + ?Sized>(
                     .map(String::from)
                     .unwrap_or_else(|| turns.last().map_or_else(String::new, |t| t.note.clone()));
                 log(&format!(
-                    "check (early, {}): Confirmed after the last segment ({} ms waited); the planner's next reply was not used",
+                    "check (early, {}): Confirmed after the last segment ({} ms waited); {}",
                     decider.name(),
-                    live.gate_ms
+                    live.gate_ms,
+                    if answer.as_ref().is_some_and(|a| a["done"].is_string()) {
+                        "the planner's done stands without a second check"
+                    } else {
+                        "nothing of the planner's next reply ran"
+                    }
                 ));
                 return finish(true, summary, Some(Verdict::Confirmed), turns, calls, tin, tout);
             }
