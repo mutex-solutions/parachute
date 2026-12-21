@@ -14,7 +14,8 @@ macro_rules! builtin {
 }
 
 const BUILTIN: &[&str] = builtin!(
-    "Alacritty", "com.android.settings", "com.google.android.deskclock", "firefox", "gedit",
+    "Alacritty", "com.android.chrome", "com.android.settings", "com.google.android.apps.messaging",
+    "com.google.android.deskclock", "com.google.android.dialer", "firefox", "gedit",
     "gnome-calculator", "gnome-control-center", "gnome-text-editor", "google-chrome",
     "libreoffice", "obsidian", "org.gnome.Nautilus", "spotify", "walker",
 );

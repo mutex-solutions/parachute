@@ -7,8 +7,20 @@ use std::time::Instant;
 #[derive(Parser)]
 #[command(name = "parachute", version, about = "An open screen agent for Linux and Android")]
 struct Cli {
+    /// Where to act: this Linux desktop, or an Android phone reached over ADB
+    #[arg(long, global = true, value_enum, default_value = "linux")]
+    platform: Target,
+    /// Android device serial (default: ANDROID_SERIAL, else the only connected device)
+    #[arg(long, global = true, env = "ANDROID_SERIAL")]
+    serial: Option<String>,
     #[command(subcommand)]
     cmd: Cmd,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+enum Target {
+    Linux,
+    Android,
 }
 
 #[derive(Subcommand)]
@@ -60,6 +72,9 @@ enum Cmd {
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
+    if cli.platform == Target::Android {
+        return android(cli.cmd, cli.serial.as_deref());
+    }
     match cli.cmd {
         Cmd::Tree { app, limit } => {
             let t = Instant::now();
@@ -106,53 +121,8 @@ fn main() -> Result<()> {
             }
         }
         Cmd::Run { task, mode, model, yes, max_turns, verbose, json } => {
-            use parachute_core::agent::{self, Options, Mode, decider, model::HttpModel, policy};
-            let model = HttpModel::from_env(model.as_deref())?;
             let mut platform = LinuxBackend::new(None)?;
-            let mut jev = decider::Jev::from_env();
-            let mut model_decider = decider::ModelDecider { model: &model };
-            let mut deciders: Vec<&mut dyn decider::Decider> = Vec::new();
-            if let Some(j) = jev.as_mut() {
-                deciders.push(j);
-            }
-            deciders.push(&mut model_decider);
-            let mut chain = decider::Chain { deciders };
-            let decider: &mut dyn decider::Decider = &mut chain;
-            let mut ask = TtyApprover;
-            let mut allow = policy::AllowAll;
-            let mut deny = policy::DenyRisky;
-            let approver: &mut dyn policy::Approver = if yes {
-                &mut allow
-            } else if std::io::IsTerminal::is_terminal(&std::io::stdin()) {
-                &mut ask
-            } else {
-                &mut deny
-            };
-            let opts = Options {
-                mode: if mode == "step" { Mode::Step } else { Mode::Segments },
-                max_turns,
-                verbose,
-                ..Options::default()
-            };
-            eprintln!("parachute: {} on {} (checker: {})", model.model, "linux", decider.name());
-            let out = agent::run_task(&mut platform, &model, decider, approver, &task, &opts, &mut |l| eprintln!("{l}"));
-            log_outcome(&task, &out);
-            if json {
-                println!("{}", serde_json::to_string_pretty(&out)?);
-            } else {
-                println!(
-                    "{} {}\n{} model calls, {} in + {} out tokens, {:.1} s",
-                    if out.ok { "DONE:" } else { "NOT DONE:" },
-                    out.summary,
-                    out.model_calls,
-                    out.input_tokens,
-                    out.output_tokens,
-                    out.ms as f64 / 1000.0
-                );
-            }
-            if !out.ok {
-                std::process::exit(1);
-            }
+            run_task(&mut platform, &task, &mode, model.as_deref(), yes, max_turns, verbose, json)?;
         }
         Cmd::Terminal => parachute_linux::terminal::show()?,
         Cmd::Windows => {
@@ -162,6 +132,134 @@ fn main() -> Result<()> {
                 println!("{app:<28} {title:?}{active}");
             }
         }
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_task<P: parachute_core::agent::Platform>(
+    platform: &mut P,
+    task: &str,
+    mode: &str,
+    model: Option<&str>,
+    yes: bool,
+    max_turns: u32,
+    verbose: bool,
+    json: bool,
+) -> Result<()> {
+    use parachute_core::agent::{self, Options, Mode, decider, model::HttpModel, policy};
+    let model = HttpModel::from_env(model)?;
+    let mut jev = decider::Jev::from_env();
+    let mut model_decider = decider::ModelDecider { model: &model };
+    let mut deciders: Vec<&mut dyn decider::Decider> = Vec::new();
+    if let Some(j) = jev.as_mut() {
+        deciders.push(j);
+    }
+    deciders.push(&mut model_decider);
+    let mut chain = decider::Chain { deciders };
+    let decider: &mut dyn decider::Decider = &mut chain;
+    let mut ask = TtyApprover;
+    let mut allow = policy::AllowAll;
+    let mut deny = policy::DenyRisky;
+    let approver: &mut dyn policy::Approver = if yes {
+        &mut allow
+    } else if std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+        &mut ask
+    } else {
+        &mut deny
+    };
+    let opts = Options {
+        mode: if mode == "step" { Mode::Step } else { Mode::Segments },
+        max_turns,
+        verbose,
+        ..Options::default()
+    };
+    eprintln!("parachute: {} on {} (checker: {})", model.model, platform.platform(), decider.name());
+    let out = agent::run_task(platform, &model, decider, approver, &task, &opts, &mut |l| eprintln!("{l}"));
+    log_outcome(&task, &out);
+    if json {
+        println!("{}", serde_json::to_string_pretty(&out)?);
+    } else {
+        println!(
+            "{} {}\n{} model calls, {} in + {} out tokens, {:.1} s",
+            if out.ok { "DONE:" } else { "NOT DONE:" },
+            out.summary,
+            out.model_calls,
+            out.input_tokens,
+            out.output_tokens,
+            out.ms as f64 / 1000.0
+        );
+    }
+    if !out.ok {
+        std::process::exit(1);
+    }
+    Ok(())
+}
+
+/// The same commands against an Android phone (host mode: the core runs here, the phone is reached over ADB).
+fn android(cmd: Cmd, serial: Option<&str>) -> Result<()> {
+    use parachute_android::{AndroidPlatform, adb::Adb};
+    let t = Instant::now();
+    let adb = Adb::connect(serial)?;
+    let serial = adb.serial().to_string();
+    let mut b = AndroidPlatform::new(adb);
+    let first = t.elapsed();
+    match cmd {
+        Cmd::Tree { app, limit } => {
+            if app.is_some() {
+                anyhow::bail!("--app is not used on Android: the view is the app in front");
+            }
+            if let Some(e) = &b.read_error {
+                anyhow::bail!("cannot read the screen of {serial}: {e}");
+            }
+            let t2 = Instant::now();
+            b.refresh();
+            print!("{}", view::render(b.snapshot(), limit));
+            eprintln!(
+                "({} nodes, app {:?}, device {serial}, connect + first read {} ms, warm read {} ms)",
+                b.snapshot().nodes.len(),
+                b.snapshot().app.as_deref().unwrap_or("?"),
+                first.as_millis(),
+                t2.elapsed().as_millis()
+            );
+        }
+        Cmd::Do { program, app: _, dry_run } => {
+            let src = match program.strip_prefix('@') {
+                Some(path) => std::fs::read_to_string(path)?,
+                None => program,
+            };
+            let program = parachute_core::Program::parse(&src).map_err(|e| anyhow::anyhow!("invalid program: {e}"))?;
+            b.dry_run = dry_run;
+            let t = Instant::now();
+            let mut session = parachute_core::Session::new(&program, b);
+            let result = session.run().map_err(|f| serde_json::to_value(f).unwrap());
+            let ms = t.elapsed().as_millis();
+            for l in &session.backend().log {
+                eprintln!("{:>6} ms  {:<28} {}  {}", l.at_ms, l.effect, if l.ok { "ok" } else { "FAILED" }, l.note);
+            }
+            match result {
+                Ok(stats) => println!("{}", serde_json::json!({"ok": true, "ms": ms, "stats": stats})),
+                Err(failure) => {
+                    println!("{}", serde_json::json!({"ok": false, "ms": ms, "failure": failure}));
+                    eprintln!("--- screen now ---");
+                    eprint!("{}", view::render(session.backend().snapshot(), 120));
+                    std::process::exit(1);
+                }
+            }
+        }
+        Cmd::Run { task, mode, model, yes, max_turns, verbose, json } => {
+            if let Some(e) = &b.read_error {
+                anyhow::bail!("cannot read the screen of {serial}: {e}");
+            }
+            run_task(&mut b, &task, &mode, model.as_deref(), yes, max_turns, verbose, json)?;
+        }
+        Cmd::Windows => {
+            // A phone shows one app at a time; list what can be opened instead.
+            for (package, label) in b.apps() {
+                println!("{package:<48} {label:?}");
+            }
+        }
+        Cmd::Terminal => anyhow::bail!("there is no agent terminal on Android"),
     }
     Ok(())
 }

@@ -23,6 +23,11 @@ pub trait Platform: Backend {
     fn watch_files(&mut self, files: Vec<String>);
     /// Effects delivered since the last call, one line each, for the log.
     fn drain_log(&mut self) -> Vec<String>;
+    /// Platform-specific rules appended to the system prompt (empty on Linux, whose
+    /// rules are the prompt's defaults).
+    fn notes(&mut self) -> String {
+        String::new()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -94,6 +99,11 @@ pub fn run_task<P: Platform + ?Sized>(
     let mut system = prompt::SYSTEM.to_string();
     if opts.mode == Mode::Step {
         system.push_str(prompt::STEP_MODE);
+    }
+    let notes = platform.notes();
+    if !notes.trim().is_empty() {
+        system.push_str("\n");
+        system.push_str(&notes);
     }
     let mut history: Vec<String> = Vec::new();
     let mut turns = Vec::new();

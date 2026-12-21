@@ -1,0 +1,20 @@
+[package]
+name = "parachute-android"
+description = "Android backend for Parachute: drives our app on the phone over ADB (host mode) or JNI (on-device)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+# rlib for the CLI on a computer (host mode); cdylib is libparachute_android.so inside the APK.
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+parachute-core = { path = "../parachute-core" }
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"

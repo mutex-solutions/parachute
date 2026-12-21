@@ -1,0 +1,5 @@
+# 16 KB page size for the Android library (Android 15+ devices). NDK r28 defaults to it; keep it explicit.
+[target.aarch64-linux-android]
+rustflags = ["-C", "link-arg=-Wl,-z,max-page-size=16384"]
+[target.x86_64-linux-android]
+rustflags = ["-C", "link-arg=-Wl,-z,max-page-size=16384"]

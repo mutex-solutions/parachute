@@ -1,8 +1,29 @@
 Parachute
+Copyright 2026 Mutex Solutions
 Licensed under the Apache License, Version 2.0.
 
 This product includes code adapted from the following MIT-licensed projects.
 Each file that holds such code names its origin in an SPDX header.
+
+-------------------------------------------------------------------------------
+OpenPhoneUse — https://github.com/joungminsung/OpenPhoneUse
+Commit 1230431d35a8e2b63a3bb60618a4a6cf1b08c4ba (see android/VENDORED_FROM)
+Copyright (c) 2026 joungminsung. MIT License (full text: android/LICENSE-OpenPhoneUse).
+
+Copied into android/app/src/main/java/com/phoneuse/ (package name kept):
+  screen/{CoordinateSpace,Occlusion,ScreenBusy,TreeCompressor,UiNode}.kt
+  service/{AccessibilityDeviceController,AccessibilityTreeReader,EdgeGuard,IdleWaiter,
+           NodeMatch,OpenUriPolicy,OverlayHooks,ReadBudget}.kt
+  agent/{DeviceController,TwoFingerGesture}.kt
+and android/app/src/main/res/xml/accessibility_config.xml.
+
+Changed by Parachute:
+  - service/AccessibilityDeviceController.kt: overlay hand-off members and imports removed;
+    the settings-panel check moved to model/SettingsPanel.kt (same regular expression).
+  - service/AccessibilityTreeReader.kt: OWN_PACKAGE is dev.parachute.android.
+  - agent/QuickSettle.kt: the one data class from upstream agent/ScreenWatch.kt.
+  - service/PhoneUseAccessibilityService.kt: rewritten as a small service that keeps the
+    members the copied files use and starts Parachute's host socket.
 
 -------------------------------------------------------------------------------
 agent-sh/computer-use-linux, commit 7767c18
