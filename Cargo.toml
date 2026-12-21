@@ -8,8 +8,16 @@ edition = "2024"
 license = "Apache-2.0"
 repository = "https://github.com/mutex-solutions/parachute"
 rust-version = "1.90"
+authors = ["Mutex Solutions"]
+homepage = "https://github.com/mutex-solutions/parachute"
 
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 anyhow = "1"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }

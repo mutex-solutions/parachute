@@ -5,6 +5,9 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+homepage.workspace = true
 
 [dependencies]
 serde.workspace = true
@@ -18,3 +21,6 @@ proptest = { version = "1", default-features = false, features = ["std"] }
 [[bench]]
 name = "overhead"
 harness = false
+
+[lints]
+workspace = true
