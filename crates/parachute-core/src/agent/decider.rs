@@ -123,7 +123,8 @@ impl Decider for Jev {
     }
 }
 
-/// Ask deciders in order; the first that is not Uncertain wins.
+/// Ask deciders in order. The first Confirmed wins. A Contradicted from an earlier decider
+/// (the fast one) is a reason to ask the next: it stands unless a later decider confirms.
 pub struct Chain<'a> {
     pub deciders: Vec<&'a mut dyn Decider>,
 }
@@ -141,13 +142,17 @@ impl Decider for Chain<'_> {
         };
         let mut whys = Vec::new();
         let (mut ms, mut tokens) = (0, 0);
-        for d in self.deciders.iter_mut() {
+        let count = self.deciders.len();
+        let mut contradicted = false;
+        for (i, d) in self.deciders.iter_mut().enumerate() {
             match d.is_done(task, view) {
                 Ok(dec) => {
                     ms += dec.ms;
                     tokens += dec.tokens;
                     whys.push(format!("{}: {}", d.name(), dec.why));
-                    if dec.verdict != Verdict::Uncertain {
+                    let final_say = dec.verdict == Verdict::Confirmed
+                        || (dec.verdict == Verdict::Contradicted && i + 1 == count);
+                    if final_say {
                         return Ok(Decision {
                             verdict: dec.verdict,
                             why: whys.join("; "),
@@ -155,14 +160,60 @@ impl Decider for Chain<'_> {
                             tokens,
                         });
                     }
+                    contradicted |= dec.verdict == Verdict::Contradicted;
                     last = dec;
                 }
                 Err(e) => whys.push(format!("{}: error {e:#}", d.name())),
             }
         }
+        if contradicted {
+            last.verdict = Verdict::Contradicted;
+        }
         last.why = whys.join("; ");
         last.ms = ms;
         last.tokens = tokens;
         Ok(last)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Fixed(Verdict);
+    impl Decider for Fixed {
+        fn name(&self) -> &'static str {
+            "fixed"
+        }
+        fn is_done(&mut self, _: &str, _: &str) -> Result<Decision> {
+            Ok(Decision {
+                verdict: self.0,
+                why: String::new(),
+                ms: 1,
+                tokens: 0,
+            })
+        }
+    }
+
+    fn chain(first: Verdict, second: Verdict) -> Verdict {
+        let (mut a, mut b) = (Fixed(first), Fixed(second));
+        let mut chain = Chain {
+            deciders: vec![&mut a, &mut b],
+        };
+        chain
+            .is_done("task", "view")
+            .map(|d| d.verdict)
+            .unwrap_or(Verdict::Uncertain)
+    }
+
+    #[test]
+    fn a_fast_no_gets_a_second_opinion_and_a_yes_does_not() {
+        use Verdict::{Confirmed, Contradicted, Uncertain};
+        assert_eq!(chain(Confirmed, Contradicted), Confirmed);
+        assert_eq!(chain(Contradicted, Confirmed), Confirmed);
+        assert_eq!(chain(Contradicted, Uncertain), Contradicted);
+        assert_eq!(chain(Contradicted, Contradicted), Contradicted);
+        assert_eq!(chain(Uncertain, Contradicted), Contradicted);
+        assert_eq!(chain(Uncertain, Uncertain), Uncertain);
     }
 }
