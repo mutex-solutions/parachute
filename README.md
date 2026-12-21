@@ -4,13 +4,14 @@ An open screen agent for Linux and Android. You give it a task in plain words, a
 
 Parachute reads apps through their accessibility tree, not screenshots. A model writes a short program (click this, type that, wait until this holds). Parachute runs it locally and checks every step against a fresh read of the screen. It asks you before anything risky, such as Buy, Pay, Send, Call, Delete or a shell command that changes the system.
 
-Status: early. Omarchy (Hyprland) is the first-class desktop. GNOME works too. Android is next.
+Status: early. Omarchy (Hyprland) is the first-class desktop. GNOME works too. Android runs on the phone itself, with voice.
 
 ## Layout
 
 | Crate | What it is |
 |---|---|
 | `parachute-core` | Shared by every platform: the program language and runtime, the agent loop, model clients, prompts, app maps, safety policy and done-checkers. |
+| `parachute-android` + `android/` | The Android platform and app: accessibility service, on-device agent with voice, or driven from a computer over ADB. |
 | `parachute-linux` | The Linux platform: AT-SPI accessibility, Hyprland IPC, keyboard input, app launching, and the agent's own terminal (tmux). |
 | `parachute` | The `parachute` command. |
 
@@ -61,6 +62,32 @@ parachute terminal                      # watch the agent's own terminal session
 ### App maps
 
 `~/.config/parachute/maps/*.json` adds hints for apps the model often gets wrong. Built-in maps are in `maps/`.
+
+## Android: the agent on the phone
+
+The app in `android/` runs the whole agent on the phone. It hosts the same Rust core through JNI and calls the model API itself, so no computer is needed after install.
+
+```sh
+./android/build.sh                       # needs JDK 17+, the Android SDK and NDK, cargo-ndk
+adb install -r android/app/build/outputs/apk/debug/app-debug.apk
+```
+
+On the phone, open Parachute and follow the numbered steps it shows: turn on its accessibility service, enter the model settings (API kind, base URL, key, model; optionally a checker model, a TypeSafe Jev key and an ElevenLabs key), and allow the microphone. Keys are sealed with a key in the Android Keystore. Then type a task and press Run, or press Speak and say it.
+
+- Speech uses the phone's own recognizer (on-device when available) and text-to-speech. With an ElevenLabs key it uses Scribe and Flash instead.
+- While a task runs, a red Stop chip sits over the status bar and the notification has a Stop action. Stop ends the run within one step.
+- Before a risky step (Call, Send, Buy, Pay, Delete...) the app asks on screen. No answer means no.
+- Each run logs where the time went (speech end to text, each model call, actions, first spoken word) to logcat under `Parachute` and to `files/runs.jsonl`.
+- Plain `http://` base URLs are accepted only for hosts on your own network (private, tailnet and loopback addresses, `.local`, `.ts.net`). Everything else needs `https://`.
+
+To reach a model gateway on your computer's network from a phone on USB, forward a port on the computer and reverse it to the phone, then use `http://127.0.0.1:8317` as the base URL:
+
+```sh
+socat TCP-LISTEN:8317,bind=127.0.0.1,fork,reuseaddr TCP:GATEWAY_HOST:8317 &
+adb reverse tcp:8317 tcp:8317
+```
+
+Debug builds also take test commands over adb; see `android/app/src/debug/java/dev/parachute/android/DebugReceiver.kt`.
 
 ## Use from other agents
 

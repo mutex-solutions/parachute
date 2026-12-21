@@ -101,6 +101,8 @@ class MainActivity : Activity(), TaskRunner.Listener {
     override fun onResume() {
         super.onResume()
         showSetup()
+        // The system binds the accessibility service a moment after the app starts; look again.
+        setup.postDelayed({ if (!isDestroyed) showSetup() }, 1500)
     }
 
     override fun onStop() {

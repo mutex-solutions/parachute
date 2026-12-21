@@ -17,7 +17,13 @@ Copied into android/app/src/main/java/com/phoneuse/ (package name kept):
   agent/{DeviceController,TwoFingerGesture}.kt
 and android/app/src/main/res/xml/accessibility_config.xml.
 
+Also copied: security/SecretBox.kt (Keystore AES-GCM sealing of the API keys; default key alias changed).
+Adapted, not copied: the recognizer flow in android/app/src/main/java/dev/parachute/android/voice/VoiceInput.kt
+(prefer on-device, fall back, do not rely on a final callback) follows voice/VoiceRecognizer.kt, and
+Overlay.kt uses the accessibility-overlay window type as overlay/OverlayManager.kt does.
+
 Changed by Parachute:
+  - service/IdleWaiter.kt: OWN_PACKAGE is dev.parachute.android.
   - service/AccessibilityDeviceController.kt: overlay hand-off members and imports removed;
     the settings-panel check moved to model/SettingsPanel.kt (same regular expression).
   - service/AccessibilityTreeReader.kt: OWN_PACKAGE is dev.parachute.android.
@@ -42,6 +48,20 @@ https://github.com/IlyasKhallouki/hypruse
 Copyright (c) 2026 Ilyas Khallouki
 Used in: crates/parachute-linux/src/hypr_lua.rs (config manager probe,
 lua_str, Lua dispatcher builders; ported from Python).
+
+-------------------------------------------------------------------------------
+jarvis-assistant — https://github.com/Bwarhness/jarvis-assistant, commit b7570cc
+Apache License 2.0 (the same licence as Parachute; see LICENSE).
+Used in: android/app/src/main/java/dev/parachute/android/voice/Capture.kt (adapted from
+voice/AudioCapture.kt: capture loop with noise-floor calibration, pre-roll, end-of-speech
+silence, minimum-speech rule, WAV header; changes are listed in the file).
+
+-------------------------------------------------------------------------------
+Mika — https://github.com/wangzan101/Mika, commit 04a31fa
+Copyright 2026 wangzan101. Apache License 2.0.
+Ideas only, no code copied: android/app/src/main/java/dev/parachute/android/voice/VoiceInput.kt
+follows voice/SystemSpeech.kt in falling back from the on-device recognizer when its
+language is missing and in sending language-region tags only.
 
 -------------------------------------------------------------------------------
 MIT License text (applies to the portions above, with the copyright lines
