@@ -386,7 +386,7 @@ impl<T: Transport> Backend for AndroidPlatform<T> {
 
     fn dispatch(&mut self, effect: Effect) -> Result<(), DispatchError> {
         let at_ms = self.real_ms();
-        let desc = describe(&effect);
+        let desc = describe(&effect, &self.screen.ui);
         if self.dry_run {
             self.log.push(Logged {
                 at_ms,
@@ -411,14 +411,24 @@ impl<T: Transport> Backend for AndroidPlatform<T> {
     }
 }
 
-pub fn describe(effect: &Effect) -> String {
+/// One log line for an effect; acted-on nodes are named from `ui`, the
+/// snapshot the step was resolved against.
+pub fn describe(effect: &Effect, ui: &Ui) -> String {
     match effect {
         Effect::Act {
             action: Action::SetValue(v),
             id,
             ..
-        } => format!("set_value #{id} ({} chars)", v.chars().count()),
-        Effect::Act { action, id, .. } => format!("{action:?} #{id}").to_lowercase(),
+        } => format!(
+            "set_value {} ({} chars)",
+            parachute_core::view::label(ui, *id),
+            v.chars().count()
+        ),
+        Effect::Act { action, id, .. } => format!(
+            "{} {}",
+            format!("{action:?}").to_lowercase(),
+            parachute_core::view::label(ui, *id)
+        ),
         Effect::Key { chord, .. } => format!("key {chord}"),
         Effect::Type { text, .. } => format!("type ({} chars)", text.chars().count()),
         Effect::Open(t) => format!("open {t}"),

@@ -26,15 +26,28 @@ impl Node {
         }
     }
 
+    /// True if every field of `q` holds for this node. Names and values are
+    /// exact, except that one ending in `…` (as the view cuts long ones)
+    /// matches every text starting with what comes before the `…`.
     pub fn matches(&self, q: &Query) -> bool {
         q.role.as_ref().is_none_or(|s| *s == self.role)
-            && q.name.as_ref().is_none_or(|s| *s == self.name)
-            && q.value.as_ref().is_none_or(|s| *s == self.value)
+            && q.name.as_ref().is_none_or(|s| same_text(s, &self.name))
+            && q.value.as_ref().is_none_or(|s| same_text(s, &self.value))
             && q.state.as_ref().is_none_or(|s| self.states.contains(s))
             && q.name_contains
                 .as_ref()
                 .is_none_or(|s| self.name.to_lowercase().contains(&s.to_lowercase()))
     }
+}
+
+/// `wanted` equals `actual`, or is a prefix of it cut with `…` (or `...`).
+fn same_text(wanted: &str, actual: &str) -> bool {
+    if wanted == actual {
+        return true;
+    }
+    let cut = wanted.strip_suffix('…').or_else(|| wanted.strip_suffix("..."));
+    // A bare `…` would match everything; ask for a real prefix.
+    cut.is_some_and(|p| p.chars().count() >= 8 && actual.starts_with(p))
 }
 
 /// Complete foreground snapshot unless `unavailable`. Files are independent.
@@ -199,5 +212,35 @@ mod query_tests {
         assert!(!n.matches(&q));
         let q: Query = serde_json::from_str(r#"{"name": "keyboard"}"#).unwrap();
         assert!(!n.matches(&q), "exact name stays exact");
+    }
+
+    #[test]
+    fn a_name_cut_with_an_ellipsis_matches_by_prefix() {
+        let n = Node::new(
+            1,
+            "link",
+            "Replacement keycaps for CORSAIR K70 RGB Rapidfire Mechanical Gaming Keyboard New",
+        );
+        for name in [
+            "Replacement keycaps for CORSAIR…",
+            "Replacement keycaps for CORSAIR...",
+        ] {
+            let q = Query {
+                role: Some("link".into()),
+                name: Some(name.into()),
+                ..Query::default()
+            };
+            assert!(n.matches(&q), "{name}");
+        }
+        let q = Query {
+            name: Some("Repl…".into()),
+            ..Query::default()
+        };
+        assert!(!n.matches(&q), "too short a prefix");
+        let q = Query {
+            name: Some("keycaps…".into()),
+            ..Query::default()
+        };
+        assert!(!n.matches(&q), "a prefix, not a substring");
     }
 }
