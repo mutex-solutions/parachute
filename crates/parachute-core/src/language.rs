@@ -12,6 +12,9 @@ pub struct Query {
     pub value: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub state: Option<String>,
+    /// Case-insensitive substring of the name. For waiting on content not seen yet.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name_contains: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
@@ -154,10 +157,13 @@ impl Query {
     }
 
     fn validate(&self) -> Result<(), String> {
-        if self.role.is_none() && self.name.is_none() {
-            return Err("query requires role or name".into());
+        if self.role.is_none() && self.name.is_none() && self.name_contains.is_none() {
+            return Err("query requires role, name or name_contains".into());
         }
-        for s in [&self.role, &self.name, &self.state].into_iter().flatten() {
+        for s in [&self.role, &self.name, &self.state, &self.name_contains]
+            .into_iter()
+            .flatten()
+        {
             nonempty(s)?;
         }
         Ok(())

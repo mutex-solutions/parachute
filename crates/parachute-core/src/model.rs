@@ -31,6 +31,9 @@ impl Node {
             && q.name.as_ref().is_none_or(|s| *s == self.name)
             && q.value.as_ref().is_none_or(|s| *s == self.value)
             && q.state.as_ref().is_none_or(|s| self.states.contains(s))
+            && q.name_contains
+                .as_ref()
+                .is_none_or(|s| self.name.to_lowercase().contains(&s.to_lowercase()))
     }
 }
 
@@ -179,5 +182,22 @@ impl<B: Backend + ?Sized> Backend for &mut B {
     }
     fn dispatch(&mut self, effect: Effect) -> Result<(), DispatchError> {
         (**self).dispatch(effect)
+    }
+}
+
+#[cfg(test)]
+mod query_tests {
+    use super::*;
+    use crate::Query;
+
+    #[test]
+    fn name_contains_ignores_case_and_matches_part_of_the_name() {
+        let n = Node::new(1, "document", "Mechanical Keyboard for sale | eBay");
+        let q: Query = serde_json::from_str(r#"{"name_contains": "keyboard"}"#).unwrap();
+        assert!(n.matches(&q));
+        let q: Query = serde_json::from_str(r#"{"role": "link", "name_contains": "keyboard"}"#).unwrap();
+        assert!(!n.matches(&q));
+        let q: Query = serde_json::from_str(r#"{"name": "keyboard"}"#).unwrap();
+        assert!(!n.matches(&q), "exact name stays exact");
     }
 }

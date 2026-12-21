@@ -33,6 +33,8 @@ export PARACHUTE_API=anthropic          # or openai
 export PARACHUTE_API_KEY=...
 export PARACHUTE_MODEL=...              # e.g. a Claude or GPT model id
 export PARACHUTE_BASE_URL=...           # optional, for a gateway
+export PARACHUTE_CHECK_MODEL=...        # optional, a faster model for the final "is it done?" check
+export TYPESAFE_API_KEY=...             # optional, TypeSafe Jev as the first done-checker
 ```
 
 Then:

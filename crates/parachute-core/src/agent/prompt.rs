@@ -20,7 +20,7 @@ Exactly one JSON object, no prose around it. One of:
 {"version": 1, "steps": [STEP, ...], "goal": PRED}
 The runtime runs the steps in order, then checks the goal on a fresh read. Objects are closed: no extra fields, no nulls, no comments.
 
-Q (query) = {"role": "...", "name": "...", "value": "...", "state": "..."} — at least role or name. All given fields must match the SAME node exactly (case-sensitive, no substrings). An action needs exactly one match; if several nodes match, add value or state to make it unique. Copy role and name exactly from the VIEW.
+Q (query) = {"role": "...", "name": "...", "value": "...", "state": "..."} — at least role or name. All given fields must match the SAME node exactly (case-sensitive, no substrings). An action needs exactly one match; if several nodes match, add value or state to make it unique. Copy role and name exactly from the VIEW. To wait for something you have not seen yet (a page that is loading, a result), use "name_contains": a short word you are sure will appear, case ignored, instead of guessing a full name; never guess exact titles. Keep wait timeouts short (2000–5000 ms; up to 10000 only for page loads).
 
 W (window) = the app id shown after `app` on the VIEW's first line (preferred, it survives title changes) or the exact window title.
 

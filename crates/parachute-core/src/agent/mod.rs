@@ -75,9 +75,41 @@ pub struct Outcome {
     pub input_tokens: u64,
     pub output_tokens: u64,
     pub ms: u64,
+    /// Where the time went, in milliseconds.
+    pub timing: Timing,
+}
+
+/// Wall time per phase. `harness_ms` is everything that is not a model or checker call.
+#[derive(Debug, Clone, Copy, Default, Serialize)]
+pub struct Timing {
+    pub observe_ms: u64,
+    pub model_ms: u64,
+    pub run_ms: u64,
+    pub check_ms: u64,
+    pub harness_ms: u64,
+}
+
+thread_local! {
+    static TIMING: std::cell::Cell<Timing> = const { std::cell::Cell::new(Timing { observe_ms: 0, model_ms: 0, run_ms: 0, check_ms: 0, harness_ms: 0 }) };
+}
+
+fn add_time(f: impl FnOnce(&mut Timing)) {
+    TIMING.with(|c| {
+        let mut t = c.get();
+        f(&mut t);
+        c.set(t);
+    });
 }
 
 fn observe<P: Platform + ?Sized>(p: &mut P, limit: usize) -> (String, Option<String>) {
+    let t = Instant::now();
+    let out = observe_inner(p, limit);
+    let ms = t.elapsed().as_millis() as u64;
+    add_time(|x| x.observe_ms += ms);
+    out
+}
+
+fn observe_inner<P: Platform + ?Sized>(p: &mut P, limit: usize) -> (String, Option<String>) {
     p.refresh();
     let ui = p.snapshot();
     let app = ui.app.clone();
@@ -101,6 +133,7 @@ pub fn run_task<P: Platform + ?Sized>(
     log: &mut dyn FnMut(&str),
 ) -> Outcome {
     let start = Instant::now();
+    TIMING.with(|c| c.set(Timing::default()));
     let mut system = prompt::SYSTEM.to_string();
     if opts.mode == Mode::Step {
         system.push_str(prompt::STEP_MODE);
@@ -124,6 +157,12 @@ pub fn run_task<P: Platform + ?Sized>(
             input_tokens: tin,
             output_tokens: tout,
             ms: start.elapsed().as_millis() as u64,
+            timing: {
+                let mut t = TIMING.with(|c| c.get());
+                let total = start.elapsed().as_millis() as u64;
+                t.harness_ms = total.saturating_sub(t.model_ms + t.check_ms);
+                t
+            },
         };
 
     for turn in 0..opts.max_turns {
@@ -135,7 +174,8 @@ pub fn run_task<P: Platform + ?Sized>(
             history.join("\n")
         };
         let user = format!(
-            "TASK: {task}\n\nHISTORY:\n{hist}\n\nAPP MAP ({}):\n{}\n\nVIEW:\n{view_text}",
+            // Stable parts first (task, app map), changing parts last, so prefix caches hit more.
+            "TASK: {task}\n\nAPP MAP ({}):\n{}\n\nHISTORY:\n{hist}\n\nVIEW:\n{view_text}",
             app.as_deref().unwrap_or("unknown app"),
             if map.is_empty() { "(none)" } else { &map }
         );
@@ -162,6 +202,7 @@ pub fn run_task<P: Platform + ?Sized>(
                 );
             }
         };
+        add_time(|x| x.model_ms += reply.ms);
         calls += 1;
         tin += reply.input_tokens;
         tout += reply.output_tokens;
@@ -261,6 +302,7 @@ pub fn run_task<P: Platform + ?Sized>(
             log(&format!("  {a}"));
         }
         let run_ms = run_start.elapsed().as_millis() as u64;
+        add_time(|x| x.run_ms += run_ms);
         let result_text = match &result {
             Ok(_) => "ok: steps ran and the goal held".to_string(),
             Err(f) => {
@@ -355,7 +397,11 @@ fn verify<P: Platform + ?Sized>(
     log: &mut dyn FnMut(&str),
 ) -> (Verdict, String) {
     let (view_text, _) = observe(platform, opts.view_limit);
-    match decider.is_done(task, &view_text) {
+    let t = Instant::now();
+    let decided = decider.is_done(task, &view_text);
+    let ms = t.elapsed().as_millis() as u64;
+    add_time(|x| x.check_ms += ms);
+    match decided {
         Ok(d) => {
             log(&format!(
                 "check ({}): {:?}, {} ({} ms)",

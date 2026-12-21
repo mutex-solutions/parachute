@@ -188,8 +188,15 @@ fn run_task<P: parachute_core::agent::Platform>(
 ) -> Result<()> {
     use parachute_core::agent::{self, Mode, Options, decider, model::HttpModel, policy};
     let model = HttpModel::from_env(model)?;
+    // The final check can use a faster model than the planner.
+    let check_model = match std::env::var("PARACHUTE_CHECK_MODEL") {
+        Ok(m) if !m.trim().is_empty() => Some(HttpModel::from_env(Some(m.trim()))?),
+        _ => None,
+    };
     let mut jev = decider::Jev::from_env();
-    let mut model_decider = decider::ModelDecider { model: &model };
+    let mut model_decider = decider::ModelDecider {
+        model: check_model.as_ref().unwrap_or(&model),
+    };
     let mut deciders: Vec<&mut dyn decider::Decider> = Vec::new();
     if let Some(j) = jev.as_mut() {
         deciders.push(j);
