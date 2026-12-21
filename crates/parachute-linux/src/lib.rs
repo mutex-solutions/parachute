@@ -1,6 +1,7 @@
 //! Linux backend for Parachute.
 pub mod atspi;
 pub mod hypr;
+pub mod hypr_lua;
 pub mod input;
 pub mod launch;
 pub mod mutter;
