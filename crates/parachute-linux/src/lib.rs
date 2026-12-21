@@ -100,6 +100,12 @@ impl LinuxBackend {
         {
             atspi.deadline = Duration::from_millis(ms);
         }
+        if let Some(n) = std::env::var("PARACHUTE_MAX_NODES")
+            .ok()
+            .and_then(|v| v.parse().ok())
+        {
+            atspi.max_nodes = n;
+        }
         let mut b = Self {
             rt,
             atspi,

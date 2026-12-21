@@ -157,6 +157,30 @@ struct Raw {
     children: Vec<ObjRef>,
     interfaces: Vec<String>,
     value: String,
+    /// x, y, width, height relative to the window, if the node has a Component.
+    extents: Option<Rect>,
+}
+
+/// A rectangle in window coordinates: x, y, width, height.
+type Rect = (i32, i32, i32, i32);
+
+/// A node waiting to be read in the walk: object, depth among shown
+/// ancestors, is the window root, nearest shown ancestor, enclosing viewport.
+type Pending = (ObjRef, u16, bool, Option<usize>, Option<Rect>);
+
+/// AT-SPI coordinate type for `GetExtents`: relative to the toplevel window.
+const COORD_WINDOW: u32 = 1;
+
+/// True if `r` lies wholly outside `view`. Empty rectangles (zero width or
+/// height, as toolkits report for nodes they have not laid out) never count
+/// as offscreen, because their position says nothing.
+fn outside(r: Rect, view: Rect) -> bool {
+    let (x, y, w, h) = r;
+    let (vx, vy, vw, vh) = view;
+    if w <= 0 || h <= 0 || vw <= 0 || vh <= 0 {
+        return false;
+    }
+    x + w <= vx || y + h <= vy || x >= vx + vw || y >= vy + vh
 }
 
 pub struct Atspi {
@@ -207,6 +231,14 @@ fn kept_beside_window(children: &[(String, Option<String>)], chosen: usize) -> V
             index == chosen || role != "frame" || name.as_deref().is_none_or(|name| name.trim().is_empty())
         })
         .collect()
+}
+
+/// Nodes that clip and scroll their content: web documents and scroll panes.
+fn is_viewport(role: &str) -> bool {
+    matches!(
+        role,
+        "document web" | "document frame" | "scroll pane" | "viewport"
+    )
 }
 
 fn is_window_role(role: &str) -> bool {
@@ -286,7 +318,7 @@ impl Atspi {
             ids: HashMap::new(),
             refs: HashMap::new(),
             next_id: 1,
-            max_nodes: 600,
+            max_nodes: 2000,
             deadline: Duration::from_secs(2),
             pids: Mutex::new(HashMap::new()),
         })
@@ -321,11 +353,12 @@ impl Atspi {
 
     async fn raw(&self, obj: ObjRef, want_children: bool) -> Option<Raw> {
         let p = self.proxy(&obj, ACC).await.ok()?;
-        let (name, role, state, ifaces) = tokio::join!(
+        let (name, role, state, ifaces, extents) = tokio::join!(
             p.get_property::<String>("Name"),
             p.call::<_, _, String>("GetRoleName", &()),
             p.call::<_, _, Vec<u32>>("GetState", &()),
             p.call::<_, _, Vec<String>>("GetInterfaces", &()),
+            self.extents(&obj),
         );
         let debug = std::env::var_os("PARACHUTE_DEBUG").is_some();
         if debug && (role.is_err() || state.is_err()) {
@@ -402,7 +435,14 @@ impl Atspi {
             children,
             interfaces,
             value,
+            extents,
         })
+    }
+
+    /// The node's rectangle in window coordinates, if it has a Component.
+    async fn extents(&self, obj: &ObjRef) -> Option<Rect> {
+        let p = self.proxy(obj, "org.a11y.atspi.Component").await.ok()?;
+        p.call::<_, _, Rect>("GetExtents", &(COORD_WINDOW,)).await.ok()
     }
 
     /// Top-level apps: (name, root object).
@@ -629,12 +669,14 @@ impl Atspi {
         // Each entry: (raw, depth among shown ancestors, nearest shown ancestor).
         let mut order: Vec<(Raw, u16, Option<usize>)> = Vec::new();
         // Only the window itself counts as a root; what sits beside it must be showing.
-        let mut level: Vec<(ObjRef, u16, bool, Option<usize>)> = roots
+        // The last field is the viewport the node is seen through: the nearest
+        // scrolling ancestor (a web document or a scrolled pane), if any.
+        let mut level: Vec<Pending> = roots
             .into_iter()
             .enumerate()
-            .map(|(i, r)| (r, 0, i == 0, None))
+            .map(|(i, r)| (r, 0, i == 0, None, None))
             .collect();
-        let mut budget = 4000usize; // objects visited, shown or not
+        let mut budget = 6000usize; // objects visited, shown or not
         let mut truncated = false;
         let this: &Self = self;
         while !level.is_empty() && budget > 0 {
@@ -646,13 +688,19 @@ impl Atspi {
             budget -= take;
             // Each read has the snapshot's deadline, so one hung app costs at
             // most that, and the reads that did answer are kept.
-            let raws = join_all(level.drain(..take).map(|(o, d, root, parent)| async move {
-                (timeout_at(deadline, this.raw(o, true)).await, d, root, parent)
+            let raws = join_all(level.drain(..take).map(|(o, d, root, parent, view)| async move {
+                (
+                    timeout_at(deadline, this.raw(o, true)).await,
+                    d,
+                    root,
+                    parent,
+                    view,
+                )
             }))
             .await;
             let mut next = Vec::new();
-            for (raw, depth, is_root, parent) in raws {
-                let raw = match raw {
+            for (raw, depth, is_root, parent, view) in raws {
+                let mut raw = match raw {
                     Ok(Some(r)) => r,
                     Ok(None) => continue,
                     Err(_) => {
@@ -676,6 +724,16 @@ impl Atspi {
                 if !is_root && !raw.states.contains("showing") && !raw.states.contains("visible") {
                     continue;
                 }
+                if let (Some(r), Some(v)) = (raw.extents, view)
+                    && outside(r, v)
+                {
+                    raw.states.insert("offscreen".into());
+                }
+                // A document or a scrolled pane clips what is inside it.
+                let view = match raw.extents {
+                    Some(r) if is_viewport(&raw.role) => Some(r),
+                    _ => view,
+                };
                 let role = short_role(&raw.role, &raw.states);
                 let named = !raw.name.trim().is_empty() || !raw.value.is_empty();
                 let shown = !is_root
@@ -691,7 +749,7 @@ impl Atspi {
                     order.push((raw, depth, parent));
                 }
                 for c in kids {
-                    next.push((c, child_depth, false, child_parent));
+                    next.push((c, child_depth, false, child_parent, view));
                 }
             }
             level = next;
@@ -818,6 +876,19 @@ fn _unused(_: OwnedValue) {}
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn offscreen_means_wholly_outside_the_viewport() {
+        let view = (0, 100, 800, 600);
+        assert!(!outside((10, 120, 100, 20), view), "inside");
+        assert!(
+            !outside((10, 690, 100, 20), view),
+            "partly inside the bottom edge"
+        );
+        assert!(outside((10, 900, 100, 20), view), "below");
+        assert!(outside((10, 50, 100, 20), view), "above");
+        assert!(!outside((10, 900, 0, 0), view), "empty rectangles say nothing");
+    }
+
     use super::*;
 
     fn app_children(children: &[(&str, &str)]) -> Vec<(String, Option<String>)> {
