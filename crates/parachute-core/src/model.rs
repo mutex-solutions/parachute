@@ -130,19 +130,9 @@ impl Predicate {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Effect {
-    Act {
-        window: String,
-        id: u64,
-        action: Action,
-    },
-    Key {
-        window: String,
-        chord: String,
-    },
-    Type {
-        window: String,
-        text: String,
-    },
+    Act { window: String, id: u64, action: Action },
+    Key { window: String, chord: String },
+    Type { window: String, text: String },
     Open(String),
     Call(String),
     Shell(String),

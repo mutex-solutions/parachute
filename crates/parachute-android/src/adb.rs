@@ -36,9 +36,16 @@ fn adb_binary() -> String {
 }
 
 fn run(adb: &str, args: &[&str]) -> Result<String> {
-    let out = Command::new(adb).args(args).output().with_context(|| format!("cannot run {adb}; is the Android SDK's platform-tools on PATH?"))?;
+    let out = Command::new(adb)
+        .args(args)
+        .output()
+        .with_context(|| format!("cannot run {adb}; is the Android SDK's platform-tools on PATH?"))?;
     if !out.status.success() {
-        bail!("adb {}: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim());
+        bail!(
+            "adb {}: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
@@ -70,7 +77,10 @@ impl Adb {
                 match d.len() {
                     1 => d.remove(0),
                     0 => bail!("no Android device is connected (check `adb devices`)"),
-                    _ => bail!("several Android devices are connected ({}); pick one with --serial", d.join(", ")),
+                    _ => bail!(
+                        "several Android devices are connected ({}); pick one with --serial",
+                        d.join(", ")
+                    ),
                 }
             }
         };
@@ -78,13 +88,22 @@ impl Adb {
             .trim()
             .parse::<u16>()
             .context("adb forward did not print a port")?;
-        let mut me = Self { adb, serial, port, conn: None, next_id: 0 };
+        let mut me = Self {
+            adb,
+            serial,
+            port,
+            conn: None,
+            next_id: 0,
+        };
         me.open()?;
         // adb accepts the TCP connection even when nothing listens on the phone; one call tells.
         if let Err(e) = me.call("apps", json!({})) {
             bail!(
                 "cannot reach Parachute on {}: {}.\nInstall the app (android/build.sh, then `adb install`), and turn its accessibility service on:\n  adb -s {} shell settings put secure enabled_accessibility_services {SERVICE}\n  adb -s {} shell settings put secure accessibility_enabled 1",
-                me.serial, e.text(), me.serial, me.serial
+                me.serial,
+                e.text(),
+                me.serial,
+                me.serial
             );
         }
         Ok(me)
@@ -112,7 +131,10 @@ impl Adb {
         writer.write_all(b"\n")?;
         let mut reply = String::new();
         if reader.read_line(&mut reply)? == 0 {
-            return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "the phone closed the connection"));
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "the phone closed the connection",
+            ));
         }
         Ok(reply)
     }
@@ -138,7 +160,8 @@ impl Transport for Adb {
                 })?
             }
         };
-        let v: Value = serde_json::from_str(&reply).map_err(|e| CallError::Lost(format!("bad reply: {e}")))?;
+        let v: Value =
+            serde_json::from_str(&reply).map_err(|e| CallError::Lost(format!("bad reply: {e}")))?;
         if v["id"].as_u64() != Some(id) {
             self.conn = None;
             return Err(CallError::Lost("reply for another request".into()));
@@ -146,7 +169,9 @@ impl Transport for Adb {
         if v["ok"].as_bool() == Some(true) {
             Ok(v["result"].clone())
         } else {
-            Err(CallError::Refused(v["error"].as_str().unwrap_or("unknown error").to_string()))
+            Err(CallError::Refused(
+                v["error"].as_str().unwrap_or("unknown error").to_string(),
+            ))
         }
     }
 }
@@ -155,7 +180,13 @@ impl Drop for Adb {
     fn drop(&mut self) {
         self.conn = None;
         let _ = Command::new(&self.adb)
-            .args(["-s", &self.serial, "forward", "--remove", &format!("tcp:{}", self.port)])
+            .args([
+                "-s",
+                &self.serial,
+                "forward",
+                "--remove",
+                &format!("tcp:{}", self.port),
+            ])
             .output();
     }
 }

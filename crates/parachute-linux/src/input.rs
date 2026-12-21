@@ -37,9 +37,18 @@ pub fn named(key: &str) -> Option<KeyCode> {
         "right" => K::KEY_RIGHT,
         "menu" => K::KEY_COMPOSE,
         "print" => K::KEY_SYSRQ,
-        "f1" => K::KEY_F1, "f2" => K::KEY_F2, "f3" => K::KEY_F3, "f4" => K::KEY_F4,
-        "f5" => K::KEY_F5, "f6" => K::KEY_F6, "f7" => K::KEY_F7, "f8" => K::KEY_F8,
-        "f9" => K::KEY_F9, "f10" => K::KEY_F10, "f11" => K::KEY_F11, "f12" => K::KEY_F12,
+        "f1" => K::KEY_F1,
+        "f2" => K::KEY_F2,
+        "f3" => K::KEY_F3,
+        "f4" => K::KEY_F4,
+        "f5" => K::KEY_F5,
+        "f6" => K::KEY_F6,
+        "f7" => K::KEY_F7,
+        "f8" => K::KEY_F8,
+        "f9" => K::KEY_F9,
+        "f10" => K::KEY_F10,
+        "f11" => K::KEY_F11,
+        "f12" => K::KEY_F12,
         _ => return None,
     })
 }
@@ -48,12 +57,44 @@ pub fn named(key: &str) -> Option<KeyCode> {
 pub fn char_key(c: char) -> Option<(KeyCode, bool)> {
     use KeyCode as K;
     let letters = [
-        K::KEY_A, K::KEY_B, K::KEY_C, K::KEY_D, K::KEY_E, K::KEY_F, K::KEY_G, K::KEY_H, K::KEY_I,
-        K::KEY_J, K::KEY_K, K::KEY_L, K::KEY_M, K::KEY_N, K::KEY_O, K::KEY_P, K::KEY_Q, K::KEY_R,
-        K::KEY_S, K::KEY_T, K::KEY_U, K::KEY_V, K::KEY_W, K::KEY_X, K::KEY_Y, K::KEY_Z,
+        K::KEY_A,
+        K::KEY_B,
+        K::KEY_C,
+        K::KEY_D,
+        K::KEY_E,
+        K::KEY_F,
+        K::KEY_G,
+        K::KEY_H,
+        K::KEY_I,
+        K::KEY_J,
+        K::KEY_K,
+        K::KEY_L,
+        K::KEY_M,
+        K::KEY_N,
+        K::KEY_O,
+        K::KEY_P,
+        K::KEY_Q,
+        K::KEY_R,
+        K::KEY_S,
+        K::KEY_T,
+        K::KEY_U,
+        K::KEY_V,
+        K::KEY_W,
+        K::KEY_X,
+        K::KEY_Y,
+        K::KEY_Z,
     ];
     let digits = [
-        K::KEY_0, K::KEY_1, K::KEY_2, K::KEY_3, K::KEY_4, K::KEY_5, K::KEY_6, K::KEY_7, K::KEY_8, K::KEY_9,
+        K::KEY_0,
+        K::KEY_1,
+        K::KEY_2,
+        K::KEY_3,
+        K::KEY_4,
+        K::KEY_5,
+        K::KEY_6,
+        K::KEY_7,
+        K::KEY_8,
+        K::KEY_9,
     ];
     if c.is_ascii_lowercase() {
         return Some((letters[(c as u8 - b'a') as usize], false));
@@ -68,20 +109,37 @@ pub fn char_key(c: char) -> Option<(KeyCode, bool)> {
         ' ' => (K::KEY_SPACE, false),
         '\n' => (K::KEY_ENTER, false),
         '\t' => (K::KEY_TAB, false),
-        '-' => (K::KEY_MINUS, false), '_' => (K::KEY_MINUS, true),
-        '=' => (K::KEY_EQUAL, false), '+' => (K::KEY_EQUAL, true),
-        '[' => (K::KEY_LEFTBRACE, false), '{' => (K::KEY_LEFTBRACE, true),
-        ']' => (K::KEY_RIGHTBRACE, false), '}' => (K::KEY_RIGHTBRACE, true),
-        ';' => (K::KEY_SEMICOLON, false), ':' => (K::KEY_SEMICOLON, true),
-        '\'' => (K::KEY_APOSTROPHE, false), '"' => (K::KEY_APOSTROPHE, true),
-        '`' => (K::KEY_GRAVE, false), '~' => (K::KEY_GRAVE, true),
-        '\\' => (K::KEY_BACKSLASH, false), '|' => (K::KEY_BACKSLASH, true),
-        ',' => (K::KEY_COMMA, false), '<' => (K::KEY_COMMA, true),
-        '.' => (K::KEY_DOT, false), '>' => (K::KEY_DOT, true),
-        '/' => (K::KEY_SLASH, false), '?' => (K::KEY_SLASH, true),
-        '!' => (K::KEY_1, true), '@' => (K::KEY_2, true), '#' => (K::KEY_3, true),
-        '$' => (K::KEY_4, true), '%' => (K::KEY_5, true), '^' => (K::KEY_6, true),
-        '&' => (K::KEY_7, true), '*' => (K::KEY_8, true), '(' => (K::KEY_9, true),
+        '-' => (K::KEY_MINUS, false),
+        '_' => (K::KEY_MINUS, true),
+        '=' => (K::KEY_EQUAL, false),
+        '+' => (K::KEY_EQUAL, true),
+        '[' => (K::KEY_LEFTBRACE, false),
+        '{' => (K::KEY_LEFTBRACE, true),
+        ']' => (K::KEY_RIGHTBRACE, false),
+        '}' => (K::KEY_RIGHTBRACE, true),
+        ';' => (K::KEY_SEMICOLON, false),
+        ':' => (K::KEY_SEMICOLON, true),
+        '\'' => (K::KEY_APOSTROPHE, false),
+        '"' => (K::KEY_APOSTROPHE, true),
+        '`' => (K::KEY_GRAVE, false),
+        '~' => (K::KEY_GRAVE, true),
+        '\\' => (K::KEY_BACKSLASH, false),
+        '|' => (K::KEY_BACKSLASH, true),
+        ',' => (K::KEY_COMMA, false),
+        '<' => (K::KEY_COMMA, true),
+        '.' => (K::KEY_DOT, false),
+        '>' => (K::KEY_DOT, true),
+        '/' => (K::KEY_SLASH, false),
+        '?' => (K::KEY_SLASH, true),
+        '!' => (K::KEY_1, true),
+        '@' => (K::KEY_2, true),
+        '#' => (K::KEY_3, true),
+        '$' => (K::KEY_4, true),
+        '%' => (K::KEY_5, true),
+        '^' => (K::KEY_6, true),
+        '&' => (K::KEY_7, true),
+        '*' => (K::KEY_8, true),
+        '(' => (K::KEY_9, true),
         ')' => (K::KEY_0, true),
         _ => return None,
     })
@@ -89,7 +147,11 @@ pub fn char_key(c: char) -> Option<(KeyCode, bool)> {
 
 /// Parse "Ctrl+Shift+S" into keys, modifiers first.
 pub fn parse_chord(chord: &str) -> Result<Vec<KeyCode>> {
-    let parts: Vec<&str> = chord.split('+').map(str::trim).filter(|p| !p.is_empty()).collect();
+    let parts: Vec<&str> = chord
+        .split('+')
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .collect();
     if parts.is_empty() {
         bail!("empty key chord");
     }
@@ -172,7 +234,10 @@ mod tests {
     use super::*;
     #[test]
     fn chords_parse() {
-        assert_eq!(parse_chord("Ctrl+S").unwrap(), vec![KeyCode::KEY_LEFTCTRL, KeyCode::KEY_S]);
+        assert_eq!(
+            parse_chord("Ctrl+S").unwrap(),
+            vec![KeyCode::KEY_LEFTCTRL, KeyCode::KEY_S]
+        );
         assert_eq!(parse_chord("ctrl+shift+s").unwrap().len(), 3);
         assert!(parse_chord("Hyper+Q").is_err());
         assert!(can_type("Hello, world! ~/notes.txt"));

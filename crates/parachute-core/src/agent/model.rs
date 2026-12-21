@@ -38,7 +38,9 @@ pub struct HttpModel {
 }
 
 fn env(names: &[&str]) -> Option<String> {
-    names.iter().find_map(|n| std::env::var(n).ok().filter(|v| !v.trim().is_empty()))
+    names
+        .iter()
+        .find_map(|n| std::env::var(n).ok().filter(|v| !v.trim().is_empty()))
 }
 
 impl HttpModel {
@@ -64,12 +66,14 @@ impl HttpModel {
         );
         let (base, key, default_model) = match api {
             Api::Anthropic => (
-                env(&["PARACHUTE_BASE_URL", "ANTHROPIC_BASE_URL"]).unwrap_or_else(|| "https://api.anthropic.com".into()),
+                env(&["PARACHUTE_BASE_URL", "ANTHROPIC_BASE_URL"])
+                    .unwrap_or_else(|| "https://api.anthropic.com".into()),
                 anthropic_key,
                 "claude-sonnet-5-5",
             ),
             Api::OpenAi => (
-                env(&["PARACHUTE_BASE_URL", "OPENAI_BASE_URL"]).unwrap_or_else(|| "https://api.openai.com".into()),
+                env(&["PARACHUTE_BASE_URL", "OPENAI_BASE_URL"])
+                    .unwrap_or_else(|| "https://api.openai.com".into()),
                 openai_key,
                 "gpt-6.3-astra",
             ),
@@ -87,7 +91,9 @@ impl HttpModel {
             key,
             model,
             max_tokens: 4096,
-            agent: ureq::AgentBuilder::new().timeout(Duration::from_secs(180)).build(),
+            agent: ureq::AgentBuilder::new()
+                .timeout(Duration::from_secs(180))
+                .build(),
         })
     }
 }
@@ -135,7 +141,10 @@ impl Model for HttpModel {
             Ok(r) => r,
             Err(ureq::Error::Status(code, r)) => {
                 let text = r.into_string().unwrap_or_default();
-                bail!("model call failed: HTTP {code}: {}", text.chars().take(400).collect::<String>());
+                bail!(
+                    "model call failed: HTTP {code}: {}",
+                    text.chars().take(400).collect::<String>()
+                );
             }
             Err(e) => bail!("model call failed: {e}"),
         };
@@ -146,7 +155,11 @@ impl Model for HttpModel {
                 text: v["content"]
                     .as_array()
                     .map(|blocks| {
-                        blocks.iter().filter_map(|b| b["text"].as_str()).collect::<Vec<_>>().join("")
+                        blocks
+                            .iter()
+                            .filter_map(|b| b["text"].as_str())
+                            .collect::<Vec<_>>()
+                            .join("")
                     })
                     .unwrap_or_default(),
                 input_tokens: v["usage"]["input_tokens"].as_u64().unwrap_or(0)
@@ -156,7 +169,10 @@ impl Model for HttpModel {
                 ms,
             },
             Api::OpenAi => Reply {
-                text: v["choices"][0]["message"]["content"].as_str().unwrap_or_default().to_string(),
+                text: v["choices"][0]["message"]["content"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string(),
                 input_tokens: v["usage"]["prompt_tokens"].as_u64().unwrap_or(0),
                 output_tokens: v["usage"]["completion_tokens"].as_u64().unwrap_or(0),
                 ms,

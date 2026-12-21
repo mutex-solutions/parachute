@@ -75,7 +75,11 @@ impl Raw<'_> {
         self.flags.contains(flag)
     }
     fn label(&self) -> &str {
-        if !self.text.is_empty() { self.text } else { self.desc }
+        if !self.text.is_empty() {
+            self.text
+        } else {
+            self.desc
+        }
     }
     fn checkable(&self) -> bool {
         self.has("checkable") || matches!(role_of_class(self.class), Some("switch" | "checkbox" | "radio"))
@@ -86,8 +90,14 @@ fn role_of_class(class: &str) -> Option<&'static str> {
     let short = class.rsplit('.').next().unwrap_or(class);
     let short = short.rsplit('$').next().unwrap_or(short);
     Some(match short {
-        "Button" | "ImageButton" | "MaterialButton" | "AppCompatButton" | "FloatingActionButton" | "Chip" => "button",
-        "EditText" | "AutoCompleteTextView" | "MultiAutoCompleteTextView" | "TextInputEditText" | "AppCompatEditText" => "input",
+        "Button" | "ImageButton" | "MaterialButton" | "AppCompatButton" | "FloatingActionButton" | "Chip" => {
+            "button"
+        }
+        "EditText"
+        | "AutoCompleteTextView"
+        | "MultiAutoCompleteTextView"
+        | "TextInputEditText"
+        | "AppCompatEditText" => "input",
         "Switch" | "SwitchCompat" | "SwitchMaterial" | "MaterialSwitch" | "ToggleButton" => "switch",
         "CheckBox" | "AppCompatCheckBox" | "CheckedTextView" => "checkbox",
         "RadioButton" | "AppCompatRadioButton" => "radio",
@@ -95,7 +105,14 @@ fn role_of_class(class: &str) -> Option<&'static str> {
         "SeekBar" | "Slider" => "slider",
         "ProgressBar" => "progress",
         "Spinner" | "AppCompatSpinner" => "combobox",
-        "RecyclerView" | "ListView" | "GridView" | "ScrollView" | "HorizontalScrollView" | "NestedScrollView" | "ViewPager" | "ViewPager2" => "list",
+        "RecyclerView"
+        | "ListView"
+        | "GridView"
+        | "ScrollView"
+        | "HorizontalScrollView"
+        | "NestedScrollView"
+        | "ViewPager"
+        | "ViewPager2" => "list",
         "Tab" | "TabView" => "tab",
         "WebView" => "web",
         _ => return None,
@@ -121,7 +138,11 @@ fn role(n: &Raw, in_web: bool, in_clickable: bool) -> &'static str {
         "list"
     } else if n.has("clickable") {
         // Web pages mark links only as pressable text; the class says nothing.
-        if in_web && !n.label().is_empty() { "link" } else { "button" }
+        if in_web && !n.label().is_empty() {
+            "link"
+        } else {
+            "button"
+        }
     } else if n.has("heading") {
         "heading"
     } else if in_clickable && n.text.is_empty() && !n.desc.is_empty() {
@@ -147,8 +168,15 @@ pub fn build(raw: &Value, apps: &[(String, String)], ids: &mut Ids) -> Screen {
         .unwrap_or(&empty)
         .iter()
         .map(|n| {
-            let b: Vec<i64> = n["bounds"].as_array().map(|a| a.iter().filter_map(Value::as_i64).collect()).unwrap_or_default();
-            let area = if b.len() == 4 { (b[2] - b[0]).max(0) * (b[3] - b[1]).max(0) } else { 0 };
+            let b: Vec<i64> = n["bounds"]
+                .as_array()
+                .map(|a| a.iter().filter_map(Value::as_i64).collect())
+                .unwrap_or_default();
+            let area = if b.len() == 4 {
+                (b[2] - b[0]).max(0) * (b[3] - b[1]).max(0)
+            } else {
+                0
+            };
             Raw {
                 index: n["id"].as_u64().unwrap_or(0),
                 window: n["window"].as_i64().unwrap_or(0),
@@ -159,7 +187,10 @@ pub fn build(raw: &Value, apps: &[(String, String)], ids: &mut Ids) -> Screen {
                 desc: n["desc"].as_str().unwrap_or("").trim(),
                 hint: n["hint"].as_str().unwrap_or("").trim(),
                 view_id: n["view_id"].as_str().unwrap_or(""),
-                flags: n["flags"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default(),
+                flags: n["flags"]
+                    .as_array()
+                    .map(|a| a.iter().filter_map(Value::as_str).collect())
+                    .unwrap_or_default(),
                 area,
             }
         })
@@ -195,7 +226,8 @@ pub fn build(raw: &Value, apps: &[(String, String)], ids: &mut Ids) -> Screen {
             checkables[i] += 1;
         }
         if let Some(p) = parent[i] {
-            labelled_below[p] += labelled_below[i] + u32::from(!n.label().is_empty() || n.has("editable") || n.checkable());
+            labelled_below[p] +=
+                labelled_below[i] + u32::from(!n.label().is_empty() || n.has("editable") || n.checkable());
             checkables[p] += checkables[i];
         }
     }
@@ -207,8 +239,13 @@ pub fn build(raw: &Value, apps: &[(String, String)], ids: &mut Ids) -> Screen {
             if checkables[p] != 1 {
                 return None;
             }
-            let end = (p + 1..all.len()).find(|&j| all[j].depth <= all[p].depth).unwrap_or(all.len());
-            if let Some(t) = (p + 1..end).map(|j| &all[j]).find(|n| visible(n) && !n.text.is_empty() && !n.checkable()) {
+            let end = (p + 1..all.len())
+                .find(|&j| all[j].depth <= all[p].depth)
+                .unwrap_or(all.len());
+            if let Some(t) = (p + 1..end)
+                .map(|j| &all[j])
+                .find(|n| visible(n) && !n.text.is_empty() && !n.checkable())
+            {
                 return Some(t.text);
             }
             if !all[p].desc.is_empty() {
@@ -229,12 +266,26 @@ pub fn build(raw: &Value, apps: &[(String, String)], ids: &mut Ids) -> Screen {
         if !visible(n) {
             continue;
         }
-        let in_clickable = parent[i].is_some_and(|p| all[p].has("clickable") || parent[p].is_some_and(|g| all[g].has("clickable")));
+        let in_clickable = parent[i]
+            .is_some_and(|p| all[p].has("clickable") || parent[p].is_some_and(|g| all[g].has("clickable")));
         let role = role(n, in_web[i], in_clickable);
         let editable = n.has("editable");
         let (mut name, value) = if editable {
-            let label = if !n.hint.is_empty() { n.hint } else if !n.desc.is_empty() { n.desc } else { id_tail(n.view_id) };
-            (label.to_string(), if n.has("password") { String::new() } else { n.text.to_string() })
+            let label = if !n.hint.is_empty() {
+                n.hint
+            } else if !n.desc.is_empty() {
+                n.desc
+            } else {
+                id_tail(n.view_id)
+            };
+            (
+                label.to_string(),
+                if n.has("password") {
+                    String::new()
+                } else {
+                    n.text.to_string()
+                },
+            )
         } else {
             (n.label().to_string(), String::new())
         };
@@ -266,15 +317,38 @@ pub fn build(raw: &Value, apps: &[(String, String)], ids: &mut Ids) -> Screen {
         if n.has("disabled") {
             node.states.remove("enabled");
         }
-        for s in ["focused", "checked", "editable", "selected", "scrollable", "password"] {
+        for s in [
+            "focused",
+            "checked",
+            "editable",
+            "selected",
+            "scrollable",
+            "password",
+        ] {
             if n.has(s) {
                 node.states.insert(s.into());
             }
         }
         node.depth = above.map_or(0, |d| d + 1);
         shown_depth[i] = Some(node.depth);
-        let key = format!("{}\u{1}{}\u{1}{}\u{1}{}\u{1}{}", n.window, n.path, n.class, n.view_id, if editable { "" } else { n.label() });
-        kept.push((key, Handle { index: n.index, editable, scrollable: n.has("scrollable"), area: n.area }, n.has("focused")));
+        let key = format!(
+            "{}\u{1}{}\u{1}{}\u{1}{}\u{1}{}",
+            n.window,
+            n.path,
+            n.class,
+            n.view_id,
+            if editable { "" } else { n.label() }
+        );
+        kept.push((
+            key,
+            Handle {
+                index: n.index,
+                editable,
+                scrollable: n.has("scrollable"),
+                area: n.area,
+            },
+            n.has("focused"),
+        ));
         nodes.push(node);
     }
     let mut handles = HashMap::new();
@@ -290,9 +364,19 @@ pub fn build(raw: &Value, apps: &[(String, String)], ids: &mut Ids) -> Screen {
 
     let own = raw["own_app_in_front"].as_bool().unwrap_or(false);
     let app = package.or_else(|| own.then(|| "dev.parachute.android".to_string()));
-    let window = app.as_ref().map(|p| apps.iter().find(|(pkg, _)| pkg == p).map_or_else(|| p.clone(), |(_, label)| label.clone()));
+    let window = app.as_ref().map(|p| {
+        apps.iter()
+            .find(|(pkg, _)| pkg == p)
+            .map_or_else(|| p.clone(), |(_, label)| label.clone())
+    });
     Screen {
-        ui: Ui { window, app, focus, nodes, ..Ui::default() },
+        ui: Ui {
+            window,
+            app,
+            focus,
+            nodes,
+            ..Ui::default()
+        },
         generation,
         handles,
         keyboard: raw["keyboard"].as_bool().unwrap_or(false),
@@ -326,7 +410,11 @@ mod tests {
             n(9, 2, "android.widget.Button", "Gone", "", &["hidden", "clickable"]),
         ]});
         let mut ids = Ids::default();
-        let s = build(&raw, &[("com.android.settings".into(), "Settings".into())], &mut ids);
+        let s = build(
+            &raw,
+            &[("com.android.settings".into(), "Settings".into())],
+            &mut ids,
+        );
         let text = view::render(&s.ui, 100);
         assert_eq!(
             text,
@@ -338,12 +426,23 @@ mod tests {
         assert!(s.handles[&id("input")].editable);
         // The same screen read again keeps its ids; a changed label is a new node.
         let again = build(&raw, &[], &mut ids);
-        assert_eq!(again.ui.nodes.iter().map(|n| n.id).collect::<Vec<_>>(), s.ui.nodes.iter().map(|n| n.id).collect::<Vec<_>>());
+        assert_eq!(
+            again.ui.nodes.iter().map(|n| n.id).collect::<Vec<_>>(),
+            s.ui.nodes.iter().map(|n| n.id).collect::<Vec<_>>()
+        );
         let mut changed = raw.clone();
         changed["nodes"][5]["desc"] = json!("Close");
         let third = build(&changed, &[], &mut ids);
-        assert!(!s.ui.nodes.iter().any(|n| n.id == third.ui.nodes.iter().find(|n| n.name == "Close").unwrap().id));
-        assert_eq!(third.ui.nodes.iter().find(|n| n.role == "switch").unwrap().id, id("switch"));
+        assert!(
+            !s.ui
+                .nodes
+                .iter()
+                .any(|n| n.id == third.ui.nodes.iter().find(|n| n.name == "Close").unwrap().id)
+        );
+        assert_eq!(
+            third.ui.nodes.iter().find(|n| n.role == "switch").unwrap().id,
+            id("switch")
+        );
     }
 
     #[test]

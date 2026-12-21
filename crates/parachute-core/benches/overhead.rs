@@ -59,8 +59,7 @@ fn main() {
             black_box((stats, session.backend().snapshot(), &session.backend().log));
         });
     }
-    let guard = Predicate::parse(r#"{"exists":{"role":"button","name":"Save","state":"enabled"}}"#)
-        .unwrap();
+    let guard = Predicate::parse(r#"{"exists":{"role":"button","name":"Save","state":"enabled"}}"#).unwrap();
     for count in [1, 128, 1024] {
         let ui = Ui {
             nodes: (1..=count)

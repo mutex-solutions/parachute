@@ -47,7 +47,12 @@ pub struct Options {
 
 impl Default for Options {
     fn default() -> Self {
-        Self { mode: Mode::Segments, max_turns: 12, view_limit: 250, verbose: false }
+        Self {
+            mode: Mode::Segments,
+            max_turns: 12,
+            view_limit: 250,
+            verbose: false,
+        }
     }
 }
 
@@ -102,28 +107,33 @@ pub fn run_task<P: Platform + ?Sized>(
     }
     let notes = platform.notes();
     if !notes.trim().is_empty() {
-        system.push_str("\n");
+        system.push('\n');
         system.push_str(&notes);
     }
     let mut history: Vec<String> = Vec::new();
     let mut turns = Vec::new();
     let (mut calls, mut tin, mut tout) = (0u32, 0u64, 0u64);
     let mut failures_in_a_row = 0;
-    let finish = |ok: bool, summary: String, verdict: Option<Verdict>, turns: Vec<Turn>, calls, tin, tout| Outcome {
-        ok,
-        summary,
-        verdict,
-        turns,
-        model_calls: calls,
-        input_tokens: tin,
-        output_tokens: tout,
-        ms: start.elapsed().as_millis() as u64,
-    };
+    let finish =
+        |ok: bool, summary: String, verdict: Option<Verdict>, turns: Vec<Turn>, calls, tin, tout| Outcome {
+            ok,
+            summary,
+            verdict,
+            turns,
+            model_calls: calls,
+            input_tokens: tin,
+            output_tokens: tout,
+            ms: start.elapsed().as_millis() as u64,
+        };
 
     for turn in 0..opts.max_turns {
         let (view_text, app) = observe(platform, opts.view_limit);
         let map = app.as_deref().and_then(maps::for_app).unwrap_or_default();
-        let hist = if history.is_empty() { "(none yet)".to_string() } else { history.join("\n") };
+        let hist = if history.is_empty() {
+            "(none yet)".to_string()
+        } else {
+            history.join("\n")
+        };
         let user = format!(
             "TASK: {task}\n\nHISTORY:\n{hist}\n\nAPP MAP ({}):\n{}\n\nVIEW:\n{view_text}",
             app.as_deref().unwrap_or("unknown app"),
@@ -132,15 +142,34 @@ pub fn run_task<P: Platform + ?Sized>(
         if opts.verbose {
             log(&format!("--- turn {} view ---\n{view_text}", turn + 1));
         }
-        let reply = match model.complete(&system, &[Msg { user: true, text: user }]) {
+        let reply = match model.complete(
+            &system,
+            &[Msg {
+                user: true,
+                text: user,
+            }],
+        ) {
             Ok(r) => r,
-            Err(e) => return finish(false, format!("model error: {e:#}"), None, turns, calls, tin, tout),
+            Err(e) => {
+                return finish(
+                    false,
+                    format!("model error: {e:#}"),
+                    None,
+                    turns,
+                    calls,
+                    tin,
+                    tout,
+                );
+            }
         };
         calls += 1;
         tin += reply.input_tokens;
         tout += reply.output_tokens;
         let Some(answer) = extract_json(&reply.text) else {
-            history.push(format!("turn {}: your reply was not a JSON object; answer with exactly one JSON object", turn + 1));
+            history.push(format!(
+                "turn {}: your reply was not a JSON object; answer with exactly one JSON object",
+                turn + 1
+            ));
             log("model reply was not JSON; asking again");
             continue;
         };
@@ -149,10 +178,21 @@ pub fn run_task<P: Platform + ?Sized>(
             log(&format!("model says done: {done}"));
             let (v, why) = verify(platform, decider, task, opts, log);
             if v == Verdict::Contradicted {
-                history.push(format!("turn {}: you said done, but the checker disagrees: {why}. Look again.", turn + 1));
+                history.push(format!(
+                    "turn {}: you said done, but the checker disagrees: {why}. Look again.",
+                    turn + 1
+                ));
                 continue;
             }
-            return finish(v == Verdict::Confirmed, done.to_string(), Some(v), turns, calls, tin, tout);
+            return finish(
+                v == Verdict::Confirmed,
+                done.to_string(),
+                Some(v),
+                turns,
+                calls,
+                tin,
+                tout,
+            );
         }
         if let Some(why) = answer["fail"].as_str() {
             log(&format!("model gives up: {why}"));
@@ -166,18 +206,36 @@ pub fn run_task<P: Platform + ?Sized>(
             Ok(p) => p,
             Err(e) => {
                 log(&format!("invalid program: {e}"));
-                history.push(format!("turn {}: your program was invalid ({e}); fix it", turn + 1));
+                history.push(format!(
+                    "turn {}: your program was invalid ({e}); fix it",
+                    turn + 1
+                ));
                 failures_in_a_row += 1;
                 if failures_in_a_row >= 3 {
-                    return finish(false, "three invalid or failed segments in a row".into(), None, turns, calls, tin, tout);
+                    return finish(
+                        false,
+                        "three invalid or failed segments in a row".into(),
+                        None,
+                        turns,
+                        calls,
+                        tin,
+                        tout,
+                    );
                 }
                 continue;
             }
         };
         if opts.mode == Mode::Step {
-            let effects = program.steps().iter().filter(|s| !matches!(s, crate::Step::Assert(_) | crate::Step::WaitUntil { .. })).count();
+            let effects = program
+                .steps()
+                .iter()
+                .filter(|s| !matches!(s, crate::Step::Assert(_) | crate::Step::WaitUntil { .. }))
+                .count();
             if effects > 1 {
-                history.push(format!("turn {}: step mode allows one action per program; you sent {effects}", turn + 1));
+                history.push(format!(
+                    "turn {}: step mode allows one action per program; you sent {effects}",
+                    turn + 1
+                ));
                 continue;
             }
         }
@@ -185,7 +243,11 @@ pub fn run_task<P: Platform + ?Sized>(
         platform.watch_files(program.files());
         let run_start = Instant::now();
         let (result, refused) = {
-            let mut guarded = Guarded { inner: &mut *platform, approver: &mut *approver, refused: Vec::new() };
+            let mut guarded = Guarded {
+                inner: &mut *platform,
+                approver: &mut *approver,
+                refused: Vec::new(),
+            };
             let mut session = Session::new(&program, &mut guarded);
             let r = match session.run() {
                 Ok(stats) => Ok(stats),
@@ -211,18 +273,35 @@ pub fn run_task<P: Platform + ?Sized>(
             }
         };
         log(&format!("  -> {result_text} ({run_ms} ms)"));
-        turns.push(Turn { note: note.clone(), result: result_text.clone(), model_ms: reply.ms, run_ms, actions });
+        turns.push(Turn {
+            note: note.clone(),
+            result: result_text.clone(),
+            model_ms: reply.ms,
+            run_ms,
+            actions,
+        });
         if !refused.is_empty() {
             let what = refused.join(", ");
             log(&format!("stopped: the user did not approve {what}"));
-            return finish(false, format!("stopped before a risky action the user did not approve: {what}"), None, turns, calls, tin, tout);
+            return finish(
+                false,
+                format!("stopped before a risky action the user did not approve: {what}"),
+                None,
+                turns,
+                calls,
+                tin,
+                tout,
+            );
         }
         history.push(format!("turn {}: {note} -> {result_text}", turn + 1));
         match result {
             Ok(_) => {
                 failures_in_a_row = 0;
                 if finishes {
-                    let evidence = format!("{task}\n(The agent's final step checked this goal on a fresh read and it held: {})", answer["program"]["goal"]);
+                    let evidence = format!(
+                        "{task}\n(The agent's final step checked this goal on a fresh read and it held: {})",
+                        answer["program"]["goal"]
+                    );
                     // A file that exists on disk is proof the view cannot show; accept it.
                     let has_file = answer["program"]["goal"].to_string().contains("\"file\"")
                         && !answer["program"]["steps"].to_string().contains("\"shell\"");
@@ -243,12 +322,28 @@ pub fn run_task<P: Platform + ?Sized>(
             Err(_) => {
                 failures_in_a_row += 1;
                 if failures_in_a_row >= 3 {
-                    return finish(false, "three failed segments in a row".into(), None, turns, calls, tin, tout);
+                    return finish(
+                        false,
+                        "three failed segments in a row".into(),
+                        None,
+                        turns,
+                        calls,
+                        tin,
+                        tout,
+                    );
                 }
             }
         }
     }
-    finish(false, format!("not done after {} turns", opts.max_turns), None, turns, calls, tin, tout)
+    finish(
+        false,
+        format!("not done after {} turns", opts.max_turns),
+        None,
+        turns,
+        calls,
+        tin,
+        tout,
+    )
 }
 
 fn verify<P: Platform + ?Sized>(
@@ -261,7 +356,13 @@ fn verify<P: Platform + ?Sized>(
     let (view_text, _) = observe(platform, opts.view_limit);
     match decider.is_done(task, &view_text) {
         Ok(d) => {
-            log(&format!("check ({}): {:?}, {} ({} ms)", decider.name(), d.verdict, d.why, d.ms));
+            log(&format!(
+                "check ({}): {:?}, {} ({} ms)",
+                decider.name(),
+                d.verdict,
+                d.why,
+                d.ms
+            ));
             (d.verdict, d.why)
         }
         Err(e) => {

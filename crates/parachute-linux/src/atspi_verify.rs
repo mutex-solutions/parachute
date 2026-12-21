@@ -48,11 +48,23 @@ impl From<ReadError> for Outcome {
 }
 
 async fn within<T, E>(deadline: Instant, read: impl Future<Output = Result<T, E>>) -> Result<T, ReadError> {
-    timeout_at(deadline, read).await.map_err(|_| ReadError::TimedOut)?.map_err(|_| ReadError::Failed)
+    timeout_at(deadline, read)
+        .await
+        .map_err(|_| ReadError::TimedOut)?
+        .map_err(|_| ReadError::Failed)
 }
 
-async fn get_text(text: &Proxy<'_>, start: usize, end: usize, deadline: Instant) -> Result<String, ReadError> {
-    within(deadline, text.call::<_, _, String>("GetText", &(start as i32, end as i32))).await
+async fn get_text(
+    text: &Proxy<'_>,
+    start: usize,
+    end: usize,
+    deadline: Instant,
+) -> Result<String, ReadError> {
+    within(
+        deadline,
+        text.call::<_, _, String>("GetText", &(start as i32, end as i32)),
+    )
+    .await
 }
 
 async fn matches(text: &Proxy<'_>, requested: &str, deadline: Instant) -> Result<bool, ReadError> {

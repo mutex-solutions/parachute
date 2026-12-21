@@ -1,6 +1,4 @@
-use crate::{
-    Action, Backend, DispatchError, Effect, Patch, Predicate, Program, Query, Step, Truth, Ui,
-};
+use crate::{Action, Backend, DispatchError, Effect, Patch, Predicate, Program, Query, Step, Truth, Ui};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -149,9 +147,7 @@ impl<'p, B: Backend> Session<'p, B> {
             let Some(step) = frame.steps.get(frame.pc) else {
                 let done = self.stack.pop().unwrap();
                 match done.block {
-                    Block::Then | Block::Else | Block::Replacement => {
-                        self.stack.last_mut().unwrap().next()
-                    }
+                    Block::Then | Block::Else | Block::Replacement => self.stack.last_mut().unwrap().next(),
                     // Re-evaluate the loop header or retry the repaired step.
                     Block::Body | Block::Patch | Block::Steps => (),
                 }
@@ -366,16 +362,17 @@ impl<'p, B: Backend> Session<'p, B> {
             let frame = self.stack.last_mut().unwrap();
             if !matches!(
                 frame.steps[frame.pc],
-                Step::Act { .. } | Step::Key { .. } | Step::Type { .. } | Step::Open(_) | Step::Call(_) | Step::Shell(_)
+                Step::Act { .. }
+                    | Step::Key { .. }
+                    | Step::Type { .. }
+                    | Step::Open(_)
+                    | Step::Call(_)
+                    | Step::Shell(_)
             ) {
                 return Err("cannot replace a contract or control step");
             }
         }
-        let block = if replace {
-            Block::Replacement
-        } else {
-            Block::Patch
-        };
+        let block = if replace { Block::Replacement } else { Block::Patch };
         self.stack.push(Frame::new(block, steps));
         self.stats.patches += 1;
         self.paused = None;

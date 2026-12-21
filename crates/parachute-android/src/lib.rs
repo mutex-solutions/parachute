@@ -5,6 +5,7 @@
 //! dispatcher's methods through a [`Transport`]:
 //! - host mode: [`adb::Adb`], the core runs on a computer and reaches the phone over ADB;
 //! - on-device: JNI (`jni_shell`, Android builds only), the core runs inside the app.
+//!
 //! Both carry the same methods and JSON, so everything above the transport is shared.
 pub mod adb;
 #[cfg(target_os = "android")]
@@ -86,7 +87,9 @@ fn is_uri(target: &str) -> bool {
                 && !rest.starts_with(char::is_whitespace)
                 && scheme.len() >= 2
                 && scheme.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
-                && scheme.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+                && scheme
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
         }
         None => false,
     }
@@ -110,11 +113,16 @@ impl<T: Transport> AndroidPlatform<T> {
                 .as_array()
                 .map(|a| {
                     a.iter()
-                        .filter_map(|x| Some((x["package"].as_str()?.to_string(), x["label"].as_str()?.to_string())))
+                        .filter_map(|x| {
+                            Some((
+                                x["package"].as_str()?.to_string(),
+                                x["label"].as_str()?.to_string(),
+                            ))
+                        })
                         .collect()
                 })
                 .unwrap_or_default();
-            p.apps.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()));
+            p.apps.sort_by_key(|a| a.1.to_lowercase());
         }
         p.refresh();
         p
@@ -136,18 +144,33 @@ impl<T: Transport> AndroidPlatform<T> {
             return Ok(p.clone());
         }
         let exact: Vec<_> = self.apps.iter().filter(|(_, l)| l.to_lowercase() == t).collect();
-        let found = if exact.is_empty() { self.apps.iter().filter(|(_, l)| l.to_lowercase().contains(&t)).collect() } else { exact };
+        let found = if exact.is_empty() {
+            self.apps
+                .iter()
+                .filter(|(_, l)| l.to_lowercase().contains(&t))
+                .collect()
+        } else {
+            exact
+        };
         match found.as_slice() {
             [(p, _)] => Ok(p.clone()),
             [] => Err(format!("no installed app is called {target:?}")),
-            many => Err(format!("{target:?} fits several apps: {}", many.iter().map(|(p, l)| format!("{l} ({p})")).collect::<Vec<_>>().join(", "))),
+            many => Err(format!(
+                "{target:?} fits several apps: {}",
+                many.iter()
+                    .map(|(p, l)| format!("{l} ({p})"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )),
         }
     }
 
     /// Calls a method that answers `{"done": bool}`.
     fn act(&mut self, method: &str, args: Value) -> Result<Value, (DispatchError, String)> {
         match self.transport.call(method, args) {
-            Ok(v) if v["done"].as_bool() == Some(false) => Err((DispatchError::Denied, format!("the phone could not do {method}"))),
+            Ok(v) if v["done"].as_bool() == Some(false) => {
+                Err((DispatchError::Denied, format!("the phone could not do {method}")))
+            }
             Ok(v) => Ok(v),
             Err(CallError::Refused(e)) if e.starts_with("stale") => Err((DispatchError::Stale, e)),
             Err(CallError::Refused(e)) => Err((DispatchError::Denied, e)),
@@ -156,7 +179,11 @@ impl<T: Transport> AndroidPlatform<T> {
     }
 
     fn handle_args(&self, id: u64) -> Result<(Value, tree::Handle), (DispatchError, String)> {
-        let h = self.screen.handles.get(&id).ok_or((DispatchError::Stale, "node gone".to_string()))?;
+        let h = self
+            .screen
+            .handles
+            .get(&id)
+            .ok_or((DispatchError::Stale, "node gone".to_string()))?;
         Ok((json!({"gen": self.screen.generation, "id": h.index}), h.clone()))
     }
 
@@ -186,20 +213,42 @@ impl<T: Transport> AndroidPlatform<T> {
         match k.as_str() {
             "back" | "escape" | "esc" => self.act("global", global("back")).map(|_| "global back".into()),
             "home" => self.act("global", global("home")).map(|_| "global home".into()),
-            "recents" | "overview" | "appswitch" => self.act("global", global("recents")).map(|_| "global recents".into()),
-            "notifications" => self.act("global", global("notifications")).map(|_| "global notifications".into()),
-            "quicksettings" => self.act("global", global("quick_settings")).map(|_| "global quick settings".into()),
-            "enter" | "return" => self.act("global", global("enter")).map(|_| "keyboard action on the focused field".into()),
+            "recents" | "overview" | "appswitch" => self
+                .act("global", global("recents"))
+                .map(|_| "global recents".into()),
+            "notifications" => self
+                .act("global", global("notifications"))
+                .map(|_| "global notifications".into()),
+            "quicksettings" => self
+                .act("global", global("quick_settings"))
+                .map(|_| "global quick settings".into()),
+            "enter" | "return" => self
+                .act("global", global("enter"))
+                .map(|_| "keyboard action on the focused field".into()),
             "backspace" => {
                 let id = self.typing_target()?;
-                let mut value = self.screen.ui.nodes.iter().find(|n| n.id == id).map(|n| n.value.clone()).unwrap_or_default();
+                let mut value = self
+                    .screen
+                    .ui
+                    .nodes
+                    .iter()
+                    .find(|n| n.id == id)
+                    .map(|n| n.value.clone())
+                    .unwrap_or_default();
                 value.pop();
-                self.set_text(id, &value).map(|_| "removed the last character".into())
+                self.set_text(id, &value)
+                    .map(|_| "removed the last character".into())
             }
             "pagedown" | "down" | "pageup" | "up" | "left" | "right" => {
                 let direction = k.trim_start_matches("page");
                 // The largest scrollable area is the page's main list.
-                let target = self.screen.handles.values().filter(|h| h.scrollable).max_by_key(|h| h.area).map(|h| h.index);
+                let target = self
+                    .screen
+                    .handles
+                    .values()
+                    .filter(|h| h.scrollable)
+                    .max_by_key(|h| h.area)
+                    .map(|h| h.index);
                 let mut args = json!({"direction": direction});
                 if let Some(index) = target {
                     args["gen"] = json!(self.screen.generation);
@@ -207,7 +256,12 @@ impl<T: Transport> AndroidPlatform<T> {
                 }
                 self.act("scroll", args).map(|_| format!("scroll {direction}"))
             }
-            _ => Err((DispatchError::Denied, format!("no key {chord:?} on a phone; use Back, Home, Recents, Notifications, Enter, Backspace, PageDown or PageUp"))),
+            _ => Err((
+                DispatchError::Denied,
+                format!(
+                    "no key {chord:?} on a phone; use Back, Home, Recents, Notifications, Enter, Backspace, PageDown or PageUp"
+                ),
+            )),
         }
     }
 
@@ -240,17 +294,27 @@ impl<T: Transport> AndroidPlatform<T> {
                     return Err(stale("app changed"));
                 }
                 let id = self.typing_target()?;
-                let old = self.screen.ui.nodes.iter().find(|n| n.id == id).map(|n| n.value.clone()).unwrap_or_default();
-                self.set_text(id, &format!("{old}{text}")).map(|_| "appended with ACTION_SET_TEXT".to_string())
+                let old = self
+                    .screen
+                    .ui
+                    .nodes
+                    .iter()
+                    .find(|n| n.id == id)
+                    .map(|n| n.value.clone())
+                    .unwrap_or_default();
+                self.set_text(id, &format!("{old}{text}"))
+                    .map(|_| "appended with ACTION_SET_TEXT".to_string())
             }
             Effect::Open(target) if is_uri(target) => {
                 settle = "link";
-                self.act("open_uri", json!({"uri": target})).map(|_| "opened the link".to_string())
+                self.act("open_uri", json!({"uri": target}))
+                    .map(|_| "opened the link".to_string())
             }
             Effect::Open(target) => {
                 settle = "app";
                 let package = self.find_app(target).map_err(|e| (DispatchError::Denied, e))?;
-                self.act("launch", json!({"package": package, "fresh": true})).map(|_| format!("launched {package}"))
+                self.act("launch", json!({"package": package, "fresh": true}))
+                    .map(|_| format!("launched {package}"))
             }
             Effect::Call(name) => Err((DispatchError::Denied, format!("unknown skill {name}"))),
             Effect::Shell(_) => Err((DispatchError::Denied, "there is no shell on Android".into())),
@@ -260,7 +324,11 @@ impl<T: Transport> AndroidPlatform<T> {
             Ok(v) => v["how"].as_str().unwrap_or("").to_string(),
             Err(_) => String::new(),
         };
-        Ok(if how.is_empty() { done } else { format!("{done}; settled: {how}") })
+        Ok(if how.is_empty() {
+            done
+        } else {
+            format!("{done}; settled: {how}")
+        })
     }
 }
 
@@ -276,7 +344,13 @@ impl<T: Transport> Backend for AndroidPlatform<T> {
                 self.read_error = None;
             }
             Err(e) => {
-                self.screen = tree::Screen { ui: Ui { unavailable: true, ..Ui::default() }, ..tree::Screen::default() };
+                self.screen = tree::Screen {
+                    ui: Ui {
+                        unavailable: true,
+                        ..Ui::default()
+                    },
+                    ..tree::Screen::default()
+                };
                 self.read_error = Some(e.text().to_string());
             }
         }
@@ -307,7 +381,12 @@ impl<T: Transport> Backend for AndroidPlatform<T> {
         let at_ms = self.real_ms();
         let desc = describe(&effect);
         if self.dry_run {
-            self.log.push(Logged { at_ms, effect: desc, ok: true, note: "dry run".into() });
+            self.log.push(Logged {
+                at_ms,
+                effect: desc,
+                ok: true,
+                note: "dry run".into(),
+            });
             return Ok(());
         }
         let r = self.run_effect(&effect);
@@ -315,14 +394,23 @@ impl<T: Transport> Backend for AndroidPlatform<T> {
             Ok(n) => (true, n.clone()),
             Err((_, n)) => (false, n.clone()),
         };
-        self.log.push(Logged { at_ms, effect: desc, ok, note });
+        self.log.push(Logged {
+            at_ms,
+            effect: desc,
+            ok,
+            note,
+        });
         r.map(|_| ()).map_err(|(e, _)| e)
     }
 }
 
 pub fn describe(effect: &Effect) -> String {
     match effect {
-        Effect::Act { action: Action::SetValue(v), id, .. } => format!("set_value #{id} ({} chars)", v.chars().count()),
+        Effect::Act {
+            action: Action::SetValue(v),
+            id,
+            ..
+        } => format!("set_value #{id} ({} chars)", v.chars().count()),
         Effect::Act { action, id, .. } => format!("{action:?} #{id}").to_lowercase(),
         Effect::Key { chord, .. } => format!("key {chord}"),
         Effect::Type { text, .. } => format!("type ({} chars)", text.chars().count()),
@@ -346,12 +434,28 @@ impl<T: Transport> parachute_core::agent::Platform for AndroidPlatform<T> {
     fn drain_log(&mut self) -> Vec<String> {
         self.log
             .drain(..)
-            .map(|l| format!("{} {}{}", l.effect, if l.ok { "ok" } else { "FAILED" }, if l.note.is_empty() { String::new() } else { format!(" ({})", l.note) }))
+            .map(|l| {
+                format!(
+                    "{} {}{}",
+                    l.effect,
+                    if l.ok { "ok" } else { "FAILED" },
+                    if l.note.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" ({})", l.note)
+                    }
+                )
+            })
             .collect()
     }
 
     fn notes(&mut self) -> String {
-        let apps: Vec<String> = self.apps.iter().take(150).map(|(p, l)| format!("{l} ({p})")).collect();
+        let apps: Vec<String> = self
+            .apps
+            .iter()
+            .take(150)
+            .map(|(p, l)| format!("{l} ({p})"))
+            .collect();
         format!("{NOTES}\nINSTALLED APPS: {}\n", apps.join(", "))
     }
 }
@@ -394,15 +498,19 @@ mod tests {
                     if p.dark {
                         switch.push("checked");
                     }
-                    Ok(json!({"gen": p.generation, "app": "com.android.settings", "nodes": [
-                        {"id": 0, "depth": 0, "class": "android.widget.LinearLayout", "bounds": [0, 0, 1000, 200], "flags": ["clickable"]},
-                        {"id": 1, "depth": 1, "class": "android.widget.TextView", "text": "Dark theme", "bounds": [0, 0, 500, 200], "flags": []},
-                        {"id": 2, "depth": 1, "class": "android.widget.Switch", "bounds": [800, 0, 1000, 200], "flags": switch},
-                        {"id": 3, "depth": 0, "class": "android.widget.EditText", "text": p.query, "hint": "Search settings", "bounds": [0, 200, 1000, 300], "flags": ["editable", "focused"]},
-                        {"id": 4, "depth": 0, "class": "android.widget.Button", "text": "Call", "bounds": [0, 300, 1000, 400], "flags": ["clickable"]},
-                    ]}))
+                    Ok(
+                        json!({"gen": p.generation, "app": "com.android.settings", "nodes": [
+                            {"id": 0, "depth": 0, "class": "android.widget.LinearLayout", "bounds": [0, 0, 1000, 200], "flags": ["clickable"]},
+                            {"id": 1, "depth": 1, "class": "android.widget.TextView", "text": "Dark theme", "bounds": [0, 0, 500, 200], "flags": []},
+                            {"id": 2, "depth": 1, "class": "android.widget.Switch", "bounds": [800, 0, 1000, 200], "flags": switch},
+                            {"id": 3, "depth": 0, "class": "android.widget.EditText", "text": p.query, "hint": "Search settings", "bounds": [0, 200, 1000, 300], "flags": ["editable", "focused"]},
+                            {"id": 4, "depth": 0, "class": "android.widget.Button", "text": "Call", "bounds": [0, 300, 1000, 400], "flags": ["clickable"]},
+                        ]}),
+                    )
                 }
-                "click" if !fresh(&p) => Err(CallError::Refused("stale: the screen was read again since this handle".into())),
+                "click" if !fresh(&p) => Err(CallError::Refused(
+                    "stale: the screen was read again since this handle".into(),
+                )),
                 "click" => {
                     if args["id"] == 2 {
                         p.dark = !p.dark;
@@ -413,7 +521,9 @@ mod tests {
                     p.query = args["text"].as_str().unwrap().to_string();
                     Ok(json!({"done": true}))
                 }
-                "global" if args["action"] == "enter" => Err(CallError::Refused("no field has input focus".into())),
+                "global" if args["action"] == "enter" => {
+                    Err(CallError::Refused("no field has input focus".into()))
+                }
                 "settle" => Ok(json!({"how": "quiet"})),
                 _ => Ok(json!({"done": true})),
             }
@@ -423,7 +533,10 @@ mod tests {
     fn run(phone: &Fake, program: &str) -> Result<(), String> {
         let program = Program::parse(program).map_err(|e| e.to_string())?;
         let mut platform = AndroidPlatform::new(phone.clone());
-        Session::new(&program, &mut platform).run().map(|_| ()).map_err(|f| serde_json::to_string(&f).unwrap())
+        Session::new(&program, &mut platform)
+            .run()
+            .map(|_| ())
+            .map_err(|f| serde_json::to_string(&f).unwrap())
     }
 
     #[test]
@@ -451,19 +564,40 @@ mod tests {
         let goal = r#""goal":{"window":"com.android.settings"}}"#;
         run(&phone, &format!(r#"{{"version":1,"steps":[{{"open":"phone"}},{{"open":"com.google.android.apps.messaging"}},{{"open":"tel:5551234"}},{{"key":{{"window":"Settings","chord":"Back"}}}}],{goal}"#)).unwrap();
         let calls = phone.0.borrow().calls.clone();
-        assert!(calls.contains(&r#"launch {"fresh":true,"package":"com.google.android.dialer"}"#.to_string()), "{calls:?}");
-        assert!(calls.contains(&r#"launch {"fresh":true,"package":"com.google.android.apps.messaging"}"#.to_string()));
+        assert!(
+            calls.contains(&r#"launch {"fresh":true,"package":"com.google.android.dialer"}"#.to_string()),
+            "{calls:?}"
+        );
+        assert!(
+            calls.contains(
+                &r#"launch {"fresh":true,"package":"com.google.android.apps.messaging"}"#.to_string()
+            )
+        );
         assert!(calls.contains(&r#"open_uri {"uri":"tel:5551234"}"#.to_string()));
         assert!(calls.contains(&r#"global {"action":"back"}"#.to_string()));
-        assert!(run(&phone, &format!(r#"{{"version":1,"steps":[{{"open":"No Such App"}}],{goal}"#)).is_err());
+        assert!(
+            run(
+                &phone,
+                &format!(r#"{{"version":1,"steps":[{{"open":"No Such App"}}],{goal}"#)
+            )
+            .is_err()
+        );
     }
 
     #[test]
     fn refusals_and_unknown_keys_fail_the_step() {
         let phone = Fake::default();
         let goal = r#""goal":{"window":"com.android.settings"}}"#;
-        for step in [r#"{"key":{"window":"Settings","chord":"Enter"}}"#, r#"{"key":{"window":"Settings","chord":"Ctrl+S"}}"#, r#"{"shell":"ls"}"#, r#"{"call":"anything"}"#] {
-            assert!(run(&phone, &format!(r#"{{"version":1,"steps":[{step}],{goal}"#)).is_err(), "{step}");
+        for step in [
+            r#"{"key":{"window":"Settings","chord":"Enter"}}"#,
+            r#"{"key":{"window":"Settings","chord":"Ctrl+S"}}"#,
+            r#"{"shell":"ls"}"#,
+            r#"{"call":"anything"}"#,
+        ] {
+            assert!(
+                run(&phone, &format!(r#"{{"version":1,"steps":[{step}],{goal}"#)).is_err(),
+                "{step}"
+            );
         }
     }
 
@@ -474,7 +608,11 @@ mod tests {
         let program = Program::parse(r#"{"version":1,"steps":[{"act":{"window":"Settings","target":{"role":"button","name":"Call"},"action":"click"}}],"goal":{"window":"Settings"}}"#).unwrap();
         let mut platform = AndroidPlatform::new(phone.clone());
         let mut deny = DenyRisky;
-        let mut guarded = Guarded { inner: &mut platform, approver: &mut deny, refused: Vec::new() };
+        let mut guarded = Guarded {
+            inner: &mut platform,
+            approver: &mut deny,
+            refused: Vec::new(),
+        };
         assert!(Session::new(&program, &mut guarded).run().is_err());
         assert_eq!(guarded.refused, vec!["click \"Call\"".to_string()]);
         assert!(!phone.0.borrow().calls.iter().any(|c| c.starts_with("click")));
@@ -483,6 +621,8 @@ mod tests {
     #[test]
     fn uri_detection() {
         assert!(is_uri("tel:5551234") && is_uri("https://ebay.com") && is_uri("smsto:5551234"));
-        assert!(!is_uri("Phone") && !is_uri("com.android.chrome") && !is_uri("a:") && !is_uri("Clock: alarms"));
+        assert!(
+            !is_uri("Phone") && !is_uri("com.android.chrome") && !is_uri("a:") && !is_uri("Clock: alarms")
+        );
     }
 }

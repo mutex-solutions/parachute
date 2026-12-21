@@ -113,9 +113,7 @@ fn shape(v: &Value, key: &str, depth: usize) -> Result<(), String> {
                 shape(child, k, depth + 1)?;
             }
         }
-        Value::Array(items)
-            if matches!(key, "steps" | "body" | "then" | "else" | "all" | "any") =>
-        {
+        Value::Array(items) if matches!(key, "steps" | "body" | "then" | "else" | "all" | "any") => {
             for item in items {
                 shape(item, "", depth + 1)?;
             }
@@ -217,9 +215,7 @@ fn validate(steps: &[Step], depth: u32, remaining: &mut usize) -> Result<(), Str
                     stable_ms,
                 } => {
                     if !(1..=60_000).contains(timeout_ms) || stable_ms > timeout_ms {
-                        return Err(
-                            "require stable_ms <= timeout_ms and timeout_ms in 1..60000".into()
-                        );
+                        return Err("require stable_ms <= timeout_ms and timeout_ms in 1..60000".into());
                     }
                     test.validate(1)
                 }
@@ -274,7 +270,11 @@ impl Program {
             for step in s {
                 match step {
                     Step::Assert(p) | Step::WaitUntil { test: p, .. } => pred(p, out),
-                    Step::If { test, then, otherwise } => {
+                    Step::If {
+                        test,
+                        then,
+                        otherwise,
+                    } => {
                         pred(test, out);
                         steps(then, out);
                         steps(otherwise, out);

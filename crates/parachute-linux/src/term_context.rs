@@ -51,8 +51,11 @@ fn window_id(w: &Window) -> u64 {
 /// among `windows`. Windows of one terminal process are matched to its PTY
 /// sessions by creation order, and only when the counts agree.
 pub fn terminal_contexts(windows: &[Window]) -> HashMap<String, TerminalWindowContext> {
-    let terminal_pids: HashSet<u32> =
-        windows.iter().filter(|w| looks_like_terminal_window(w) && w.pid != 0).map(|w| w.pid).collect();
+    let terminal_pids: HashSet<u32> = windows
+        .iter()
+        .filter(|w| looks_like_terminal_window(w) && w.pid != 0)
+        .map(|w| w.pid)
+        .collect();
     if terminal_pids.is_empty() {
         return HashMap::new();
     }
@@ -66,11 +69,18 @@ pub fn context_for(window: &Window, all: &[Window]) -> Option<TerminalWindowCont
         return None;
     }
     let same: Vec<Window> = all.iter().filter(|w| w.pid == window.pid).cloned().collect();
-    let same = if same.iter().any(|w| w.address == window.address) { same } else { vec![window.clone()] };
+    let same = if same.iter().any(|w| w.address == window.address) {
+        same
+    } else {
+        vec![window.clone()]
+    };
     terminal_contexts(&same).remove(&window.address)
 }
 
-fn contexts_with_processes(windows: &[Window], processes: &[ProcessInfo]) -> HashMap<String, TerminalWindowContext> {
+fn contexts_with_processes(
+    windows: &[Window],
+    processes: &[ProcessInfo],
+) -> HashMap<String, TerminalWindowContext> {
     let mut out = HashMap::new();
     let mut windows_by_terminal_pid: BTreeMap<u32, Vec<&Window>> = BTreeMap::new();
     for w in windows {
@@ -87,9 +97,15 @@ fn contexts_with_processes(windows: &[Window], processes: &[ProcessInfo]) -> Has
         wins.sort_by_key(|w| window_id(w));
         sessions.sort_by_key(|s| s.root_start_ticks);
         let (confidence, reason) = if wins.len() == 1 && sessions.len() == 1 {
-            ("high", "Only one terminal window and one PTY session share the terminal app PID.")
+            (
+                "high",
+                "Only one terminal window and one PTY session share the terminal app PID.",
+            )
         } else if wins.len() == sessions.len() {
-            ("heuristic", "Matched terminal windows to PTY sessions by shared terminal app PID and creation order.")
+            (
+                "heuristic",
+                "Matched terminal windows to PTY sessions by shared terminal app PID and creation order.",
+            )
         } else {
             continue;
         };
@@ -162,7 +178,12 @@ fn active_terminal_process(processes: &[ProcessInfo]) -> Option<ProcessInfo> {
 }
 
 fn process_summary(p: &ProcessInfo) -> TerminalProcess {
-    TerminalProcess { pid: p.pid, command_name: p.command_name.clone(), command_line: p.command_line.clone(), cwd: p.cwd.clone() }
+    TerminalProcess {
+        pid: p.pid,
+        command_name: p.command_name.clone(),
+        command_line: p.command_line.clone(),
+        cwd: p.cwd.clone(),
+    }
 }
 
 fn is_descendant_of(pid: u32, ancestor: u32, by_pid: &HashMap<u32, &ProcessInfo>) -> bool {
@@ -172,7 +193,9 @@ fn is_descendant_of(pid: u32, ancestor: u32, by_pid: &HashMap<u32, &ProcessInfo>
 fn process_depth(pid: u32, ancestor: u32, by_pid: &HashMap<u32, &ProcessInfo>) -> usize {
     let mut current = pid;
     for depth in 0..128 {
-        let Some(p) = by_pid.get(&current) else { return usize::MAX };
+        let Some(p) = by_pid.get(&current) else {
+            return usize::MAX;
+        };
         if p.ppid == ancestor {
             return depth;
         }
@@ -194,27 +217,72 @@ pub fn looks_like_terminal_window(w: &Window) -> bool {
 
 fn terminal_detection_hint_matches(value: &str) -> bool {
     let value = value.to_ascii_lowercase();
-    TERMINAL_DETECTION_HINTS.iter().any(|needle| value.contains(needle))
+    TERMINAL_DETECTION_HINTS
+        .iter()
+        .any(|needle| value.contains(needle))
 }
 
 const TERMINAL_IDENTITIES: &[&str] = &[
-    "alacritty", "com.gexperts.tilix", "com.mitchellh.ghostty", "com.system76.cosmicterm", "foot", "footclient",
-    "ghostty", "gnome-terminal", "gnome-terminal-server", "io.elementary.terminal", "kitty", "kgx", "konsole",
-    "lxterminal", "mate-terminal", "org.codeberg.dnkl.foot", "org.gnome.console", "org.gnome.ptyxis",
-    "org.gnome.terminal", "org.kde.konsole", "org.kde.yakuake", "org.lxqt.qterminal", "org.wezfurlong.wezterm",
-    "ptyxis", "qterminal", "sakura", "terminator", "tilix", "wezterm", "wezterm-gui", "xfce4-terminal", "yakuake",
-    "koi8rxterm", "rxvt", "rxvt-unicode", "urxvt", "uxterm", "xterm",
+    "alacritty",
+    "com.gexperts.tilix",
+    "com.mitchellh.ghostty",
+    "com.system76.cosmicterm",
+    "foot",
+    "footclient",
+    "ghostty",
+    "gnome-terminal",
+    "gnome-terminal-server",
+    "io.elementary.terminal",
+    "kitty",
+    "kgx",
+    "konsole",
+    "lxterminal",
+    "mate-terminal",
+    "org.codeberg.dnkl.foot",
+    "org.gnome.console",
+    "org.gnome.ptyxis",
+    "org.gnome.terminal",
+    "org.kde.konsole",
+    "org.kde.yakuake",
+    "org.lxqt.qterminal",
+    "org.wezfurlong.wezterm",
+    "ptyxis",
+    "qterminal",
+    "sakura",
+    "terminator",
+    "tilix",
+    "wezterm",
+    "wezterm-gui",
+    "xfce4-terminal",
+    "yakuake",
+    "koi8rxterm",
+    "rxvt",
+    "rxvt-unicode",
+    "urxvt",
+    "uxterm",
+    "xterm",
 ];
 
 const TERMINAL_DETECTION_HINTS: &[&str] = &[
-    "alacritty", "ghostty", "gnome terminal", "gnome-terminal", "org.gnome.terminal", "kgx", "konsole", "kitty",
-    "ptyxis", "wezterm", "xterm",
+    "alacritty",
+    "ghostty",
+    "gnome terminal",
+    "gnome-terminal",
+    "org.gnome.terminal",
+    "kgx",
+    "konsole",
+    "kitty",
+    "ptyxis",
+    "wezterm",
+    "xterm",
 ];
 
 /// Every process's parent from `/proc/*/stat`, then the full details only
 /// for descendants of `roots` (reading every process's fds is the slow part).
 fn read_process_table(roots: &HashSet<u32>) -> Vec<ProcessInfo> {
-    let Ok(entries) = fs::read_dir("/proc") else { return Vec::new() };
+    let Ok(entries) = fs::read_dir("/proc") else {
+        return Vec::new();
+    };
     let stats: Vec<(u32, u32, u64)> = entries
         .flatten()
         .filter_map(|e| {
@@ -270,13 +338,18 @@ fn parse_stat_contents(stat: &str) -> Option<(u32, u64)> {
 
 fn read_command_line(pid: u32) -> Option<String> {
     let bytes = fs::read(format!("/proc/{pid}/cmdline")).ok()?;
-    let parts: Vec<String> =
-        bytes.split(|b| *b == 0).filter(|p| !p.is_empty()).map(|p| String::from_utf8_lossy(p).into_owned()).collect();
+    let parts: Vec<String> = bytes
+        .split(|b| *b == 0)
+        .filter(|p| !p.is_empty())
+        .map(|p| String::from_utf8_lossy(p).into_owned())
+        .collect();
     (!parts.is_empty()).then(|| parts.join(" "))
 }
 
 fn read_tty_paths(pid: u32) -> Vec<String> {
-    let Ok(entries) = fs::read_dir(format!("/proc/{pid}/fd")) else { return Vec::new() };
+    let Ok(entries) = fs::read_dir(format!("/proc/{pid}/fd")) else {
+        return Vec::new();
+    };
     let mut paths: Vec<String> = entries
         .flatten()
         .filter_map(|e| fs::read_link(e.path()).ok())
@@ -294,13 +367,19 @@ fn path_to_string(p: PathBuf) -> String {
 
 fn home_short(path: &str) -> String {
     match std::env::var("HOME") {
-        Ok(h) if !h.is_empty() && (path == h || path.starts_with(&format!("{h}/"))) => format!("~{}", &path[h.len()..]),
+        Ok(h) if !h.is_empty() && (path == h || path.starts_with(&format!("{h}/"))) => {
+            format!("~{}", &path[h.len()..])
+        }
         _ => path.to_string(),
     }
 }
 
 fn clip(s: &str, max: usize) -> String {
-    if s.chars().count() <= max { s.to_string() } else { format!("{}…", s.chars().take(max).collect::<String>()) }
+    if s.chars().count() <= max {
+        s.to_string()
+    } else {
+        format!("{}…", s.chars().take(max).collect::<String>())
+    }
 }
 
 /// One line for the window line of the view:
@@ -369,7 +448,10 @@ mod tests {
         let second = &c["0xc"];
         assert_eq!(second.tty, "/dev/pts/1");
         assert_eq!(second.active_process.as_ref().unwrap().command_name, "codex");
-        assert_eq!(summary(second), "tty=/dev/pts/1 running \"codex\" in sh cwd=/home/user");
+        assert_eq!(
+            summary(second),
+            "tty=/dev/pts/1 running \"codex\" in sh cwd=/home/user"
+        );
     }
 
     #[test]
@@ -386,7 +468,13 @@ mod tests {
     #[test]
     fn detects_terminals_by_class_and_title() {
         let mut w = terminal_window(1, 1);
-        for class in ["Alacritty", "kitty", "org.gnome.Ptyxis", "org.codeberg.dnkl.foot.desktop", "custom-ghostty-profile"] {
+        for class in [
+            "Alacritty",
+            "kitty",
+            "org.gnome.Ptyxis",
+            "org.codeberg.dnkl.foot.desktop",
+            "custom-ghostty-profile",
+        ] {
             w.class = class.into();
             assert!(looks_like_terminal_window(&w), "{class}");
         }

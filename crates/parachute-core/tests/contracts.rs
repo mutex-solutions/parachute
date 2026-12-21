@@ -48,11 +48,13 @@ fn silent_pulse_between_samples_is_not_observable() {
 fn failure_in_inserted_steps_resumes_both_continuations() {
     let p = program(json!([click(), {"open":"suffix"}]));
     let mut s = Session::new(&p, doc(vec![], vec![Event::at(20, Put(save(3)))]));
-    let first = Patch::parse(
-        r#"{"failure":1,"steps":[{"open":"prefix"},{"assert":{"exists":{"name":"Save"}}}]}"#,
+    let first =
+        Patch::parse(r#"{"failure":1,"steps":[{"open":"prefix"},{"assert":{"exists":{"name":"Save"}}}]}"#)
+            .unwrap();
+    let second = Patch::parse(
+        r#"{"failure":2,"steps":[{"wait_until":{"test":{"exists":{"name":"Save"}},"timeout_ms":30}}]}"#,
     )
     .unwrap();
-    let second = Patch::parse(r#"{"failure":2,"steps":[{"wait_until":{"test":{"exists":{"name":"Save"}},"timeout_ms":30}}]}"#).unwrap();
     assert_eq!(s.run().unwrap_err().reason, Reason::Missing);
     s.patch(&first).unwrap();
     assert_eq!(s.run().unwrap_err().path, "/steps/0/patch/1");
@@ -146,9 +148,8 @@ fn noisy_late_dialog_or_direct_success_and_missed_file_notification() {
 
 #[test]
 fn quiescence_restarts_on_witness_change_even_when_truth_never_flips() {
-    let p = program(
-        json!([{"wait_until":{"test":{"exists":{"role":"button"}},"timeout_ms":20,"stable_ms":10}}]),
-    );
+    let p =
+        program(json!([{"wait_until":{"test":{"exists":{"role":"button"}},"timeout_ms":20,"stable_ms":10}}]));
     let mut s = Session::new(
         &p,
         doc(
@@ -168,10 +169,7 @@ fn quiescence_restarts_on_witness_change_even_when_truth_never_flips() {
 fn timeout_includes_final_snapshot_and_rejects_unsettled_truth() {
     let p = program(json!([{"wait_until":{"test":{"file":"out"},"timeout_ms":25,"stable_ms":5}}]));
     for at in [20, 21, 26] {
-        let mut s = Session::new(
-            &p,
-            doc(vec![], vec![Event::at(at, File("out".into(), true))]),
-        );
+        let mut s = Session::new(&p, doc(vec![], vec![Event::at(at, File("out".into(), true))]));
         if at == 20 {
             s.run().unwrap();
         } else {
@@ -285,14 +283,14 @@ fn stale_in_nested_frame_can_be_repaired_without_replaying_prefix() {
     assert_eq!(s.run().unwrap_err().failure, 1);
     let stale = Patch::parse(r#"{"failure":2,"steps":[]}"#).unwrap();
     assert!(s.patch(&stale).is_err());
-    let patch = Patch::parse(r#"{"failure":1,"steps":[{"wait_until":{"test":{"exists":{"name":"Save"}},"timeout_ms":15}}]}"#).unwrap();
+    let patch = Patch::parse(
+        r#"{"failure":1,"steps":[{"wait_until":{"test":{"exists":{"name":"Save"}},"timeout_ms":15}}]}"#,
+    )
+    .unwrap();
     s.patch(&patch).unwrap();
     assert!(s.patch(&patch).is_err());
     assert_eq!(s.run().unwrap().acknowledged, 3);
-    assert!(matches!(
-        s.backend().log[1],
-        (10, Effect::Act { id: 2, .. })
-    ));
+    assert!(matches!(s.backend().log[1], (10, Effect::Act { id: 2, .. })));
     assert!(matches!(s.backend().log[2], (20, Effect::Key { .. })));
 }
 
@@ -341,8 +339,7 @@ fn goal_is_mandatory_and_patch_budget_is_finite() {
     let p = program(json!([]));
     let mut s = Session::new(&p, Mock::default());
     let replace =
-        Patch::parse(r#"{"failure":1,"replace_action":true,"steps":[{"open":"anything"}]}"#)
-            .unwrap();
+        Patch::parse(r#"{"failure":1,"replace_action":true,"steps":[{"open":"anything"}]}"#).unwrap();
     assert_eq!(s.run().unwrap_err().path, "/goal");
     assert!(s.patch(&replace).is_err());
     let retries: Vec<_> = (1..=4)
@@ -358,8 +355,7 @@ fn goal_is_mandatory_and_patch_budget_is_finite() {
 
 #[test]
 fn nested_loop_fuel_and_global_clock_stop_multiplicative_work() {
-    let inner =
-        json!({"while":{"max":100,"test":{"window":"Doc"},"body":[{"assert":{"window":"Doc"}}]}});
+    let inner = json!({"while":{"max":100,"test":{"window":"Doc"},"body":[{"assert":{"window":"Doc"}}]}});
     let p = program(json!([inner]));
     let mut s = Session::new(&p, doc(vec![], vec![]));
     let f = s.run().unwrap_err();
@@ -374,8 +370,5 @@ fn nested_loop_fuel_and_global_clock_stop_multiplicative_work() {
     let p = program(json!([wait, wait, wait]));
     let mut s = Session::new(&p, doc(vec![], vec![]));
     let f = s.run().unwrap_err();
-    assert_eq!(
-        (f.at_ms, f.elapsed_ms, f.reason),
-        (120000, 20000, Reason::Budget)
-    );
+    assert_eq!((f.at_ms, f.elapsed_ms, f.reason), (120000, 20000, Reason::Budget));
 }

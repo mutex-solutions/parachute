@@ -77,12 +77,24 @@ pub enum Dispatch {
     Focus(String),
     /// A command line run by the compositor (through its shell), with an
     /// optional rule prefix such as `workspace 3 silent`.
-    Exec { cmd: String, rule: Option<String> },
+    Exec {
+        cmd: String,
+        rule: Option<String>,
+    },
     Workspace(String),
     Close(String),
     MoveCursor(i32, i32),
-    SendShortcut { mods: String, key: String, window: Option<String> },
-    SendKeyState { mods: String, key: String, state: KeyState, window: String },
+    SendShortcut {
+        mods: String,
+        key: String,
+        window: Option<String>,
+    },
+    SendKeyState {
+        mods: String,
+        key: String,
+        state: KeyState,
+        window: String,
+    },
 }
 
 impl Dispatch {
@@ -117,7 +129,9 @@ impl Dispatch {
         Ok(match self {
             Dispatch::Focus(w) => format!("hl.dsp.focus({{ window = {} }})", lua_str(w)?),
             // exec_cmd, not exec_raw: only exec_cmd parses a `[rule]` prefix.
-            Dispatch::Exec { cmd, rule } => format!("hl.dsp.exec_cmd({})", lua_str(&Self::exec_line(cmd, rule))?),
+            Dispatch::Exec { cmd, rule } => {
+                format!("hl.dsp.exec_cmd({})", lua_str(&Self::exec_line(cmd, rule))?)
+            }
             // Switching the workspace you look at is hl.dsp.focus, not hl.dsp.workspace.
             Dispatch::Workspace(ws) => format!("hl.dsp.focus({{ workspace = {} }})", lua_str(ws)?),
             Dispatch::Close(w) => format!("hl.dsp.window.close({{ window = {} }})", lua_str(w)?),
@@ -128,7 +142,12 @@ impl Dispatch {
                 lua_str(key)?,
                 win(window)?
             ),
-            Dispatch::SendKeyState { mods, key, state, window } => format!(
+            Dispatch::SendKeyState {
+                mods,
+                key,
+                state,
+                window,
+            } => format!(
                 "hl.dsp.send_key_state({{ mods = {}, key = {}, state = \"{}\", window = {} }})",
                 lua_str(mods)?,
                 lua_str(key)?,
@@ -143,7 +162,9 @@ impl Dispatch {
     /// command or field is refused rather than escaped.
     pub fn legacy(&self) -> Result<String> {
         fn plain(s: &str, field: bool) -> Result<&str> {
-            if s.chars().any(|c| c.is_control() || c == ';' || (field && c == ',')) {
+            if s.chars()
+                .any(|c| c.is_control() || c == ';' || (field && c == ','))
+            {
                 bail!("argument {s:?} cannot be sent as a legacy dispatcher");
             }
             Ok(s)
@@ -160,7 +181,12 @@ impl Dispatch {
                 plain(key, true)?,
                 plain(window.as_deref().unwrap_or(""), true)?
             ),
-            Dispatch::SendKeyState { mods, key, state, window } => format!(
+            Dispatch::SendKeyState {
+                mods,
+                key,
+                state,
+                window,
+            } => format!(
                 "sendkeystate {}, {}, {}, {}",
                 plain(mods, true)?,
                 plain(key, true)?,
@@ -221,35 +247,78 @@ mod tests {
             "hl.dsp.focus({ window = \"address:0x1234abcd\" })"
         );
         assert_eq!(
-            Dispatch::Exec { cmd: "foot".into(), rule: Some("workspace 3 silent".into()) }.lua().unwrap(),
+            Dispatch::Exec {
+                cmd: "foot".into(),
+                rule: Some("workspace 3 silent".into())
+            }
+            .lua()
+            .unwrap(),
             "hl.dsp.exec_cmd(\"[workspace 3 silent] foot\")"
         );
-        assert_eq!(Dispatch::MoveCursor(10, -5).lua().unwrap(), "hl.dsp.cursor.move({ x = 10, y = -5 })");
         assert_eq!(
-            Dispatch::SendKeyState { mods: "".into(), key: "b".into(), state: KeyState::Up, window: "address:0x42".into() }
-                .lua()
-                .unwrap(),
+            Dispatch::MoveCursor(10, -5).lua().unwrap(),
+            "hl.dsp.cursor.move({ x = 10, y = -5 })"
+        );
+        assert_eq!(
+            Dispatch::SendKeyState {
+                mods: "".into(),
+                key: "b".into(),
+                state: KeyState::Up,
+                window: "address:0x42".into()
+            }
+            .lua()
+            .unwrap(),
             "hl.dsp.send_key_state({ mods = \"\", key = \"b\", state = \"up\", window = \"address:0x42\" })"
         );
         assert_eq!(
-            Dispatch::SendShortcut { mods: "CTRL".into(), key: "l".into(), window: None }.lua().unwrap(),
+            Dispatch::SendShortcut {
+                mods: "CTRL".into(),
+                key: "l".into(),
+                window: None
+            }
+            .lua()
+            .unwrap(),
             "hl.dsp.send_shortcut({ mods = \"CTRL\", key = \"l\" })"
         );
     }
 
     #[test]
     fn legacy_refuses_separators() {
-        assert_eq!(Dispatch::Focus("address:0x1".into()).legacy().unwrap(), "focuswindow address:0x1");
+        assert_eq!(
+            Dispatch::Focus("address:0x1".into()).legacy().unwrap(),
+            "focuswindow address:0x1"
+        );
         assert!(Dispatch::Focus("a;b".into()).legacy().is_err());
         assert!(Dispatch::Focus("a,b".into()).legacy().is_err());
-        assert!(Dispatch::Exec { cmd: "a\nb".into(), rule: None }.legacy().is_err());
-        assert_eq!(Dispatch::Exec { cmd: "foo a,b".into(), rule: None }.legacy().unwrap(), "exec foo a,b");
+        assert!(
+            Dispatch::Exec {
+                cmd: "a\nb".into(),
+                rule: None
+            }
+            .legacy()
+            .is_err()
+        );
+        assert_eq!(
+            Dispatch::Exec {
+                cmd: "foo a,b".into(),
+                rule: None
+            }
+            .legacy()
+            .unwrap(),
+            "exec foo a,b"
+        );
     }
 
     #[test]
     fn parses_the_provider() {
-        assert_eq!(parse_provider("\n{\"configProvider\": \"lua\", \"backend\": \"drm\"}\n"), Provider::Lua);
-        assert_eq!(parse_provider("{\"configProvider\": \"hyprlang\"}"), Provider::Hyprlang);
+        assert_eq!(
+            parse_provider("\n{\"configProvider\": \"lua\", \"backend\": \"drm\"}\n"),
+            Provider::Lua
+        );
+        assert_eq!(
+            parse_provider("{\"configProvider\": \"hyprlang\"}"),
+            Provider::Hyprlang
+        );
         assert_eq!(parse_provider("unknown request"), Provider::Hyprlang);
     }
 }

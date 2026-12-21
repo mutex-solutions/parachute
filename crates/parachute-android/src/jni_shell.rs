@@ -1,6 +1,9 @@
 //! On-device mode: the same core inside the app, reached through JNI. Kotlin's
 //! `Core.nativeRun(host, requestJson)` lands here; the core calls back
 //! `host.call(method, argsJson)`, the dispatcher the ADB socket also serves.
+//!
+//! JNI entry points must export unmangled symbols, so this one module allows `unsafe_code`.
+#![allow(unsafe_code)]
 use crate::{AndroidPlatform, CallError, Transport};
 use jni::JNIEnv;
 use jni::objects::{JClass, JObject, JString, JValue};
@@ -39,11 +42,14 @@ impl Transport for Jni<'_, '_> {
                 Ok(out)
             })
             .map_err(|e| CallError::Lost(e.to_string()))?;
-        let v: Value = serde_json::from_str(&reply).map_err(|e| CallError::Lost(format!("bad reply: {e}")))?;
+        let v: Value =
+            serde_json::from_str(&reply).map_err(|e| CallError::Lost(format!("bad reply: {e}")))?;
         if v["ok"].as_bool() == Some(true) {
             Ok(v["result"].clone())
         } else {
-            Err(CallError::Refused(v["error"].as_str().unwrap_or("unknown error").to_string()))
+            Err(CallError::Refused(
+                v["error"].as_str().unwrap_or("unknown error").to_string(),
+            ))
         }
     }
 }
@@ -59,7 +65,9 @@ fn run(transport: Jni, request: &str) -> Value {
             let platform = AndroidPlatform::new(transport);
             match &platform.read_error {
                 Some(e) => json!({"ok": false, "error": e}),
-                None => json!({"ok": true, "view": view::render(platform.snapshot(), req["limit"].as_u64().unwrap_or(300) as usize)}),
+                None => {
+                    json!({"ok": true, "view": view::render(platform.snapshot(), req["limit"].as_u64().unwrap_or(300) as usize)})
+                }
             }
         }
         "do" => match Program::parse(&req["program"].to_string()) {
@@ -74,7 +82,10 @@ fn run(transport: Jni, request: &str) -> Value {
         },
         "call" => {
             let mut t = transport;
-            match t.call(req["method"].as_str().unwrap_or(""), req.get("args").cloned().unwrap_or_else(|| json!({}))) {
+            match t.call(
+                req["method"].as_str().unwrap_or(""),
+                req.get("args").cloned().unwrap_or_else(|| json!({})),
+            ) {
                 Ok(result) => json!({"ok": true, "result": result}),
                 Err(e) => json!({"ok": false, "error": e.text()}),
             }
@@ -84,7 +95,10 @@ fn run(transport: Jni, request: &str) -> Value {
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_parachute_android_Core_nativeVersion<'l>(env: JNIEnv<'l>, _class: JClass<'l>) -> jstring {
+pub extern "system" fn Java_dev_parachute_android_Core_nativeVersion<'l>(
+    env: JNIEnv<'l>,
+    _class: JClass<'l>,
+) -> jstring {
     env.new_string(concat!("parachute-android ", env!("CARGO_PKG_VERSION")))
         .map(|s| s.into_raw())
         .unwrap_or(std::ptr::null_mut())
@@ -102,7 +116,18 @@ pub extern "system" fn Java_dev_parachute_android_Core_nativeRun<'l>(
         Err(_) => return std::ptr::null_mut(),
     };
     // A panic must never cross the JNI boundary.
-    let out = catch_unwind(AssertUnwindSafe(|| run(Jni { env: &mut env, host: &host }, &request).to_string()))
-        .unwrap_or_else(|_| r#"{"ok":false,"error":"core panicked"}"#.to_string());
-    env.new_string(out).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
+    let out = catch_unwind(AssertUnwindSafe(|| {
+        run(
+            Jni {
+                env: &mut env,
+                host: &host,
+            },
+            &request,
+        )
+        .to_string()
+    }))
+    .unwrap_or_else(|_| r#"{"ok":false,"error":"core panicked"}"#.to_string());
+    env.new_string(out)
+        .map(|s| s.into_raw())
+        .unwrap_or(std::ptr::null_mut())
 }

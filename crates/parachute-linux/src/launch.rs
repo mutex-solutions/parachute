@@ -53,8 +53,14 @@ pub fn find(target: &str) -> Option<String> {
     all.iter()
         .find(|(id, _)| id.eq_ignore_ascii_case(t))
         .or_else(|| all.iter().find(|(_, n)| n.eq_ignore_ascii_case(t)))
-        .or_else(|| all.iter().find(|(id, _)| id.to_lowercase().ends_with(&format!(".{tl}"))))
-        .or_else(|| all.iter().find(|(id, n)| id.to_lowercase().contains(&tl) || n.to_lowercase().contains(&tl)))
+        .or_else(|| {
+            all.iter()
+                .find(|(id, _)| id.to_lowercase().ends_with(&format!(".{tl}")))
+        })
+        .or_else(|| {
+            all.iter()
+                .find(|(id, n)| id.to_lowercase().contains(&tl) || n.to_lowercase().contains(&tl))
+        })
         .map(|(id, _)| id.clone())
 }
 
@@ -73,17 +79,32 @@ fn override_for(target: &str, id: Option<&str>) -> Option<Vec<String>> {
 fn spawn_detached(cmd: &[String]) -> Result<()> {
     // uwsm puts the app in its own systemd scope on Omarchy, as Omarchy's launcher does.
     let (prog, args): (&str, Vec<&str>) = if crate::hypr::detected() && which("uwsm") {
-        ("uwsm", ["app", "--"].into_iter().chain(cmd.iter().map(String::as_str)).collect())
+        (
+            "uwsm",
+            ["app", "--"]
+                .into_iter()
+                .chain(cmd.iter().map(String::as_str))
+                .collect(),
+        )
     } else {
         (cmd[0].as_str(), cmd[1..].iter().map(String::as_str).collect())
     };
-    Command::new(prog).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
+    Command::new(prog)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
     Ok(())
 }
 
 /// One shell word, for a command line the compositor runs through its shell.
 fn sh_quote(arg: &str) -> String {
-    if !arg.is_empty() && arg.chars().all(|c| c.is_ascii_alphanumeric() || "-_./=:@%+,".contains(c)) {
+    if !arg.is_empty()
+        && arg
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_./=:@%+,".contains(c))
+    {
         return arg.to_string();
     }
     format!("'{}'", arg.replace('\'', "'\\''"))
@@ -121,16 +142,27 @@ fn entry_command(id: &str) -> Vec<String> {
     } else if which("gtk-launch") {
         vec!["gtk-launch".into(), id.into()]
     } else {
-        vec!["gio".into(), "launch".into(), desktop_path(id).unwrap_or_else(|| format!("{id}.desktop"))]
+        vec![
+            "gio".into(),
+            "launch".into(),
+            desktop_path(id).unwrap_or_else(|| format!("{id}.desktop")),
+        ]
     }
 }
 
 fn desktop_path(id: &str) -> Option<String> {
-    dirs().into_iter().map(|d| d.join(format!("{id}.desktop"))).find(|p| p.is_file()).map(|p| p.to_string_lossy().into_owned())
+    dirs()
+        .into_iter()
+        .map(|d| d.join(format!("{id}.desktop")))
+        .find(|p| p.is_file())
+        .map(|p| p.to_string_lossy().into_owned())
 }
 
 fn which(prog: &str) -> bool {
-    std::env::var("PATH").unwrap_or_default().split(':').any(|d| std::path::Path::new(d).join(prog).is_file())
+    std::env::var("PATH")
+        .unwrap_or_default()
+        .split(':')
+        .any(|d| std::path::Path::new(d).join(prog).is_file())
 }
 
 pub fn open(target: &str) -> Result<String> {
@@ -140,7 +172,11 @@ pub fn open(target: &str) -> Result<String> {
         if exec {
             let mut argv = cmd.clone();
             if which("uwsm") {
-                argv = ["uwsm", "app", "--"].into_iter().map(String::from).chain(argv).collect();
+                argv = ["uwsm", "app", "--"]
+                    .into_iter()
+                    .map(String::from)
+                    .chain(argv)
+                    .collect();
             }
             hypr_exec(&argv)?;
             return Ok(format!("{} (launch.json, hyprland exec)", cmd[0]));
@@ -171,11 +207,17 @@ pub fn open(target: &str) -> Result<String> {
             // gtk-launch missing or failed: try gio.
             let ok = Command::new("gio")
                 .args(["launch", &format!("{id}.desktop")])
-                .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
                 .status()
                 .map(|s| s.success())
                 .unwrap_or(false);
-            if ok { Ok(id) } else { bail!("could not launch {id}") }
+            if ok {
+                Ok(id)
+            } else {
+                bail!("could not launch {id}")
+            }
         }
     }
 }
@@ -186,7 +228,10 @@ mod tests {
 
     #[test]
     fn quotes_shell_words() {
-        assert_eq!(sh_quote("org.gnome.TextEditor.desktop"), "org.gnome.TextEditor.desktop");
+        assert_eq!(
+            sh_quote("org.gnome.TextEditor.desktop"),
+            "org.gnome.TextEditor.desktop"
+        );
         assert_eq!(sh_quote("--user-data-dir=/x"), "--user-data-dir=/x");
         assert_eq!(sh_quote("a b"), "'a b'");
         assert_eq!(sh_quote("it's"), "'it'\\''s'");

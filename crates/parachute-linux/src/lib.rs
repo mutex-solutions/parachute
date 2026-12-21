@@ -47,10 +47,10 @@ pub struct LinuxBackend {
 }
 
 fn expand(path: &str) -> PathBuf {
-    if let Some(rest) = path.strip_prefix("~/") {
-        if let Some(home) = std::env::var_os("HOME") {
-            return PathBuf::from(home).join(rest);
-        }
+    if let Some(rest) = path.strip_prefix("~/")
+        && let Some(home) = std::env::var_os("HOME")
+    {
+        return PathBuf::from(home).join(rest);
     }
     PathBuf::from(path)
 }
@@ -77,7 +77,10 @@ fn keysym(key: &str) -> Option<u32> {
         "pageup" => 0xff55,
         "pagedown" => 0xff56,
         "end" => 0xff57,
-        f if f.len() >= 2 && f.starts_with('f') && f[1..].parse::<u32>().is_ok_and(|n| (1..=12).contains(&n)) => {
+        f if f.len() >= 2
+            && f.starts_with('f')
+            && f[1..].parse::<u32>().is_ok_and(|n| (1..=12).contains(&n)) =>
+        {
             0xffbe + f[1..].parse::<u32>().unwrap() - 1
         }
         s if s.chars().count() == 1 => s.chars().next().unwrap() as u32,
@@ -87,9 +90,14 @@ fn keysym(key: &str) -> Option<u32> {
 
 impl LinuxBackend {
     pub fn new(app: Option<String>) -> Result<Self> {
-        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
         let mut atspi = rt.block_on(Atspi::connect())?;
-        if let Some(ms) = std::env::var("PARACHUTE_TREE_DEADLINE_MS").ok().and_then(|v| v.parse().ok()) {
+        if let Some(ms) = std::env::var("PARACHUTE_TREE_DEADLINE_MS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+        {
             atspi.deadline = Duration::from_millis(ms);
         }
         let mut b = Self {
@@ -127,7 +135,12 @@ impl LinuxBackend {
     }
 
     pub fn windows(&self) -> Result<Vec<(String, String, BTreeSet<String>)>> {
-        Ok(self.rt.block_on(self.atspi.windows())?.into_iter().map(|(a, t, s, _)| (a, t, s)).collect())
+        Ok(self
+            .rt
+            .block_on(self.atspi.windows())?
+            .into_iter()
+            .map(|(a, t, s, _)| (a, t, s))
+            .collect())
     }
 
     fn keyboard(&mut self) -> Option<&mut input::Keyboard> {
@@ -141,7 +154,11 @@ impl LinuxBackend {
     }
 
     pub fn keyboard_status(&mut self) -> Result<(), String> {
-        if self.keyboard().is_some() { Ok(()) } else { Err(self.keyboard_error.clone().unwrap_or_default()) }
+        if self.keyboard().is_some() {
+            Ok(())
+        } else {
+            Err(self.keyboard_error.clone().unwrap_or_default())
+        }
     }
 
     fn atspi_chord(&self, chord: &str) -> Result<()> {
@@ -218,17 +235,23 @@ impl LinuxBackend {
             let mut seq = Vec::new();
             for c in text.chars() {
                 let (k, sh) = input::char_key(c).unwrap();
-                if sh { seq.push((shift, true)); }
+                if sh {
+                    seq.push((shift, true));
+                }
                 seq.push((k, true));
                 seq.push((k, false));
-                if sh { seq.push((shift, false)); }
+                if sh {
+                    seq.push((shift, false));
+                }
             }
             self.mutter_keys(&seq)?;
             return Ok("gnome remote desktop".into());
         }
         // Fall back to inserting at the caret of the focused editable node.
         let focus = self.ui.focus.and_then(|id| self.atspi.resolve(id).cloned());
-        let Some(obj) = focus else { anyhow::bail!("no keyboard and no focused text field") };
+        let Some(obj) = focus else {
+            anyhow::bail!("no keyboard and no focused text field")
+        };
         self.rt.block_on(async {
             let p = zbus::proxy::Builder::<zbus::Proxy>::new(&self.atspi_conn())
                 .destination(obj.bus.clone())?
@@ -245,7 +268,9 @@ impl LinuxBackend {
                 .cache_properties(zbus::proxy::CacheProperties::No)
                 .build()
                 .await?;
-            let _: bool = e.call("InsertText", &(caret.max(0), text, text.chars().count() as i32)).await?;
+            let _: bool = e
+                .call("InsertText", &(caret.max(0), text, text.chars().count() as i32))
+                .await?;
             anyhow::Ok(())
         })?;
         Ok("inserted with EditableText (uinput unavailable)".into())
@@ -263,13 +288,23 @@ impl LinuxBackend {
                 if !self.ui.in_window(window) {
                     return Err(stale("window changed"));
                 }
-                let obj = self.atspi.resolve(*id).cloned().ok_or_else(|| stale("node gone"))?;
+                let obj = self
+                    .atspi
+                    .resolve(*id)
+                    .cloned()
+                    .ok_or_else(|| stale("node gone"))?;
                 if !self.ui.nodes.iter().any(|n| n.id == *id) {
                     return Err(stale("node no longer shown"));
                 }
                 let r = match action {
-                    Action::Click => self.rt.block_on(self.atspi.do_click(&obj)).map(|_| "DoAction".to_string()),
-                    Action::Focus => self.rt.block_on(self.atspi.grab_focus(&obj)).map(|_| "GrabFocus".to_string()),
+                    Action::Click => self
+                        .rt
+                        .block_on(self.atspi.do_click(&obj))
+                        .map(|_| "DoAction".to_string()),
+                    Action::Focus => self
+                        .rt
+                        .block_on(self.atspi.grab_focus(&obj))
+                        .map(|_| "GrabFocus".to_string()),
                     Action::SetValue(text) => {
                         use atspi_verify::Outcome;
                         let why = match self.rt.block_on(self.atspi.set_text_verified(&obj, text)) {
@@ -280,14 +315,22 @@ impl LinuxBackend {
                             Ok(o @ (Outcome::ReadbackFailed | Outcome::ReadbackTimedOut)) => {
                                 return Ok(format!("SetTextContents ({o:?}, not verified)"));
                             }
-                            Ok(Outcome::MismatchAfterDeadline) => "SetTextContents did not take within 1 s".to_string(),
+                            Ok(Outcome::MismatchAfterDeadline) => {
+                                "SetTextContents did not take within 1 s".to_string()
+                            }
                             Err(e) => format!("{e:#}"),
                         };
                         // No EditableText, or it did not take: focus, select all, type.
                         let _ = self.rt.block_on(self.atspi.grab_focus(&obj));
                         std::thread::sleep(Duration::from_millis(60));
                         self.press("Ctrl+A")
-                            .and_then(|_| if text.is_empty() { self.press("Delete") } else { self.type_text(text) })
+                            .and_then(|_| {
+                                if text.is_empty() {
+                                    self.press("Delete")
+                                } else {
+                                    self.type_text(text)
+                                }
+                            })
                             .map(|how| format!("{why}; focus + select all + {how}"))
                     }
                 };
@@ -341,15 +384,18 @@ impl Backend for LinuxBackend {
                 }
                 ui
             }
-            Err(_) => Ui { unavailable: true, ..Ui::default() },
+            Err(_) => Ui {
+                unavailable: true,
+                ..Ui::default()
+            },
         };
-        if self.app.is_none() {
-            if let Some(note) = active_terminal_note(&ui) {
-                ui.context = Some(match ui.context.take() {
-                    Some(c) => format!("{note} {c}"),
-                    None => note,
-                });
-            }
+        if self.app.is_none()
+            && let Some(note) = active_terminal_note(&ui)
+        {
+            ui.context = Some(match ui.context.take() {
+                Some(c) => format!("{note} {c}"),
+                None => note,
+            });
         }
         ui.terminal = terminal::capture(60);
         ui.files = self
@@ -399,7 +445,12 @@ impl Backend for LinuxBackend {
         let at_ms = self.real_ms();
         let desc = describe(&effect);
         if self.dry_run {
-            self.log.push(Logged { at_ms, effect: desc, ok: true, note: "dry run".into() });
+            self.log.push(Logged {
+                at_ms,
+                effect: desc,
+                ok: true,
+                note: "dry run".into(),
+            });
             return Ok(());
         }
         let r = self.run_effect(&effect);
@@ -407,7 +458,12 @@ impl Backend for LinuxBackend {
             Ok(n) => (true, n.clone()),
             Err((_, n)) => (false, n.clone()),
         };
-        self.log.push(Logged { at_ms, effect: desc, ok, note });
+        self.log.push(Logged {
+            at_ms,
+            effect: desc,
+            ok,
+            note,
+        });
         // Let the app react before the runtime's next fresh read.
         std::thread::sleep(Duration::from_millis(40));
         r.map(|_| ()).map_err(|(e, _)| e)
@@ -426,7 +482,11 @@ fn active_terminal_note(ui: &Ui) -> Option<String> {
 
 pub fn describe(effect: &Effect) -> String {
     match effect {
-        Effect::Act { action: Action::SetValue(v), id, .. } => format!("set_value #{id} ({} chars)", v.chars().count()),
+        Effect::Act {
+            action: Action::SetValue(v),
+            id,
+            ..
+        } => format!("set_value #{id} ({} chars)", v.chars().count()),
         Effect::Act { action, id, .. } => format!("{action:?} #{id}").to_lowercase(),
         Effect::Key { chord, .. } => format!("key {chord}"),
         Effect::Type { text, .. } => format!("type ({} chars)", text.chars().count()),
@@ -460,7 +520,9 @@ impl parachute_core::agent::Platform for LinuxBackend {
         match self.windows() {
             Ok(ws) => ws
                 .into_iter()
-                .filter(|(app, title, _)| Some(title) != current.as_ref() && app != "gnome-shell" && !title.is_empty())
+                .filter(|(app, title, _)| {
+                    Some(title) != current.as_ref() && app != "gnome-shell" && !title.is_empty()
+                })
                 .take(15)
                 .map(|(app, title, _)| format!("  {title:?} app {app:?}\n"))
                 .collect(),
@@ -475,7 +537,18 @@ impl parachute_core::agent::Platform for LinuxBackend {
     fn drain_log(&mut self) -> Vec<String> {
         self.log
             .drain(..)
-            .map(|l| format!("{} {}{}", l.effect, if l.ok { "ok" } else { "FAILED" }, if l.note.is_empty() { String::new() } else { format!(" ({})", l.note) }))
+            .map(|l| {
+                format!(
+                    "{} {}{}",
+                    l.effect,
+                    if l.ok { "ok" } else { "FAILED" },
+                    if l.note.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" ({})", l.note)
+                    }
+                )
+            })
             .collect()
     }
 }

@@ -34,25 +34,88 @@ pub struct ObjRef {
 
 /// AT-SPI state names by bit index (atspi-constants.h, AtspiStateType).
 const STATES: &[&str] = &[
-    "invalid", "active", "armed", "busy", "checked", "collapsed", "defunct", "editable",
-    "enabled", "expandable", "expanded", "focusable", "focused", "has_tooltip", "horizontal",
-    "iconified", "modal", "multi_line", "multiselectable", "opaque", "pressed", "resizable",
-    "selectable", "selected", "sensitive", "showing", "single_line", "stale", "transient",
-    "vertical", "visible", "manages_descendants", "indeterminate", "required", "truncated",
-    "animated", "invalid_entry", "supports_autocompletion", "selectable_text", "is_default",
-    "visited", "checkable", "has_popup", "read_only",
+    "invalid",
+    "active",
+    "armed",
+    "busy",
+    "checked",
+    "collapsed",
+    "defunct",
+    "editable",
+    "enabled",
+    "expandable",
+    "expanded",
+    "focusable",
+    "focused",
+    "has_tooltip",
+    "horizontal",
+    "iconified",
+    "modal",
+    "multi_line",
+    "multiselectable",
+    "opaque",
+    "pressed",
+    "resizable",
+    "selectable",
+    "selected",
+    "sensitive",
+    "showing",
+    "single_line",
+    "stale",
+    "transient",
+    "vertical",
+    "visible",
+    "manages_descendants",
+    "indeterminate",
+    "required",
+    "truncated",
+    "animated",
+    "invalid_entry",
+    "supports_autocompletion",
+    "selectable_text",
+    "is_default",
+    "visited",
+    "checkable",
+    "has_popup",
+    "read_only",
 ];
 
 /// Roles we keep even without a name: things you can act on.
 const INTERACTIVE: &[&str] = &[
-    "button", "toggle", "checkbox", "radio", "menuitem", "menu", "input", "combobox", "tab",
-    "item", "link", "slider", "spinbutton", "switch", "cell", "scrollbar", "dialog", "alert",
+    "button",
+    "toggle",
+    "checkbox",
+    "radio",
+    "menuitem",
+    "menu",
+    "input",
+    "combobox",
+    "tab",
+    "item",
+    "link",
+    "slider",
+    "spinbutton",
+    "switch",
+    "cell",
+    "scrollbar",
+    "dialog",
+    "alert",
 ];
 
 /// Containers we never show, only descend through.
 const SKIP: &[&str] = &[
-    "filler", "panel", "unknown", "redundant_object", "section", "scroll_pane", "viewport",
-    "layered_pane", "split_pane", "internal_frame", "grouping", "invalid",
+    "filler",
+    "panel",
+    "unknown",
+    "redundant_object",
+    "section",
+    "scroll_pane",
+    "viewport",
+    "layered_pane",
+    "split_pane",
+    "internal_frame",
+    "grouping",
+    "invalid",
 ];
 
 fn short_role(role: &str, states: &BTreeSet<String>) -> String {
@@ -63,7 +126,9 @@ fn short_role(role: &str, states: &BTreeSet<String>) -> String {
         "radio button" => "radio",
         "menu item" | "check menu item" | "radio menu item" | "tearoff menu item" => "menuitem",
         "entry" | "password text" | "search box" => "input",
-        "text" | "text box" | "paragraph" | "document text" | "editbar" if states.contains("editable") => "input",
+        "text" | "text box" | "paragraph" | "document text" | "editbar" if states.contains("editable") => {
+            "input"
+        }
         "text box" => "text",
         "page tab" => "tab",
         "page tab list" => "tablist",
@@ -125,7 +190,11 @@ fn readable_text(text: &str) -> String {
     if text.chars().all(|c| c == OBJECT_REPLACEMENT || c.is_whitespace()) {
         return String::new();
     }
-    if text.contains(OBJECT_REPLACEMENT) { text.replace(OBJECT_REPLACEMENT, "") } else { text.to_string() }
+    if text.contains(OBJECT_REPLACEMENT) {
+        text.replace(OBJECT_REPLACEMENT, "")
+    } else {
+        text.to_string()
+    }
 }
 
 /// Which app-root children (`(role, name)`) stay when `chosen` is the
@@ -191,11 +260,17 @@ fn matching_window(children: &[(String, Option<String>)], title: &str) -> Option
 
 async fn a11y_connection() -> Result<Connection> {
     // The accessibility bus is separate from the session bus; ask the session bus for it.
-    let session = Connection::session().await.context(
-        "no D-Bus session bus (run inside your desktop session, or set DBUS_SESSION_BUS_ADDRESS)",
-    )?;
+    let session = Connection::session()
+        .await
+        .context("no D-Bus session bus (run inside your desktop session, or set DBUS_SESSION_BUS_ADDRESS)")?;
     let addr: String = session
-        .call_method(Some("org.a11y.Bus"), "/org/a11y/bus", Some("org.a11y.Bus"), "GetAddress", &())
+        .call_method(
+            Some("org.a11y.Bus"),
+            "/org/a11y/bus",
+            Some("org.a11y.Bus"),
+            "GetAddress",
+            &(),
+        )
         .await
         .context("org.a11y.Bus not found: is at-spi2-core installed and running?")?
         .body()
@@ -237,7 +312,10 @@ impl Atspi {
         Ok(kids
             .into_iter()
             .filter(|(_, path)| path.as_str() != NULL_PATH)
-            .map(|(bus, path)| ObjRef { bus, path: path.to_string() })
+            .map(|(bus, path)| ObjRef {
+                bus,
+                path: path.to_string(),
+            })
             .collect())
     }
 
@@ -251,15 +329,20 @@ impl Atspi {
         );
         let debug = std::env::var_os("PARACHUTE_DEBUG").is_some();
         if debug && (role.is_err() || state.is_err()) {
-            eprintln!("raw fail {}: role={:?} state={:?}", obj.path, role.as_ref().err(), state.as_ref().err());
+            eprintln!(
+                "raw fail {}: role={:?} state={:?}",
+                obj.path,
+                role.as_ref().err(),
+                state.as_ref().err()
+            );
         }
         let mut states = BTreeSet::new();
         for (word, bits) in state.ok()?.iter().enumerate() {
             for bit in 0..32 {
-                if bits & (1 << bit) != 0 {
-                    if let Some(s) = STATES.get(word * 32 + bit) {
-                        states.insert((*s).to_string());
-                    }
+                if bits & (1 << bit) != 0
+                    && let Some(s) = STATES.get(word * 32 + bit)
+                {
+                    states.insert((*s).to_string());
                 }
             }
         }
@@ -272,7 +355,9 @@ impl Atspi {
             match self.children(&obj).await {
                 Ok(c) => c,
                 Err(e) => {
-                    if debug { eprintln!("children fail {} ({role}): {e}", obj.path); }
+                    if debug {
+                        eprintln!("children fail {} ({role}): {e}", obj.path);
+                    }
                     vec![]
                 }
             }
@@ -280,29 +365,52 @@ impl Atspi {
             vec![]
         };
         let mut value = String::new();
-        let texty = matches!(role.as_str(), "entry" | "text" | "text box" | "password text" | "spin button" | "combo box" | "search box" | "paragraph");
-        if texty && role != "password text" && interfaces.iter().any(|i| i == "org.a11y.atspi.Text") {
-            if let Ok(t) = self.proxy(&obj, "org.a11y.atspi.Text").await {
-                if let Ok(s) = t.call::<_, _, String>("GetText", &(0i32, 2000i32)).await {
-                    value = s;
-                }
-            }
+        let texty = matches!(
+            role.as_str(),
+            "entry"
+                | "text"
+                | "text box"
+                | "password text"
+                | "spin button"
+                | "combo box"
+                | "search box"
+                | "paragraph"
+        );
+        if texty
+            && role != "password text"
+            && interfaces.iter().any(|i| i == "org.a11y.atspi.Text")
+            && let Ok(t) = self.proxy(&obj, "org.a11y.atspi.Text").await
+            && let Ok(s) = t.call::<_, _, String>("GetText", &(0i32, 2000i32)).await
+        {
+            value = s;
         }
-        if value.is_empty() && interfaces.iter().any(|i| i == "org.a11y.atspi.Value") && role != "scroll bar" {
-            if let Ok(v) = self.proxy(&obj, "org.a11y.atspi.Value").await {
-                if let Ok(x) = v.get_property::<f64>("CurrentValue").await {
-                    value = format!("{x}");
-                }
-            }
+        if value.is_empty()
+            && interfaces.iter().any(|i| i == "org.a11y.atspi.Value")
+            && role != "scroll bar"
+            && let Ok(v) = self.proxy(&obj, "org.a11y.atspi.Value").await
+            && let Ok(x) = v.get_property::<f64>("CurrentValue").await
+        {
+            value = format!("{x}");
         }
         let value = readable_text(&value);
         let name = readable_text(&name.unwrap_or_default());
-        Some(Raw { obj, name, role, states, children, interfaces, value })
+        Some(Raw {
+            obj,
+            name,
+            role,
+            states,
+            children,
+            interfaces,
+            value,
+        })
     }
 
     /// Top-level apps: (name, root object).
     pub async fn apps(&self) -> Result<Vec<(String, ObjRef)>> {
-        let root = ObjRef { bus: REGISTRY.into(), path: ROOT.into() };
+        let root = ObjRef {
+            bus: REGISTRY.into(),
+            path: ROOT.into(),
+        };
         let apps = self.children(&root).await?;
         let names = join_all(apps.iter().map(|a| async move {
             let p = self.proxy(a, ACC).await.ok()?;
@@ -344,7 +452,12 @@ impl Atspi {
     }
 
     async fn name_of(&self, obj: &ObjRef) -> Option<String> {
-        self.proxy(obj, ACC).await.ok()?.get_property::<String>("Name").await.ok()
+        self.proxy(obj, ACC)
+            .await
+            .ok()?
+            .get_property::<String>("Name")
+            .await
+            .ok()
     }
 
     /// The compositor's active window, found PID first: the app root whose
@@ -354,7 +467,10 @@ impl Atspi {
     /// so with no PID match the app name is matched against the window class.
     /// A window with no app root at all is never widened to another app.
     async fn pick_hypr(&self, hw: &crate::hypr::Window) -> Result<Option<Picked>> {
-        let registry = ObjRef { bus: REGISTRY.into(), path: ROOT.into() };
+        let registry = ObjRef {
+            bus: REGISTRY.into(),
+            path: ROOT.into(),
+        };
         let roots = self.children(&registry).await?;
         let pids = join_all(roots.iter().map(|r| self.pid_of(&r.bus))).await;
         let mut apps: Vec<ObjRef> = roots
@@ -372,13 +488,16 @@ impl Atspi {
                 .filter(|(_, n)| {
                     n.as_deref().is_some_and(|n| {
                         let n = n.to_lowercase();
-                        !n.is_empty() && (n == class || class.ends_with(&format!(".{n}")) || class.contains(&n))
+                        !n.is_empty()
+                            && (n == class || class.ends_with(&format!(".{n}")) || class.contains(&n))
                     })
                 })
                 .map(|(r, _)| r.clone())
                 .collect();
         }
-        let Some(first) = apps.first() else { return Ok(None) };
+        let Some(first) = apps.first() else {
+            return Ok(None);
+        };
         let app = self.name_of(first).await.unwrap_or_else(|| hw.class.clone());
         // The app's top-level children, with role and name.
         let mut children = Vec::new();
@@ -394,50 +513,72 @@ impl Atspi {
             objs.push(r.obj);
             states.push(r.states);
         }
-        let windows: Vec<usize> = (0..labels.len()).filter(|i| is_window_role(&labels[*i].0)).collect();
+        let windows: Vec<usize> = (0..labels.len())
+            .filter(|i| is_window_role(&labels[*i].0))
+            .collect();
         let chosen = match windows.len() {
             0 => return Ok(None),
             1 => Some(windows[0]),
-            _ => matching_window(&labels, &hw.title)
-                .or_else(|| {
-                    let active: Vec<usize> = windows.iter().copied().filter(|i| states[*i].contains("active")).collect();
-                    (active.len() == 1).then(|| active[0])
-                }),
+            _ => matching_window(&labels, &hw.title).or_else(|| {
+                let active: Vec<usize> = windows
+                    .iter()
+                    .copied()
+                    .filter(|i| states[*i].contains("active"))
+                    .collect();
+                (active.len() == 1).then(|| active[0])
+            }),
         };
         let roots: Vec<ObjRef> = match chosen {
             Some(c) => {
                 let keep = kept_beside_window(&labels, c);
                 std::iter::once(objs[c].clone())
-                    .chain(objs.iter().enumerate().filter(|(i, _)| *i != c && keep[*i]).map(|(_, o)| o.clone()))
+                    .chain(
+                        objs.iter()
+                            .enumerate()
+                            .filter(|(i, _)| *i != c && keep[*i])
+                            .map(|(_, o)| o.clone()),
+                    )
                     .collect()
             }
             // Several windows and none matches: keep them all, as CUL does.
             None => windows.iter().map(|i| objs[*i].clone()).collect(),
         };
-        Ok(Some(Picked { app, title: hw.title.clone(), roots }))
+        Ok(Some(Picked {
+            app,
+            title: hw.title.clone(),
+            roots,
+        }))
     }
 
     /// The window to work in. On Hyprland, the compositor says which window is
     /// active (AT-SPI has no focus there); elsewhere the AT-SPI `active` state does.
     /// With `app`, the newest showing window of that app.
     pub async fn pick_window(&self, app: Option<&str>) -> Result<Option<Picked>> {
-        if app.is_none() {
-            if let Some(hw) = crate::hypr::active_window() {
-                return self.pick_hypr(&hw).await;
-            }
+        if app.is_none()
+            && let Some(hw) = crate::hypr::active_window()
+        {
+            return self.pick_hypr(&hw).await;
         }
         let wins = self.windows().await?;
-        let want = |a: &str| app.is_none_or(|x| a.eq_ignore_ascii_case(x) || a.to_lowercase().contains(&x.to_lowercase()));
+        let want = |a: &str| {
+            app.is_none_or(|x| a.eq_ignore_ascii_case(x) || a.to_lowercase().contains(&x.to_lowercase()))
+        };
         let active = wins.iter().find(|(a, _, s, _)| want(a) && s.contains("active"));
         let chosen = active.or_else(|| {
             if app.is_some() {
-                wins.iter().rev().find(|(a, _, s, _)| want(a) && s.contains("showing"))
+                wins.iter()
+                    .rev()
+                    .find(|(a, _, s, _)| want(a) && s.contains("showing"))
                     .or_else(|| wins.iter().rev().find(|(a, ..)| want(a)))
             } else {
                 None
             }
         });
-        Ok(chosen.map(|(a, t, _, o)| Picked { app: a.clone(), title: t.clone(), roots: vec![o.clone()] }))
+        Ok(chosen.map(|(a, t, _, o)| Picked {
+            app: a.clone(),
+            title: t.clone(),
+            roots: vec![o.clone()],
+        }))
     }
 
     fn id_for(&mut self, obj: &ObjRef) -> u64 {
@@ -461,20 +602,38 @@ impl Atspi {
         let picked = timeout_at(deadline, self.pick_window(app))
             .await
             .map_err(|_| anyhow!("no answer from the accessibility bus within {:?}", self.deadline))??;
-        let Some(Picked { app: app_name, title, roots }) = picked else {
+        let Some(Picked {
+            app: app_name,
+            title,
+            roots,
+        }) = picked
+        else {
             if let Some(hw) = crate::hypr::active_window() {
                 // A window without an accessibility tree, e.g. a terminal.
-                let ui = Ui { window: Some(hw.title.clone()), app: Some(hw.class.clone()), ..Ui::default() };
+                let ui = Ui {
+                    window: Some(hw.title.clone()),
+                    app: Some(hw.class.clone()),
+                    ..Ui::default()
+                };
                 return Ok((ui, Some(hw.class)));
             }
-            return Ok((Ui { window: None, ..Ui::default() }, None));
+            return Ok((
+                Ui {
+                    window: None,
+                    ..Ui::default()
+                },
+                None,
+            ));
         };
         // Fetch breadth-first (one batch of calls per level), then print depth-first.
         // Each entry: (raw, depth among shown ancestors, nearest shown ancestor).
         let mut order: Vec<(Raw, u16, Option<usize>)> = Vec::new();
         // Only the window itself counts as a root; what sits beside it must be showing.
-        let mut level: Vec<(ObjRef, u16, bool, Option<usize>)> =
-            roots.into_iter().enumerate().map(|(i, r)| (r, 0, i == 0, None)).collect();
+        let mut level: Vec<(ObjRef, u16, bool, Option<usize>)> = roots
+            .into_iter()
+            .enumerate()
+            .map(|(i, r)| (r, 0, i == 0, None))
+            .collect();
         let mut budget = 4000usize; // objects visited, shown or not
         let mut truncated = false;
         let this: &Self = self;
@@ -502,10 +661,19 @@ impl Atspi {
                     }
                 };
                 if std::env::var_os("PARACHUTE_DEBUG").is_some() {
-                    eprintln!("d{depth} {} {:?} kids={} {:?}", raw.role, raw.name, raw.children.len(), raw.states.iter().filter(|s| matches!(s.as_str(), "showing"|"visible"|"editable")).collect::<Vec<_>>());
+                    eprintln!(
+                        "d{depth} {} {:?} kids={} {:?}",
+                        raw.role,
+                        raw.name,
+                        raw.children.len(),
+                        raw.states
+                            .iter()
+                            .filter(|s| matches!(s.as_str(), "showing" | "visible" | "editable"))
+                            .collect::<Vec<_>>()
+                    );
                 }
                 // Hidden subtrees are skipped whole. The window root itself always counts.
-                if !is_root && !(raw.states.contains("showing") || raw.states.contains("visible")) {
+                if !is_root && !raw.states.contains("showing") && !raw.states.contains("visible") {
                     continue;
                 }
                 let role = short_role(&raw.role, &raw.states);
@@ -542,7 +710,11 @@ impl Atspi {
             }
         }
         let mut slots: Vec<Option<(Raw, u16, Option<usize>)>> = order.into_iter().map(Some).collect();
-        let order: Vec<(Raw, u16)> = dfs.into_iter().filter_map(|i| slots[i].take()).map(|(r, d, _)| (r, d)).collect();
+        let order: Vec<(Raw, u16)> = dfs
+            .into_iter()
+            .filter_map(|i| slots[i].take())
+            .map(|(r, d, _)| (r, d))
+            .collect();
         let mut nodes = Vec::new();
         let mut focus = None;
         for (raw, depth) in order.into_iter().take(self.max_nodes) {
@@ -553,11 +725,22 @@ impl Atspi {
             }
             let mut states = raw.states.clone();
             // Never send a password's contents anywhere.
-            let value = if raw.role == "password text" { String::new() } else { raw.value.clone() };
+            let value = if raw.role == "password text" {
+                String::new()
+            } else {
+                raw.value.clone()
+            };
             if raw.interfaces.iter().any(|i| i == "org.a11y.atspi.Action") {
                 states.insert("actionable".into());
             }
-            nodes.push(Node { id, role, name: raw.name.trim().to_string(), value, states, depth });
+            nodes.push(Node {
+                id,
+                role,
+                name: raw.name.trim().to_string(),
+                value,
+                states,
+                depth,
+            });
         }
         Ok((
             Ui {
@@ -576,7 +759,9 @@ impl Atspi {
 
     pub async fn do_click(&self, obj: &ObjRef) -> Result<()> {
         let p = self.proxy(obj, "org.a11y.atspi.Action").await?;
-        let actions: Vec<(String, String, String)> = p.call("GetActions", &()).await
+        let actions: Vec<(String, String, String)> = p
+            .call("GetActions", &())
+            .await
             .map_err(|_| anyhow!("no Action interface"))?;
         let pick = ["click", "press", "activate", "toggle", "open", "jump", "select"]
             .iter()
@@ -621,7 +806,9 @@ impl Atspi {
             .build()
             .await?;
         // kind: 0 press, 1 release, 2 press+release, 3 string. keysym form uses kind 2 with "".
-        let _: () = p.call("GenerateKeyboardEvent", &(keysym as i32, "", kind)).await?;
+        let _: () = p
+            .call("GenerateKeyboardEvent", &(keysym as i32, "", kind))
+            .await?;
         Ok(())
     }
 }
@@ -634,12 +821,19 @@ mod tests {
     use super::*;
 
     fn app_children(children: &[(&str, &str)]) -> Vec<(String, Option<String>)> {
-        children.iter().map(|(role, name)| (role.to_string(), Some(name.to_string()))).collect()
+        children
+            .iter()
+            .map(|(role, name)| (role.to_string(), Some(name.to_string())))
+            .collect()
     }
 
     #[test]
     fn a_window_title_picks_one_of_several_app_windows() {
-        let chromium = app_children(&[("frame", "GitHub - Chromium"), ("frame", "PlanetScale - Chromium"), ("menu", "")]);
+        let chromium = app_children(&[
+            ("frame", "GitHub - Chromium"),
+            ("frame", "PlanetScale - Chromium"),
+            ("menu", ""),
+        ]);
         assert_eq!(matching_window(&chromium, "PlanetScale - Chromium"), Some(1));
         assert_eq!(matching_window(&chromium, "planetscale - chromium"), Some(1));
         assert_eq!(matching_window(&chromium, "PlanetScale"), Some(1));
@@ -649,8 +843,14 @@ mod tests {
 
     #[test]
     fn a_decorated_compositor_title_picks_the_frame_it_decorates() {
-        let chromium = app_children(&[("frame", "GitHub - Chromium"), ("frame", "PlanetScale - Chromium")]);
-        assert_eq!(matching_window(&chromium, "PlanetScale - Chromium (Profile 1)"), Some(1));
+        let chromium = app_children(&[
+            ("frame", "GitHub - Chromium"),
+            ("frame", "PlanetScale - Chromium"),
+        ]);
+        assert_eq!(
+            matching_window(&chromium, "PlanetScale - Chromium (Profile 1)"),
+            Some(1)
+        );
         let nested = app_children(&[("frame", "Docs"), ("frame", "Docs - Settings")]);
         assert_eq!(matching_window(&nested, "Docs - Settings (Profile 1)"), Some(1));
         let generic = app_children(&[("frame", "Settings"), ("frame", "Mail")]);
@@ -674,7 +874,10 @@ mod tests {
             ("menu", ""),
         ]);
         let chosen = matching_window(&chromium, "PlanetScale").unwrap();
-        assert_eq!(kept_beside_window(&chromium, chosen), [false, true, true, true, true]);
+        assert_eq!(
+            kept_beside_window(&chromium, chosen),
+            [false, true, true, true, true]
+        );
     }
 
     #[test]

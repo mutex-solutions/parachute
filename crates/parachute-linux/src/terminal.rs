@@ -10,19 +10,39 @@ pub const SESSION: &str = "parachute";
 fn tmux(args: &[&str]) -> Result<String> {
     let out = Command::new("tmux").args(args).stdin(Stdio::null()).output()?;
     if !out.status.success() {
-        bail!("tmux {}: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim());
+        bail!(
+            "tmux {}: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
     }
     Ok(String::from_utf8_lossy(&out.stdout).to_string())
 }
 
 pub fn available() -> bool {
-    Command::new("tmux").arg("-V").stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
+    Command::new("tmux")
+        .arg("-V")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
 }
 
 pub fn ensure() -> Result<()> {
     if tmux(&["has-session", "-t", SESSION]).is_err() {
         let home = std::env::var("HOME").unwrap_or_else(|_| "/".into());
-        tmux(&["new-session", "-d", "-s", SESSION, "-x", "200", "-y", "50", "-c", &home])?;
+        tmux(&[
+            "new-session",
+            "-d",
+            "-s",
+            SESSION,
+            "-x",
+            "200",
+            "-y",
+            "50",
+            "-c",
+            &home,
+        ])?;
         tmux(&["set-option", "-t", SESSION, "history-limit", "5000"])?;
     }
     Ok(())
@@ -54,10 +74,21 @@ pub fn capture(lines: u32) -> Option<String> {
 pub fn show() -> Result<()> {
     ensure()?;
     let attach = ["tmux", "attach", "-t", SESSION];
-    let launched = Command::new("omarchy-launch-terminal").arg("-e").args(attach)
-        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().is_ok()
-        || Command::new("xdg-terminal-exec").args(attach)
-            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().is_ok();
+    let launched = Command::new("omarchy-launch-terminal")
+        .arg("-e")
+        .args(attach)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .is_ok()
+        || Command::new("xdg-terminal-exec")
+            .args(attach)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .is_ok();
     if !launched {
         bail!("no terminal launcher found; attach yourself with: tmux attach -t {SESSION}");
     }

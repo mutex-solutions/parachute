@@ -29,13 +29,19 @@ impl MutterKeys {
             .cache_properties(zbus::proxy::CacheProperties::No)
             .build()
             .await?;
-        let _: () = session.call("Start", &()).await.context("could not start the remote desktop session")?;
+        let _: () = session
+            .call("Start", &())
+            .await
+            .context("could not start the remote desktop session")?;
         Ok(Self { session })
     }
 
     /// `code` is a Linux evdev key code (same numbers uinput uses).
     pub async fn key(&self, code: u16, down: bool) -> Result<()> {
-        let _: () = self.session.call("NotifyKeyboardKeycode", &(code as u32, down)).await?;
+        let _: () = self
+            .session
+            .call("NotifyKeyboardKeycode", &(code as u32, down))
+            .await?;
         Ok(())
     }
 

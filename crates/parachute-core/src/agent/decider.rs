@@ -29,7 +29,12 @@ impl Decider for Offline {
         "offline"
     }
     fn is_done(&mut self, _: &str, _: &str) -> Result<Decision> {
-        Ok(Decision { verdict: Verdict::Uncertain, why: "no decider configured".into(), ms: 0, tokens: 0 })
+        Ok(Decision {
+            verdict: Verdict::Uncertain,
+            why: "no decider configured".into(),
+            ms: 0,
+            tokens: 0,
+        })
     }
 }
 
@@ -43,7 +48,10 @@ impl Decider for ModelDecider<'_> {
         "model"
     }
     fn is_done(&mut self, task: &str, view: &str) -> Result<Decision> {
-        let msg = super::model::Msg { user: true, text: format!("TASK: {task}\n\nVIEW:\n{view}") };
+        let msg = super::model::Msg {
+            user: true,
+            text: format!("TASK: {task}\n\nVIEW:\n{view}"),
+        };
         let r = self.model.complete(super::prompt::VERIFY_SYSTEM, &[msg])?;
         let v = super::model::extract_json(&r.text).unwrap_or_default();
         let verdict = match v["verdict"].as_str() {
@@ -68,8 +76,13 @@ pub struct Jev {
 
 impl Jev {
     pub fn from_env() -> Option<Self> {
-        let key = std::env::var("TYPESAFE_API_KEY").ok().filter(|k| !k.trim().is_empty())?;
-        Some(Self { key, model: std::env::var("PARACHUTE_JEV_MODEL").unwrap_or_else(|_| "jev-latest".into()) })
+        let key = std::env::var("TYPESAFE_API_KEY")
+            .ok()
+            .filter(|k| !k.trim().is_empty())?;
+        Some(Self {
+            key,
+            model: std::env::var("PARACHUTE_JEV_MODEL").unwrap_or_else(|_| "jev-latest".into()),
+        })
     }
 }
 
@@ -92,9 +105,21 @@ impl Decider for Jev {
             .send_json(body)?
             .into_json()?;
         let p = resp["answers"]["done"]["noul"].as_f64().unwrap_or(0.5);
-        let tokens = resp["usage"]["input_tokens"].as_u64().unwrap_or(0) + resp["usage"]["output_tokens"].as_u64().unwrap_or(0);
-        let verdict = if p >= 0.8 { Verdict::Confirmed } else if p <= 0.2 { Verdict::Contradicted } else { Verdict::Uncertain };
-        Ok(Decision { verdict, why: format!("jev p(done)={p:.2}"), ms: start.elapsed().as_millis() as u64, tokens })
+        let tokens = resp["usage"]["input_tokens"].as_u64().unwrap_or(0)
+            + resp["usage"]["output_tokens"].as_u64().unwrap_or(0);
+        let verdict = if p >= 0.8 {
+            Verdict::Confirmed
+        } else if p <= 0.2 {
+            Verdict::Contradicted
+        } else {
+            Verdict::Uncertain
+        };
+        Ok(Decision {
+            verdict,
+            why: format!("jev p(done)={p:.2}"),
+            ms: start.elapsed().as_millis() as u64,
+            tokens,
+        })
     }
 }
 
@@ -108,7 +133,12 @@ impl Decider for Chain<'_> {
         "chain"
     }
     fn is_done(&mut self, task: &str, view: &str) -> Result<Decision> {
-        let mut last = Decision { verdict: Verdict::Uncertain, why: "no decider".into(), ms: 0, tokens: 0 };
+        let mut last = Decision {
+            verdict: Verdict::Uncertain,
+            why: "no decider".into(),
+            ms: 0,
+            tokens: 0,
+        };
         let mut whys = Vec::new();
         let (mut ms, mut tokens) = (0, 0);
         for d in self.deciders.iter_mut() {
@@ -118,7 +148,12 @@ impl Decider for Chain<'_> {
                     tokens += dec.tokens;
                     whys.push(format!("{}: {}", d.name(), dec.why));
                     if dec.verdict != Verdict::Uncertain {
-                        return Ok(Decision { verdict: dec.verdict, why: whys.join("; "), ms, tokens });
+                        return Ok(Decision {
+                            verdict: dec.verdict,
+                            why: whys.join("; "),
+                            ms,
+                            tokens,
+                        });
                     }
                     last = dec;
                 }

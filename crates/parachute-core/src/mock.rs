@@ -129,20 +129,13 @@ impl Backend for Mock {
                 if self.ui.unavailable || self.ui.window.as_ref() != Some(window) {
                     return Err(Stale);
                 }
-                let node = self
-                    .ui
-                    .nodes
-                    .iter_mut()
-                    .find(|n| n.id == *id)
-                    .ok_or(Stale)?;
+                let node = self.ui.nodes.iter_mut().find(|n| n.id == *id).ok_or(Stale)?;
                 if !node.states.contains("enabled") {
                     return Err(Denied);
                 }
                 match action {
                     Action::Focus => self.ui.focus = Some(*id),
-                    Action::SetValue(s) if node.states.contains("editable") => {
-                        node.value.clone_from(s)
-                    }
+                    Action::SetValue(s) if node.states.contains("editable") => node.value.clone_from(s),
                     Action::SetValue(_) => return Err(Denied),
                     Action::Click => (),
                 }

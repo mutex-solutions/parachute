@@ -26,17 +26,34 @@ fn main() -> anyhow::Result<()> {
             for w in hypr::clients() {
                 println!(
                     "{} {:?} {:?} pid={} ws={:?} at={:?} size={:?} xwayland={} stable={:?} focus#={:?}",
-                    w.address, w.class, w.title, w.pid, w.workspace, w.at, w.size, w.xwayland, w.stable_id, w.focus_history_id
+                    w.address,
+                    w.class,
+                    w.title,
+                    w.pid,
+                    w.workspace,
+                    w.at,
+                    w.size,
+                    w.xwayland,
+                    w.stable_id,
+                    w.focus_history_id
                 );
             }
             let mons = hypr::monitors();
-            println!("monitors {mons:?} layout {:?}", hypr::CaptureLayout::from_monitors(&mons));
+            println!(
+                "monitors {mons:?} layout {:?}",
+                hypr::CaptureLayout::from_monitors(&mons)
+            );
         }
         Some("focus") => {
             let w = find(&args[1])?;
             let t = Instant::now();
             hypr::dispatch(&Dispatch::Focus(w.selector()))?;
-            println!("focused {} in {:?}; active now {:?}", w.title, t.elapsed(), hypr::active_window().map(|w| w.title));
+            println!(
+                "focused {} in {:?}; active now {:?}",
+                w.title,
+                t.elapsed(),
+                hypr::active_window().map(|w| w.title)
+            );
         }
         Some("batch") => {
             let w = find(&args[1])?;
@@ -53,7 +70,10 @@ fn main() -> anyhow::Result<()> {
             }
         }
         Some("open") => println!("{}", parachute_linux::launch::open(&args[1])?),
-        Some("exec") => hypr::dispatch(&Dispatch::Exec { cmd: args[1..].join(" "), rule: None })?,
+        Some("exec") => hypr::dispatch(&Dispatch::Exec {
+            cmd: args[1..].join(" "),
+            rule: None,
+        })?,
         Some("close") => hypr::dispatch(&Dispatch::Close(format!("address:{}", args[1])))?,
         Some("term") => {
             let t = Instant::now();
@@ -61,7 +81,13 @@ fn main() -> anyhow::Result<()> {
             let ctx = parachute_linux::term_context::terminal_contexts(&clients);
             for w in &clients {
                 if let Some(c) = ctx.get(&w.address) {
-                    println!("{} {:?}: {} ({})", w.address, w.title, parachute_linux::term_context::summary(c), c.confidence);
+                    println!(
+                        "{} {:?}: {} ({})",
+                        w.address,
+                        w.title,
+                        parachute_linux::term_context::summary(c),
+                        c.confidence
+                    );
                 }
             }
             println!("in {:?}", t.elapsed());

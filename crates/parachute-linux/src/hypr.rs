@@ -93,7 +93,8 @@ fn instance_candidate(path: &Path, signature: String, wayland: Option<&str>) -> 
 
 /// Prefer the instance that owns our `WAYLAND_DISPLAY`, then the newest.
 fn select_instance(c: Vec<InstanceCandidate>) -> Option<InstanceCandidate> {
-    c.into_iter().max_by_key(|c| (c.wayland_display_matches, c.modified))
+    c.into_iter()
+        .max_by_key(|c| (c.wayland_display_matches, c.modified))
 }
 
 fn request_at(path: &Path, cmd: &str) -> Result<String> {
@@ -201,13 +202,19 @@ impl BatchOutcome {
 }
 
 fn batch_request(p: Provider, ds: &[Dispatch]) -> Result<String> {
-    let parts = ds.iter().map(|d| Ok(format!("dispatch {}", d.render(p)?))).collect::<Result<Vec<_>>>()?;
+    let parts = ds
+        .iter()
+        .map(|d| Ok(format!("dispatch {}", d.render(p)?)))
+        .collect::<Result<Vec<_>>>()?;
     Ok(format!("[[BATCH]]{}", parts.join(" ; ")))
 }
 
 fn batch_at(path: &Path, p: Provider, ds: &[Dispatch]) -> Result<BatchOutcome> {
     let reply = request_at(path, &batch_request(p, ds)?)?;
-    Ok(BatchOutcome { replies: split_batch_reply(&reply), expected: ds.len() })
+    Ok(BatchOutcome {
+        replies: split_batch_reply(&reply),
+        expected: ds.len(),
+    })
 }
 
 /// Send several dispatchers in one request. Hyprland runs a batch inside
@@ -215,7 +222,10 @@ fn batch_at(path: &Path, p: Provider, ds: &[Dispatch]) -> Result<BatchOutcome> {
 /// every command even after one fails; read the outcome per command.
 pub fn batch(ds: &[Dispatch]) -> Result<BatchOutcome> {
     if ds.is_empty() {
-        return Ok(BatchOutcome { replies: vec![], expected: 0 });
+        return Ok(BatchOutcome {
+            replies: vec![],
+            expected: 0,
+        });
     }
     let path = socket().context("not a Hyprland session")?;
     let was = provider();
@@ -313,7 +323,9 @@ pub fn active_window() -> Option<Window> {
 }
 
 pub fn clients() -> Vec<Window> {
-    request("j/clients").map(|r| parse_clients(&r)).unwrap_or_default()
+    request("j/clients")
+        .map(|r| parse_clients(&r))
+        .unwrap_or_default()
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -361,8 +373,10 @@ impl CaptureLayout {
         }
         let left = ((i64::from(at[0]) - i64::from(self.origin_x)) as f64 * self.scale).floor();
         let top = ((i64::from(at[1]) - i64::from(self.origin_y)) as f64 * self.scale).floor();
-        let right = ((i64::from(at[0]) + i64::from(size[0]) - i64::from(self.origin_x)) as f64 * self.scale).ceil();
-        let bottom = ((i64::from(at[1]) + i64::from(size[1]) - i64::from(self.origin_y)) as f64 * self.scale).ceil();
+        let right =
+            ((i64::from(at[0]) + i64::from(size[0]) - i64::from(self.origin_x)) as f64 * self.scale).ceil();
+        let bottom =
+            ((i64::from(at[1]) + i64::from(size[1]) - i64::from(self.origin_y)) as f64 * self.scale).ceil();
         let fits = |v: f64| v.is_finite() && v >= f64::from(i32::MIN) && v <= f64::from(i32::MAX);
         if !fits(left)
             || !fits(top)
@@ -375,14 +389,23 @@ impl CaptureLayout {
         {
             return None;
         }
-        Some(([left as i32, top as i32], [(right - left) as u32, (bottom - top) as u32]))
+        Some((
+            [left as i32, top as i32],
+            [(right - left) as u32, (bottom - top) as u32],
+        ))
     }
 }
 
 // --- events -------------------------------------------------------------------
 
 /// Events that mean the screen may have changed.
-const WAKE_EVENTS: &[&str] = &["activewindowv2", "openwindow", "closewindow", "windowtitlev2", "workspacev2"];
+const WAKE_EVENTS: &[&str] = &[
+    "activewindowv2",
+    "openwindow",
+    "closewindow",
+    "windowtitlev2",
+    "workspacev2",
+];
 
 /// A reader on `.socket2.sock`. Events are wake-ups only, never evidence:
 /// the runtime re-reads the screen after one. Hyprland drops a client that
@@ -441,12 +464,21 @@ mod tests {
     fn splits_batch_replies() {
         assert_eq!(split_batch_reply("ok\n\n\nok"), vec!["ok", "ok"]);
         assert_eq!(split_batch_reply(""), Vec::<String>::new());
-        let o = BatchOutcome { replies: split_batch_reply("ok\n\n\nerror: gone\n"), expected: 2 };
+        let o = BatchOutcome {
+            replies: split_batch_reply("ok\n\n\nerror: gone\n"),
+            expected: 2,
+        };
         assert!(o.complete() && !o.all_ok() && !o.none_ran());
         assert_eq!(o.confirmed(), 1);
-        let short = BatchOutcome { replies: split_batch_reply("ok"), expected: 3 };
+        let short = BatchOutcome {
+            replies: split_batch_reply("ok"),
+            expected: 3,
+        };
         assert!(!short.complete() && !short.all_ok());
-        let refused = BatchOutcome { replies: split_batch_reply("error: a\n\n\nerror: b"), expected: 2 };
+        let refused = BatchOutcome {
+            replies: split_batch_reply("error: a\n\n\nerror: b"),
+            expected: 2,
+        };
         assert!(refused.none_ran());
     }
 
@@ -460,8 +492,18 @@ mod tests {
     #[test]
     fn builds_batch_requests() {
         let ds = [
-            Dispatch::SendKeyState { mods: "".into(), key: "a".into(), state: KeyState::Down, window: "address:0x42".into() },
-            Dispatch::SendKeyState { mods: "".into(), key: "a".into(), state: KeyState::Up, window: "address:0x42".into() },
+            Dispatch::SendKeyState {
+                mods: "".into(),
+                key: "a".into(),
+                state: KeyState::Down,
+                window: "address:0x42".into(),
+            },
+            Dispatch::SendKeyState {
+                mods: "".into(),
+                key: "a".into(),
+                state: KeyState::Up,
+                window: "address:0x42".into(),
+            },
         ];
         assert_eq!(
             batch_request(Provider::Lua, &ds).unwrap(),
@@ -473,8 +515,14 @@ mod tests {
             "[[BATCH]]dispatch sendkeystate , a, down, address:0x42"
         );
         // A `;` inside an argument can't split the batch.
-        let tricky = [Dispatch::Exec { cmd: "a ; b".into(), rule: None }];
-        assert_eq!(batch_request(Provider::Lua, &tricky).unwrap(), "[[BATCH]]dispatch hl.dsp.exec_cmd(\"a \\059 b\")");
+        let tricky = [Dispatch::Exec {
+            cmd: "a ; b".into(),
+            rule: None,
+        }];
+        assert_eq!(
+            batch_request(Provider::Lua, &tricky).unwrap(),
+            "[[BATCH]]dispatch hl.dsp.exec_cmd(\"a \\059 b\")"
+        );
         assert!(batch_request(Provider::Hyprlang, &tricky).is_err());
     }
 
@@ -507,7 +555,11 @@ mod tests {
         let out = batch_at(&path, Provider::Lua, &ds).unwrap();
         assert!(out.complete());
         assert_eq!(out.confirmed(), 2);
-        assert!(reqs.recv().unwrap().starts_with("[[BATCH]]dispatch hl.dsp.focus("));
+        assert!(
+            reqs.recv()
+                .unwrap()
+                .starts_with("[[BATCH]]dispatch hl.dsp.focus(")
+        );
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
@@ -522,7 +574,10 @@ mod tests {
         let ws = parse_clients(json);
         assert_eq!(ws.len(), 1);
         let w = &ws[0];
-        assert_eq!((w.pid, w.workspace, w.at, w.size), (112817, Some(3), Some([10, 20]), Some([300, 200])));
+        assert_eq!(
+            (w.pid, w.workspace, w.at, w.size),
+            (112817, Some(3), Some([10, 20]), Some([300, 200]))
+        );
         assert_eq!(w.stable_id.as_deref(), Some("18a2b"));
         assert_eq!(w.selector(), "address:0x1");
     }
@@ -534,13 +589,19 @@ mod tests {
     #[test]
     fn rebases_global_window_coordinates_to_capture_space() {
         let l = CaptureLayout::from_monitors(&[mon(0, 3747, 1440, 1.8), mon(1, 5667, 0, 2.0)]).unwrap();
-        assert_eq!(l.map_bounds([4714, 1494], [931, 1124]), Some(([1934, 2988], [1862, 2248])));
+        assert_eq!(
+            l.map_bounds([4714, 1494], [931, 1124]),
+            Some(([1934, 2988], [1862, 2248]))
+        );
     }
 
     #[test]
     fn negative_monitor_origins_and_scale_floor() {
         let l = CaptureLayout::from_monitors(&[mon(0, -1920, 0, 1.0), mon(1, 0, 0, 2.0)]).unwrap();
-        assert_eq!(l.map_bounds([-1800, 100], [600, 400]), Some(([240, 200], [1200, 800])));
+        assert_eq!(
+            l.map_bounds([-1800, 100], [600, 400]),
+            Some(([240, 200], [1200, 800]))
+        );
         let l = CaptureLayout::from_monitors(&[mon(0, 0, 0, 0.75)]).unwrap();
         assert_eq!(l.map_bounds([0, 0], [100, 100]), Some(([0, 0], [100, 100])));
         let l = CaptureLayout::from_monitors(&[mon(0, 0, 0, 1.25)]).unwrap();
@@ -556,7 +617,17 @@ mod tests {
             wayland_display_matches: m,
             modified: SystemTime::UNIX_EPOCH + Duration::from_secs(t),
         };
-        assert_eq!(select_instance(vec![c("match", true, 0), c("newer", false, 10)]).unwrap().signature, "match");
-        assert_eq!(select_instance(vec![c("older", false, 0), c("newer", false, 10)]).unwrap().signature, "newer");
+        assert_eq!(
+            select_instance(vec![c("match", true, 0), c("newer", false, 10)])
+                .unwrap()
+                .signature,
+            "match"
+        );
+        assert_eq!(
+            select_instance(vec![c("older", false, 0), c("newer", false, 10)])
+                .unwrap()
+                .signature,
+            "newer"
+        );
     }
 }

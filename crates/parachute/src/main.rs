@@ -5,7 +5,11 @@ use parachute_linux::LinuxBackend;
 use std::time::Instant;
 
 #[derive(Parser)]
-#[command(name = "parachute", version, about = "An open screen agent for Linux and Android")]
+#[command(
+    name = "parachute",
+    version,
+    about = "An open screen agent for Linux and Android"
+)]
 struct Cli {
     /// Where to act: this Linux desktop, or an Android phone reached over ADB
     #[arg(long, global = true, value_enum, default_value = "linux")]
@@ -92,43 +96,78 @@ fn main() -> Result<()> {
                 second.as_millis()
             );
         }
-        Cmd::Do { program, app, dry_run } => {
+        Cmd::Do {
+            program,
+            app,
+            dry_run,
+        } => {
             let src = match program.strip_prefix('@') {
                 Some(path) => std::fs::read_to_string(path)?,
                 None => program,
             };
-            let program = parachute_core::Program::parse(&src).map_err(|e| anyhow::anyhow!("invalid program: {e}"))?;
+            let program =
+                parachute_core::Program::parse(&src).map_err(|e| anyhow::anyhow!("invalid program: {e}"))?;
             let mut b = LinuxBackend::new(app)?;
             b.dry_run = dry_run;
             b.watch_files(program.files());
             let t = Instant::now();
             let mut session = parachute_core::Session::new(&program, b);
-            let result = session.run().map(|s| s).map_err(|f| serde_json::to_value(f).unwrap());
+            let result = session.run().map_err(|f| serde_json::to_value(f).unwrap());
             let ms = t.elapsed().as_millis();
             for l in &session.backend().log {
-                eprintln!("{:>6} ms  {:<28} {}  {}", l.at_ms, l.effect, if l.ok { "ok" } else { "FAILED" }, l.note);
+                eprintln!(
+                    "{:>6} ms  {:<28} {}  {}",
+                    l.at_ms,
+                    l.effect,
+                    if l.ok { "ok" } else { "FAILED" },
+                    l.note
+                );
             }
             match result {
                 Ok(stats) => {
                     println!("{}", serde_json::json!({"ok": true, "ms": ms, "stats": stats}));
                 }
                 Err(failure) => {
-                    println!("{}", serde_json::json!({"ok": false, "ms": ms, "failure": failure}));
+                    println!(
+                        "{}",
+                        serde_json::json!({"ok": false, "ms": ms, "failure": failure})
+                    );
                     eprintln!("--- window now ---");
                     eprint!("{}", view::render(session.backend().snapshot(), 120));
                     std::process::exit(1);
                 }
             }
         }
-        Cmd::Run { task, mode, model, yes, max_turns, verbose, json } => {
+        Cmd::Run {
+            task,
+            mode,
+            model,
+            yes,
+            max_turns,
+            verbose,
+            json,
+        } => {
             let mut platform = LinuxBackend::new(None)?;
-            run_task(&mut platform, &task, &mode, model.as_deref(), yes, max_turns, verbose, json)?;
+            run_task(
+                &mut platform,
+                &task,
+                &mode,
+                model.as_deref(),
+                yes,
+                max_turns,
+                verbose,
+                json,
+            )?;
         }
         Cmd::Terminal => parachute_linux::terminal::show()?,
         Cmd::Windows => {
             let b = LinuxBackend::new(None)?;
             for (app, title, states) in b.windows()? {
-                let active = if states.contains("active") { " [active]" } else { "" };
+                let active = if states.contains("active") {
+                    " [active]"
+                } else {
+                    ""
+                };
                 println!("{app:<28} {title:?}{active}");
             }
         }
@@ -147,7 +186,7 @@ fn run_task<P: parachute_core::agent::Platform>(
     verbose: bool,
     json: bool,
 ) -> Result<()> {
-    use parachute_core::agent::{self, Options, Mode, decider, model::HttpModel, policy};
+    use parachute_core::agent::{self, Mode, Options, decider, model::HttpModel, policy};
     let model = HttpModel::from_env(model)?;
     let mut jev = decider::Jev::from_env();
     let mut model_decider = decider::ModelDecider { model: &model };
@@ -169,14 +208,25 @@ fn run_task<P: parachute_core::agent::Platform>(
         &mut deny
     };
     let opts = Options {
-        mode: if mode == "step" { Mode::Step } else { Mode::Segments },
+        mode: if mode == "step" {
+            Mode::Step
+        } else {
+            Mode::Segments
+        },
         max_turns,
         verbose,
         ..Options::default()
     };
-    eprintln!("parachute: {} on {} (checker: {})", model.model, platform.platform(), decider.name());
-    let out = agent::run_task(platform, &model, decider, approver, &task, &opts, &mut |l| eprintln!("{l}"));
-    log_outcome(&task, &out);
+    eprintln!(
+        "parachute: {} on {} (checker: {})",
+        model.model,
+        platform.platform(),
+        decider.name()
+    );
+    let out = agent::run_task(platform, &model, decider, approver, task, &opts, &mut |l| {
+        eprintln!("{l}")
+    });
+    log_outcome(task, &out);
     if json {
         println!("{}", serde_json::to_string_pretty(&out)?);
     } else {
@@ -223,35 +273,66 @@ fn android(cmd: Cmd, serial: Option<&str>) -> Result<()> {
                 t2.elapsed().as_millis()
             );
         }
-        Cmd::Do { program, app: _, dry_run } => {
+        Cmd::Do {
+            program,
+            app: _,
+            dry_run,
+        } => {
             let src = match program.strip_prefix('@') {
                 Some(path) => std::fs::read_to_string(path)?,
                 None => program,
             };
-            let program = parachute_core::Program::parse(&src).map_err(|e| anyhow::anyhow!("invalid program: {e}"))?;
+            let program =
+                parachute_core::Program::parse(&src).map_err(|e| anyhow::anyhow!("invalid program: {e}"))?;
             b.dry_run = dry_run;
             let t = Instant::now();
             let mut session = parachute_core::Session::new(&program, b);
             let result = session.run().map_err(|f| serde_json::to_value(f).unwrap());
             let ms = t.elapsed().as_millis();
             for l in &session.backend().log {
-                eprintln!("{:>6} ms  {:<28} {}  {}", l.at_ms, l.effect, if l.ok { "ok" } else { "FAILED" }, l.note);
+                eprintln!(
+                    "{:>6} ms  {:<28} {}  {}",
+                    l.at_ms,
+                    l.effect,
+                    if l.ok { "ok" } else { "FAILED" },
+                    l.note
+                );
             }
             match result {
                 Ok(stats) => println!("{}", serde_json::json!({"ok": true, "ms": ms, "stats": stats})),
                 Err(failure) => {
-                    println!("{}", serde_json::json!({"ok": false, "ms": ms, "failure": failure}));
+                    println!(
+                        "{}",
+                        serde_json::json!({"ok": false, "ms": ms, "failure": failure})
+                    );
                     eprintln!("--- screen now ---");
                     eprint!("{}", view::render(session.backend().snapshot(), 120));
                     std::process::exit(1);
                 }
             }
         }
-        Cmd::Run { task, mode, model, yes, max_turns, verbose, json } => {
+        Cmd::Run {
+            task,
+            mode,
+            model,
+            yes,
+            max_turns,
+            verbose,
+            json,
+        } => {
             if let Some(e) = &b.read_error {
                 anyhow::bail!("cannot read the screen of {serial}: {e}");
             }
-            run_task(&mut b, &task, &mode, model.as_deref(), yes, max_turns, verbose, json)?;
+            run_task(
+                &mut b,
+                &task,
+                &mode,
+                model.as_deref(),
+                yes,
+                max_turns,
+                verbose,
+                json,
+            )?;
         }
         Cmd::Windows => {
             // A phone shows one app at a time; list what can be opened instead.
@@ -278,14 +359,20 @@ impl parachute_core::agent::policy::Approver for TtyApprover {
 
 /// Append one JSON line per task to ~/.local/state/parachute/runs.jsonl.
 fn log_outcome(task: &str, out: &parachute_core::agent::Outcome) {
-    let Some(home) = std::env::var_os("HOME") else { return };
+    let Some(home) = std::env::var_os("HOME") else {
+        return;
+    };
     let dir = std::path::PathBuf::from(home).join(".local/state/parachute");
     if std::fs::create_dir_all(&dir).is_err() {
         return;
     }
     let line = serde_json::json!({"task": task, "outcome": out}).to_string();
     use std::io::Write;
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("runs.jsonl")) {
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("runs.jsonl"))
+    {
         let _ = writeln!(f, "{line}");
     }
 }

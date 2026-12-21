@@ -4,8 +4,16 @@ use crate::Ui;
 
 /// States worth showing. `enabled` is the common case, so we show `disabled` instead.
 const SHOWN: &[&str] = &[
-    "focused", "checked", "selected", "expanded", "editable", "pressed", "active", "modal",
-    "scrollable", "password",
+    "focused",
+    "checked",
+    "selected",
+    "expanded",
+    "editable",
+    "pressed",
+    "active",
+    "modal",
+    "scrollable",
+    "password",
 ];
 
 pub fn render(ui: &Ui, limit: usize) -> String {
