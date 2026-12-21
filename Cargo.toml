@@ -9,7 +9,6 @@ license = "Apache-2.0"
 repository = "https://github.com/mutex-solutions/parachute"
 rust-version = "1.90"
 authors = ["Mutex Solutions"]
-homepage = "https://github.com/mutex-solutions/parachute"
 
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }

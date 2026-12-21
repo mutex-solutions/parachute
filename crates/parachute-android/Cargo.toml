@@ -7,7 +7,6 @@ license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 authors.workspace = true
-homepage.workspace = true
 
 [lib]
 # rlib for the CLI on a computer (host mode); cdylib is libparachute_android.so inside the APK.
