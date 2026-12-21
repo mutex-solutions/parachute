@@ -13,10 +13,17 @@ pub fn render(ui: &Ui, limit: usize) -> String {
         return "(accessibility tree unavailable)\n".into();
     }
     match &ui.window {
-        Some(w) => match &ui.app {
-            Some(a) => out.push_str(&format!("window {} app {}\n", quote(w), quote(a))),
-            None => out.push_str(&format!("window {}\n", quote(w))),
-        },
+        Some(w) => {
+            out.push_str(&format!("window {}", quote(w)));
+            if let Some(a) = &ui.app {
+                out.push_str(&format!(" app {}", quote(a)));
+            }
+            if let Some(c) = ui.context.as_deref().filter(|c| !c.is_empty()) {
+                out.push(' ');
+                out.push_str(c);
+            }
+            out.push('\n');
+        }
         None => out.push_str("(no focused window)\n"),
     }
     for node in ui.nodes.iter().take(limit) {

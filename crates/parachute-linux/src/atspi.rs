@@ -1,3 +1,10 @@
+// SPDX-License-Identifier: Apache-2.0 AND MIT
+// Parachute's AT-SPI client. matching_window, kept_beside_window,
+// is_window_role and their tests, and the placeholder-text rule, are adapted
+// from agent-sh/computer-use-linux 7767c18 (src/atspi_tree.rs,
+// src/tree_encoding.rs), Copyright (c) 2026 Avi Fenesh, MIT.
+// See NOTICE at the repository root.
+
 //! A small AT-SPI client over zbus. Reads the active window as a pruned
 //! `parachute_core::Ui` and performs semantic actions on its nodes.
 //!
@@ -7,6 +14,9 @@ use anyhow::{Context, Result, anyhow};
 use futures_util::future::join_all;
 use parachute_core::{Node, Ui};
 use std::collections::{BTreeSet, HashMap};
+use std::sync::Mutex;
+use std::time::Duration;
+use tokio::time::{Instant, timeout_at};
 use zbus::zvariant::{OwnedObjectPath, OwnedValue};
 use zbus::{Connection, Proxy};
 
@@ -90,6 +100,93 @@ pub struct Atspi {
     refs: HashMap<u64, ObjRef>,
     next_id: u64,
     pub max_nodes: usize,
+    /// How long one snapshot may take; the walk stops there and keeps what it read.
+    pub deadline: Duration,
+    /// Bus name -> process id (0 = unknown). Unique bus names are never
+    /// reused within a bus's lifetime, so entries never go stale.
+    pids: Mutex<HashMap<String, u32>>,
+}
+
+/// The window chosen for a snapshot.
+pub struct Picked {
+    pub app: String,
+    pub title: String,
+    /// The window itself, first, then what Chromium hangs beside it
+    /// (popups, menus, dialogs) under the same app root.
+    pub roots: Vec<ObjRef>,
+}
+
+/// U+FFFC, the character AT-SPI text uses for each embedded child object.
+const OBJECT_REPLACEMENT: char = '\u{fffc}';
+
+/// Text with the embedded-object placeholders removed; empty if that is all
+/// it was (a container's placeholder, not readable copy).
+fn readable_text(text: &str) -> String {
+    if text.chars().all(|c| c == OBJECT_REPLACEMENT || c.is_whitespace()) {
+        return String::new();
+    }
+    if text.contains(OBJECT_REPLACEMENT) { text.replace(OBJECT_REPLACEMENT, "") } else { text.to_string() }
+}
+
+/// Which app-root children (`(role, name)`) stay when `chosen` is the
+/// targeted window: it, and every child that is not another named frame.
+fn kept_beside_window(children: &[(String, Option<String>)], chosen: usize) -> Vec<bool> {
+    children
+        .iter()
+        .enumerate()
+        .map(|(index, (role, name))| {
+            index == chosen || role != "frame" || name.as_deref().is_none_or(|name| name.trim().is_empty())
+        })
+        .collect()
+}
+
+fn is_window_role(role: &str) -> bool {
+    matches!(role, "frame" | "window" | "dialog" | "file chooser")
+}
+
+/// Index of the one window among an app root's children (`(role, name)`)
+/// that `title` names, when the root has at least two windows. An exact name
+/// wins, then a case-insensitive one, then the one name that contains
+/// `title`, ignoring case. A tie at the first rule that matches returns
+/// `None`. With no match at all, the longest name that `title` starts with,
+/// followed by a decoration (` (...)`, ` - ...` or ` — ...`), wins: the
+/// compositor title "PlanetScale - Chromium (Profile 1)" decorates the
+/// AT-SPI frame name "PlanetScale - Chromium".
+fn matching_window(children: &[(String, Option<String>)], title: &str) -> Option<usize> {
+    let windows: Vec<(usize, &str)> = children
+        .iter()
+        .enumerate()
+        .filter(|(_, (role, _))| is_window_role(role))
+        .map(|(index, (_, name))| (index, name.as_deref().unwrap_or_default().trim()))
+        .collect();
+    if windows.len() < 2 {
+        return None;
+    }
+    let title = title.trim();
+    let lowered = title.to_lowercase();
+    let rules: [&dyn Fn(&str) -> bool; 3] = [
+        &|name| name == title,
+        &|name| name.to_lowercase() == lowered,
+        &|name| name.to_lowercase().contains(&lowered),
+    ];
+    for rule in rules {
+        let mut matches = windows.iter().filter(|(_, name)| rule(name));
+        if let Some((index, _)) = matches.next() {
+            return matches.next().is_none().then_some(*index);
+        }
+    }
+    let decorated = |name: &str| {
+        let name = name.to_lowercase();
+        !name.is_empty()
+            && lowered.strip_prefix(&name).is_some_and(|rest| {
+                rest.starts_with(" (") || rest.starts_with(" - ") || rest.starts_with(" \u{2014} ")
+            })
+    };
+    let decorated_matches = windows.iter().filter(|(_, name)| decorated(name));
+    let longest = decorated_matches.clone().map(|(_, name)| name.len()).max()?;
+    let mut longest_matches = decorated_matches.filter(|(_, name)| name.len() == longest);
+    let (index, _) = longest_matches.next()?;
+    longest_matches.next().is_none().then_some(*index)
 }
 
 async fn a11y_connection() -> Result<Connection> {
@@ -115,6 +212,8 @@ impl Atspi {
             refs: HashMap::new(),
             next_id: 1,
             max_nodes: 600,
+            deadline: Duration::from_secs(2),
+            pids: Mutex::new(HashMap::new()),
         })
     }
 
@@ -196,7 +295,9 @@ impl Atspi {
                 }
             }
         }
-        Some(Raw { obj, name: name.unwrap_or_default(), role, states, children, interfaces, value })
+        let value = readable_text(&value);
+        let name = readable_text(&name.unwrap_or_default());
+        Some(Raw { obj, name, role, states, children, interfaces, value })
     }
 
     /// Top-level apps: (name, root object).
@@ -232,32 +333,101 @@ impl Atspi {
     }
 
     async fn pid_of(&self, bus: &str) -> Option<u32> {
+        if let Some(p) = self.pids.lock().unwrap().get(bus) {
+            return (*p != 0).then_some(*p);
+        }
         let dbus = zbus::fdo::DBusProxy::new(&self.conn).await.ok()?;
         let name = zbus::names::BusName::try_from(bus.to_string()).ok()?;
-        dbus.get_connection_unix_process_id(name).await.ok()
+        let pid = dbus.get_connection_unix_process_id(name).await.unwrap_or(0);
+        self.pids.lock().unwrap().insert(bus.to_string(), pid);
+        (pid != 0).then_some(pid)
+    }
+
+    async fn name_of(&self, obj: &ObjRef) -> Option<String> {
+        self.proxy(obj, ACC).await.ok()?.get_property::<String>("Name").await.ok()
+    }
+
+    /// The compositor's active window, found PID first: the app root whose
+    /// bus belongs to the window's process (one cached PID lookup per bus),
+    /// then the frame whose name matches the title among that app's windows.
+    /// A Flatpak app registers through a proxy whose PID is not the window's,
+    /// so with no PID match the app name is matched against the window class.
+    /// A window with no app root at all is never widened to another app.
+    async fn pick_hypr(&self, hw: &crate::hypr::Window) -> Result<Option<Picked>> {
+        let registry = ObjRef { bus: REGISTRY.into(), path: ROOT.into() };
+        let roots = self.children(&registry).await?;
+        let pids = join_all(roots.iter().map(|r| self.pid_of(&r.bus))).await;
+        let mut apps: Vec<ObjRef> = roots
+            .iter()
+            .zip(&pids)
+            .filter(|(_, p)| **p == Some(hw.pid))
+            .map(|(r, _)| r.clone())
+            .collect();
+        if apps.is_empty() && !hw.class.is_empty() {
+            let class = hw.class.to_lowercase();
+            let names = join_all(roots.iter().map(|r| self.name_of(r))).await;
+            apps = roots
+                .iter()
+                .zip(names)
+                .filter(|(_, n)| {
+                    n.as_deref().is_some_and(|n| {
+                        let n = n.to_lowercase();
+                        !n.is_empty() && (n == class || class.ends_with(&format!(".{n}")) || class.contains(&n))
+                    })
+                })
+                .map(|(r, _)| r.clone())
+                .collect();
+        }
+        let Some(first) = apps.first() else { return Ok(None) };
+        let app = self.name_of(first).await.unwrap_or_else(|| hw.class.clone());
+        // The app's top-level children, with role and name.
+        let mut children = Vec::new();
+        for a in &apps {
+            children.extend(self.children(a).await.unwrap_or_default());
+        }
+        let raws = join_all(children.iter().cloned().map(|c| self.raw(c, false))).await;
+        let mut labels = Vec::new();
+        let mut objs = Vec::new();
+        let mut states = Vec::new();
+        for r in raws.into_iter().flatten() {
+            labels.push((r.role.clone(), Some(r.name.clone())));
+            objs.push(r.obj);
+            states.push(r.states);
+        }
+        let windows: Vec<usize> = (0..labels.len()).filter(|i| is_window_role(&labels[*i].0)).collect();
+        let chosen = match windows.len() {
+            0 => return Ok(None),
+            1 => Some(windows[0]),
+            _ => matching_window(&labels, &hw.title)
+                .or_else(|| {
+                    let active: Vec<usize> = windows.iter().copied().filter(|i| states[*i].contains("active")).collect();
+                    (active.len() == 1).then(|| active[0])
+                }),
+        };
+        let roots: Vec<ObjRef> = match chosen {
+            Some(c) => {
+                let keep = kept_beside_window(&labels, c);
+                std::iter::once(objs[c].clone())
+                    .chain(objs.iter().enumerate().filter(|(i, _)| *i != c && keep[*i]).map(|(_, o)| o.clone()))
+                    .collect()
+            }
+            // Several windows and none matches: keep them all, as CUL does.
+            None => windows.iter().map(|i| objs[*i].clone()).collect(),
+        };
+        Ok(Some(Picked { app, title: hw.title.clone(), roots }))
     }
 
     /// The window to work in. On Hyprland, the compositor says which window is
     /// active (AT-SPI has no focus there); elsewhere the AT-SPI `active` state does.
     /// With `app`, the newest showing window of that app.
-    pub async fn pick_window(&self, app: Option<&str>) -> Result<Option<(String, String, ObjRef)>> {
-        let wins = self.windows().await?;
-        let want = |a: &str| app.is_none_or(|x| a.eq_ignore_ascii_case(x) || a.to_lowercase().contains(&x.to_lowercase()));
+    pub async fn pick_window(&self, app: Option<&str>) -> Result<Option<Picked>> {
         if app.is_none() {
             if let Some(hw) = crate::hypr::active_window() {
-                // Match by title first, then by process id.
-                if let Some((a, t, _, o)) = wins.iter().find(|(_, t, _, _)| *t == hw.title) {
-                    return Ok(Some((a.clone(), t.clone(), o.clone())));
-                }
-                for (a, t, _, o) in &wins {
-                    if self.pid_of(&o.bus).await == Some(hw.pid) {
-                        return Ok(Some((a.clone(), t.clone(), o.clone())));
-                    }
-                }
-                // Active window has no accessibility tree (a terminal, a game...).
-                return Ok(None);
+                return self.pick_hypr(&hw).await;
             }
         }
+        let wins = self.windows().await?;
+        let want = |a: &str| app.is_none_or(|x| a.eq_ignore_ascii_case(x) || a.to_lowercase().contains(&x.to_lowercase()));
         let active = wins.iter().find(|(a, _, s, _)| want(a) && s.contains("active"));
         let chosen = active.or_else(|| {
             if app.is_some() {
@@ -267,7 +437,7 @@ impl Atspi {
                 None
             }
         });
-        Ok(chosen.map(|(a, t, _, o)| (a.clone(), t.clone(), o.clone())))
+        Ok(chosen.map(|(a, t, _, o)| Picked { app: a.clone(), title: t.clone(), roots: vec![o.clone()] }))
     }
 
     fn id_for(&mut self, obj: &ObjRef) -> u64 {
@@ -287,7 +457,11 @@ impl Atspi {
 
     /// Walk a window breadth-first, one batch of calls per level, and prune.
     pub async fn snapshot(&mut self, app: Option<&str>) -> Result<(Ui, Option<String>)> {
-        let Some((app_name, title, win)) = self.pick_window(app).await? else {
+        let deadline = Instant::now() + self.deadline;
+        let picked = timeout_at(deadline, self.pick_window(app))
+            .await
+            .map_err(|_| anyhow!("no answer from the accessibility bus within {:?}", self.deadline))??;
+        let Some(Picked { app: app_name, title, roots }) = picked else {
             if let Some(hw) = crate::hypr::active_window() {
                 // A window without an accessibility tree, e.g. a terminal.
                 let ui = Ui { window: Some(hw.title.clone()), app: Some(hw.class.clone()), ..Ui::default() };
@@ -298,19 +472,35 @@ impl Atspi {
         // Fetch breadth-first (one batch of calls per level), then print depth-first.
         // Each entry: (raw, depth among shown ancestors, nearest shown ancestor).
         let mut order: Vec<(Raw, u16, Option<usize>)> = Vec::new();
-        let mut level: Vec<(ObjRef, u16, bool, Option<usize>)> = vec![(win, 0, true, None)];
+        // Only the window itself counts as a root; what sits beside it must be showing.
+        let mut level: Vec<(ObjRef, u16, bool, Option<usize>)> =
+            roots.into_iter().enumerate().map(|(i, r)| (r, 0, i == 0, None)).collect();
         let mut budget = 4000usize; // objects visited, shown or not
+        let mut truncated = false;
         let this: &Self = self;
         while !level.is_empty() && budget > 0 {
+            if Instant::now() >= deadline {
+                truncated = true;
+                break;
+            }
             let take = level.len().min(budget);
             budget -= take;
+            // Each read has the snapshot's deadline, so one hung app costs at
+            // most that, and the reads that did answer are kept.
             let raws = join_all(level.drain(..take).map(|(o, d, root, parent)| async move {
-                (this.raw(o, true).await, d, root, parent)
+                (timeout_at(deadline, this.raw(o, true)).await, d, root, parent)
             }))
             .await;
             let mut next = Vec::new();
             for (raw, depth, is_root, parent) in raws {
-                let Some(raw) = raw else { continue };
+                let raw = match raw {
+                    Ok(Some(r)) => r,
+                    Ok(None) => continue,
+                    Err(_) => {
+                        truncated = true;
+                        continue;
+                    }
+                };
                 if std::env::var_os("PARACHUTE_DEBUG").is_some() {
                     eprintln!("d{depth} {} {:?} kids={} {:?}", raw.role, raw.name, raw.children.len(), raw.states.iter().filter(|s| matches!(s.as_str(), "showing"|"visible"|"editable")).collect::<Vec<_>>());
                 }
@@ -370,7 +560,16 @@ impl Atspi {
             nodes.push(Node { id, role, name: raw.name.trim().to_string(), value, states, depth });
         }
         Ok((
-            Ui { window: Some(title), app: None, focus, nodes, unavailable: false, files: BTreeSet::new(), terminal: None },
+            Ui {
+                window: Some(title),
+                app: None,
+                focus,
+                nodes,
+                unavailable: false,
+                files: BTreeSet::new(),
+                terminal: None,
+                context: truncated.then(|| format!("(tree cut off after {} ms)", self.deadline.as_millis())),
+            },
             Some(app_name),
         ))
     }
@@ -399,6 +598,18 @@ impl Atspi {
         Ok(p.call("SetTextContents", &(text,)).await?)
     }
 
+    /// `SetTextContents`, then read the text back for up to 1 s. Errors if
+    /// the call failed or the toolkit answered false.
+    pub async fn set_text_verified(&self, obj: &ObjRef, text: &str) -> Result<crate::atspi_verify::Outcome> {
+        if !self.set_text(obj, text).await? {
+            anyhow::bail!("EditableText rejected the new contents");
+        }
+        let acc = self.proxy(obj, ACC).await?;
+        let role: String = acc.call("GetRoleName", &()).await.unwrap_or_default();
+        let t = self.proxy(obj, "org.a11y.atspi.Text").await?;
+        Ok(crate::atspi_verify::verify(&t, role == "password text", text).await)
+    }
+
     /// Key events through AT-SPI's device controller. Works on X11 and on
     /// compositors that implement it; the caller verifies the effect anyway.
     pub async fn generate_key(&self, keysym: u32, kind: u32) -> Result<()> {
@@ -417,3 +628,66 @@ impl Atspi {
 
 #[allow(dead_code)]
 fn _unused(_: OwnedValue) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn app_children(children: &[(&str, &str)]) -> Vec<(String, Option<String>)> {
+        children.iter().map(|(role, name)| (role.to_string(), Some(name.to_string()))).collect()
+    }
+
+    #[test]
+    fn a_window_title_picks_one_of_several_app_windows() {
+        let chromium = app_children(&[("frame", "GitHub - Chromium"), ("frame", "PlanetScale - Chromium"), ("menu", "")]);
+        assert_eq!(matching_window(&chromium, "PlanetScale - Chromium"), Some(1));
+        assert_eq!(matching_window(&chromium, "planetscale - chromium"), Some(1));
+        assert_eq!(matching_window(&chromium, "PlanetScale"), Some(1));
+        assert_eq!(matching_window(&chromium, "Chromium"), None);
+        assert_eq!(matching_window(&chromium, "Gmail"), None);
+    }
+
+    #[test]
+    fn a_decorated_compositor_title_picks_the_frame_it_decorates() {
+        let chromium = app_children(&[("frame", "GitHub - Chromium"), ("frame", "PlanetScale - Chromium")]);
+        assert_eq!(matching_window(&chromium, "PlanetScale - Chromium (Profile 1)"), Some(1));
+        let nested = app_children(&[("frame", "Docs"), ("frame", "Docs - Settings")]);
+        assert_eq!(matching_window(&nested, "Docs - Settings (Profile 1)"), Some(1));
+        let generic = app_children(&[("frame", "Settings"), ("frame", "Mail")]);
+        assert_eq!(matching_window(&generic, "Docs - Settings (Profile 1)"), None);
+        assert_eq!(matching_window(&generic, "Mailbox"), None);
+    }
+
+    #[test]
+    fn an_exact_window_name_wins_over_a_substring_match() {
+        let windows = app_children(&[("frame", "Docs"), ("frame", "Docs - Settings")]);
+        assert_eq!(matching_window(&windows, "Docs"), Some(0));
+    }
+
+    #[test]
+    fn narrowing_keeps_popups_and_dialogs_beside_the_window() {
+        let chromium = app_children(&[
+            ("frame", "GitHub - Chromium"),
+            ("frame", "PlanetScale - Chromium"),
+            ("window", ""),
+            ("dialog", "Open File"),
+            ("menu", ""),
+        ]);
+        let chosen = matching_window(&chromium, "PlanetScale").unwrap();
+        assert_eq!(kept_beside_window(&chromium, chosen), [false, true, true, true, true]);
+    }
+
+    #[test]
+    fn one_window_is_never_narrowed() {
+        let single = app_children(&[("frame", "PlanetScale - Chromium"), ("menu", "")]);
+        assert_eq!(matching_window(&single, "PlanetScale"), None);
+    }
+
+    #[test]
+    fn placeholder_text_is_dropped() {
+        assert_eq!(readable_text("\u{fffc}\u{fffc} \n\u{fffc}"), "");
+        assert_eq!(readable_text("Price \u{fffc}$5"), "Price $5");
+        assert_eq!(readable_text("plain"), "plain");
+        assert_eq!(readable_text(""), "");
+    }
+}

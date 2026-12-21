@@ -81,19 +81,80 @@ fn spawn_detached(cmd: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// One shell word, for a command line the compositor runs through its shell.
+fn sh_quote(arg: &str) -> String {
+    if !arg.is_empty() && arg.chars().all(|c| c.is_ascii_alphanumeric() || "-_./=:@%+,".contains(c)) {
+        return arg.to_string();
+    }
+    format!("'{}'", arg.replace('\'', "'\\''"))
+}
+
+/// On Hyprland, launch through the compositor's `exec` (typed, Lua-escaped)
+/// instead of spawning ourselves, when that is the better route:
+/// - our environment lacks the session's `WAYLAND_DISPLAY` (run from SSH, a
+///   systemd unit or another seat), so a child of ours would not reach the
+///   desktop, while the compositor's child inherits the session; or
+/// - uwsm is missing, so there is no session-aware spawner to use.
+///
+/// `PARACHUTE_HYPR_EXEC=1` forces it. With uwsm and a desktop environment
+/// (Omarchy's normal case) uwsm stays the default: it gives the app its own
+/// systemd scope, as Omarchy's own launcher does.
+fn use_hypr_exec() -> bool {
+    if !crate::hypr::detected() {
+        return false;
+    }
+    if std::env::var("PARACHUTE_HYPR_EXEC").is_ok_and(|v| v == "1") {
+        return true;
+    }
+    std::env::var_os("WAYLAND_DISPLAY").is_none() || !which("uwsm")
+}
+
+fn hypr_exec(argv: &[String]) -> Result<()> {
+    let cmd = argv.iter().map(|a| sh_quote(a)).collect::<Vec<_>>().join(" ");
+    crate::hypr::dispatch(&crate::hypr_lua::Dispatch::Exec { cmd, rule: None })
+}
+
+/// The command the compositor should run for a desktop entry id.
+fn entry_command(id: &str) -> Vec<String> {
+    if which("uwsm") {
+        vec!["uwsm".into(), "app".into(), "--".into(), format!("{id}.desktop")]
+    } else if which("gtk-launch") {
+        vec!["gtk-launch".into(), id.into()]
+    } else {
+        vec!["gio".into(), "launch".into(), desktop_path(id).unwrap_or_else(|| format!("{id}.desktop"))]
+    }
+}
+
+fn desktop_path(id: &str) -> Option<String> {
+    dirs().into_iter().map(|d| d.join(format!("{id}.desktop"))).find(|p| p.is_file()).map(|p| p.to_string_lossy().into_owned())
+}
+
 fn which(prog: &str) -> bool {
     std::env::var("PATH").unwrap_or_default().split(':').any(|d| std::path::Path::new(d).join(prog).is_file())
 }
 
 pub fn open(target: &str) -> Result<String> {
     let id = find(target);
+    let exec = use_hypr_exec();
     if let Some(cmd) = override_for(target, id.as_deref()) {
+        if exec {
+            let mut argv = cmd.clone();
+            if which("uwsm") {
+                argv = ["uwsm", "app", "--"].into_iter().map(String::from).chain(argv).collect();
+            }
+            hypr_exec(&argv)?;
+            return Ok(format!("{} (launch.json, hyprland exec)", cmd[0]));
+        }
         spawn_detached(&cmd)?;
         return Ok(format!("{} (launch.json)", cmd[0]));
     }
     let Some(id) = id else {
         bail!("no installed app matches {target:?}");
     };
+    if exec {
+        hypr_exec(&entry_command(&id))?;
+        return Ok(format!("{id} (hyprland exec)"));
+    }
     if crate::hypr::detected() && which("uwsm") {
         spawn_detached(&[format!("{id}.desktop")])?;
         return Ok(id);
@@ -116,5 +177,20 @@ pub fn open(target: &str) -> Result<String> {
                 .unwrap_or(false);
             if ok { Ok(id) } else { bail!("could not launch {id}") }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quotes_shell_words() {
+        assert_eq!(sh_quote("org.gnome.TextEditor.desktop"), "org.gnome.TextEditor.desktop");
+        assert_eq!(sh_quote("--user-data-dir=/x"), "--user-data-dir=/x");
+        assert_eq!(sh_quote("a b"), "'a b'");
+        assert_eq!(sh_quote("it's"), "'it'\\''s'");
+        assert_eq!(sh_quote("$(rm -rf ~)"), "'$(rm -rf ~)'");
+        assert_eq!(sh_quote(""), "''");
     }
 }

@@ -1,9 +1,12 @@
 //! Linux backend for Parachute.
 pub mod atspi;
+pub mod atspi_verify;
 pub mod hypr;
+pub mod hypr_lua;
 pub mod input;
 pub mod launch;
 pub mod mutter;
+pub mod term_context;
 pub mod terminal;
 
 use anyhow::Result;
@@ -39,6 +42,8 @@ pub struct LinuxBackend {
     files: Vec<String>,
     pub log: Vec<Logged>,
     pub dry_run: bool,
+    /// Hyprland's event socket: wakes `advance` early when windows change.
+    events: Option<hypr::Events>,
 }
 
 fn expand(path: &str) -> PathBuf {
@@ -83,7 +88,10 @@ fn keysym(key: &str) -> Option<u32> {
 impl LinuxBackend {
     pub fn new(app: Option<String>) -> Result<Self> {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
-        let atspi = rt.block_on(Atspi::connect())?;
+        let mut atspi = rt.block_on(Atspi::connect())?;
+        if let Some(ms) = std::env::var("PARACHUTE_TREE_DEADLINE_MS").ok().and_then(|v| v.parse().ok()) {
+            atspi.deadline = Duration::from_millis(ms);
+        }
         let mut b = Self {
             rt,
             atspi,
@@ -99,6 +107,7 @@ impl LinuxBackend {
             files: Vec::new(),
             log: Vec::new(),
             dry_run: false,
+            events: hypr::Events::open(),
         };
         b.refresh();
         Ok(b)
@@ -261,17 +270,26 @@ impl LinuxBackend {
                 let r = match action {
                     Action::Click => self.rt.block_on(self.atspi.do_click(&obj)).map(|_| "DoAction".to_string()),
                     Action::Focus => self.rt.block_on(self.atspi.grab_focus(&obj)).map(|_| "GrabFocus".to_string()),
-                    Action::SetValue(text) => match self.rt.block_on(self.atspi.set_text(&obj, text)) {
-                        Ok(_) => Ok("SetTextContents".to_string()),
-                        Err(_) => {
-                            // No EditableText: focus, select all, type.
-                            let _ = self.rt.block_on(self.atspi.grab_focus(&obj));
-                            std::thread::sleep(Duration::from_millis(60));
-                            self.press("Ctrl+A")
-                                .and_then(|_| if text.is_empty() { self.press("Delete") } else { self.type_text(text) })
-                                .map(|how| format!("focus + select all + {how}"))
-                        }
-                    },
+                    Action::SetValue(text) => {
+                        use atspi_verify::Outcome;
+                        let why = match self.rt.block_on(self.atspi.set_text_verified(&obj, text)) {
+                            Ok(Outcome::Verified) => return Ok("SetTextContents, read back".to_string()),
+                            Ok(Outcome::PasswordUnverifiable) => {
+                                return Ok("SetTextContents (password, not read back)".to_string());
+                            }
+                            Ok(o @ (Outcome::ReadbackFailed | Outcome::ReadbackTimedOut)) => {
+                                return Ok(format!("SetTextContents ({o:?}, not verified)"));
+                            }
+                            Ok(Outcome::MismatchAfterDeadline) => "SetTextContents did not take within 1 s".to_string(),
+                            Err(e) => format!("{e:#}"),
+                        };
+                        // No EditableText, or it did not take: focus, select all, type.
+                        let _ = self.rt.block_on(self.atspi.grab_focus(&obj));
+                        std::thread::sleep(Duration::from_millis(60));
+                        self.press("Ctrl+A")
+                            .and_then(|_| if text.is_empty() { self.press("Delete") } else { self.type_text(text) })
+                            .map(|how| format!("{why}; focus + select all + {how}"))
+                    }
                 };
                 // A failed call is not proof nothing happened; the runtime re-reads anyway.
                 r.map_err(|e| (DispatchError::Denied, format!("{e:#}")))
@@ -305,7 +323,16 @@ impl Backend for LinuxBackend {
     }
 
     fn refresh(&mut self) {
-        let snap = self.rt.block_on(self.atspi.snapshot(self.app.as_deref()));
+        // Events up to now are covered by this read.
+        if let Some(ev) = &self.events {
+            ev.clear();
+        }
+        // The walk has its own deadline; this one bounds the whole read.
+        let hard = self.atspi.deadline + Duration::from_secs(1);
+        let snap = self
+            .rt
+            .block_on(async { tokio::time::timeout(hard, self.atspi.snapshot(self.app.as_deref())).await })
+            .unwrap_or_else(|_| Err(anyhow::anyhow!("snapshot timed out")));
         let mut ui = match snap {
             Ok((mut ui, app)) => {
                 ui.app = app.clone();
@@ -316,6 +343,14 @@ impl Backend for LinuxBackend {
             }
             Err(_) => Ui { unavailable: true, ..Ui::default() },
         };
+        if self.app.is_none() {
+            if let Some(note) = active_terminal_note(&ui) {
+                ui.context = Some(match ui.context.take() {
+                    Some(c) => format!("{note} {c}"),
+                    None => note,
+                });
+            }
+        }
         ui.terminal = terminal::capture(60);
         ui.files = self
             .files
@@ -337,7 +372,20 @@ impl Backend for LinuxBackend {
     fn advance(&mut self, until: u64) {
         let real = self.real_ms();
         if until > real {
-            std::thread::sleep(Duration::from_millis(until - real));
+            let wait = Duration::from_millis(until - real);
+            let woke = match &self.events {
+                Some(ev) => ev.wait(wait),
+                None => {
+                    std::thread::sleep(wait);
+                    false
+                }
+            };
+            if woke {
+                // A window event: return early, at the real time.
+                let now = self.real_ms().min(until).max(self.clock.get() + 1);
+                self.clock.set(now);
+                return;
+            }
         }
         // Report exactly the requested wake time; the next refresh catches up to real time.
         if until > self.clock.get() {
@@ -366,6 +414,16 @@ impl Backend for LinuxBackend {
     }
 }
 
+/// On Hyprland, when the shown window is a terminal: its tty, foreground
+/// command and cwd, read from /proc.
+fn active_terminal_note(ui: &Ui) -> Option<String> {
+    let hw = hypr::active_window()?;
+    if ui.window.as_deref() != Some(hw.title.as_str()) || !term_context::looks_like_terminal_window(&hw) {
+        return None;
+    }
+    term_context::context_for(&hw, &hypr::clients()).map(|c| term_context::summary(&c))
+}
+
 pub fn describe(effect: &Effect) -> String {
     match effect {
         Effect::Act { action: Action::SetValue(v), id, .. } => format!("set_value #{id} ({} chars)", v.chars().count()),
@@ -385,6 +443,20 @@ impl parachute_core::agent::Platform for LinuxBackend {
 
     fn other_windows(&mut self) -> String {
         let current = self.ui.window.clone();
+        if hypr::detected() {
+            // The compositor knows every window, terminals included.
+            let clients = hypr::clients();
+            let terms = term_context::terminal_contexts(&clients);
+            return clients
+                .iter()
+                .filter(|w| Some(&w.title) != current.as_ref() && !w.title.is_empty())
+                .take(15)
+                .map(|w| match terms.get(&w.address) {
+                    Some(c) => format!("  {:?} app {:?} {}\n", w.title, w.class, term_context::summary(c)),
+                    None => format!("  {:?} app {:?}\n", w.title, w.class),
+                })
+                .collect();
+        }
         match self.windows() {
             Ok(ws) => ws
                 .into_iter()
