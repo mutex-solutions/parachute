@@ -56,7 +56,8 @@ pub struct Ui {
 impl Ui {
     /// True if `w` is the window's exact title or its app's name.
     pub fn in_window(&self, w: &str) -> bool {
-        self.window.as_deref() == Some(w) || self.app.as_deref() == Some(w)
+        let same = |s: Option<&str>| s.is_some_and(|s| s.eq_ignore_ascii_case(w));
+        same(self.window.as_deref()) || same(self.app.as_deref())
     }
 }
 
@@ -134,6 +135,7 @@ pub enum Effect {
     Key { window: String, chord: String },
     Type { window: String, text: String },
     Open(String),
+    Switch(String),
     Call(String),
     Shell(String),
 }

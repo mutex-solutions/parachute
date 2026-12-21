@@ -54,6 +54,8 @@ pub enum Step {
         text: String,
     },
     Open(String),
+    /// Bring an already open window or app to the front (by app name or window title).
+    Switch(String),
     Call(String),
     /// Run a shell command in the agent's own terminal session (Linux).
     Shell(String),
@@ -207,7 +209,7 @@ fn validate(steps: &[Step], depth: u32, remaining: &mut usize) -> Result<(), Str
                     nonempty(window)?;
                     nonempty(text)
                 }
-                Step::Open(s) | Step::Call(s) | Step::Shell(s) => nonempty(s),
+                Step::Open(s) | Step::Switch(s) | Step::Call(s) | Step::Shell(s) => nonempty(s),
                 Step::Assert(p) => p.validate(1),
                 Step::WaitUntil {
                     test,

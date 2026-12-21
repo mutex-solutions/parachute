@@ -316,6 +316,12 @@ impl<T: Transport> AndroidPlatform<T> {
                 self.act("launch", json!({"package": package, "fresh": true}))
                     .map(|_| format!("launched {package}"))
             }
+            Effect::Switch(target) => {
+                settle = "app";
+                let package = self.find_app(target).map_err(|e| (DispatchError::Denied, e))?;
+                self.act("launch", json!({"package": package, "fresh": false}))
+                    .map(|_| format!("switched to {package}"))
+            }
             Effect::Call(name) => Err((DispatchError::Denied, format!("unknown skill {name}"))),
             Effect::Shell(_) => Err((DispatchError::Denied, "there is no shell on Android".into())),
         }?;
@@ -415,6 +421,7 @@ pub fn describe(effect: &Effect) -> String {
         Effect::Key { chord, .. } => format!("key {chord}"),
         Effect::Type { text, .. } => format!("type ({} chars)", text.chars().count()),
         Effect::Open(t) => format!("open {t}"),
+        Effect::Switch(t) => format!("switch {t}"),
         Effect::Call(n) => format!("call {n}"),
         Effect::Shell(c) => format!("shell {}", c.chars().take(80).collect::<String>()),
     }

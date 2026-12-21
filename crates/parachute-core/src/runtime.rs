@@ -366,6 +366,7 @@ impl<'p, B: Backend> Session<'p, B> {
                     | Step::Key { .. }
                     | Step::Type { .. }
                     | Step::Open(_)
+                    | Step::Switch(_)
                     | Step::Call(_)
                     | Step::Shell(_)
             ) {
@@ -424,6 +425,7 @@ fn resolve(ui: &Ui, step: &Step) -> Result<Effect, Reason> {
         Step::Call(name) => Effect::Call(name.clone()),
         Step::Shell(cmd) => Effect::Shell(cmd.clone()),
         Step::Open(target) => Effect::Open(target.clone()),
+        Step::Switch(target) => Effect::Switch(target.clone()),
         _ => unreachable!("only effect steps are resolved"),
     })
 }

@@ -299,7 +299,8 @@ pub fn run_task<P: Platform + ?Sized>(
                 failures_in_a_row = 0;
                 if finishes {
                     let evidence = format!(
-                        "{task}\n(The agent's final step checked this goal on a fresh read and it held: {})",
+                        "{task}\n\nSTEPS THE AGENT RAN (each checked by the runtime on a fresh read of the screen):\n{}\n\nThe final step's goal held on a fresh read: {}",
+                        history.join("\n"),
                         answer["program"]["goal"]
                     );
                     // A file that exists on disk is proof the view cannot show; accept it.

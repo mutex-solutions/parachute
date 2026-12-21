@@ -352,6 +352,9 @@ impl LinuxBackend {
             Effect::Open(target) => launch::open(target)
                 .map(|id| format!("launched {id}"))
                 .map_err(|e| (DispatchError::Denied, format!("{e:#}"))),
+            Effect::Switch(target) => switch_to(target)
+                .map(|w| format!("switched to {w}"))
+                .map_err(|e| (DispatchError::Denied, format!("{e:#}"))),
             Effect::Call(name) => Err((DispatchError::Denied, format!("unknown skill {name}"))),
             Effect::Shell(cmd) => terminal::run(cmd)
                 .map(|_| "sent to the parachute tmux session".to_string())
@@ -491,6 +494,7 @@ pub fn describe(effect: &Effect) -> String {
         Effect::Key { chord, .. } => format!("key {chord}"),
         Effect::Type { text, .. } => format!("type ({} chars)", text.chars().count()),
         Effect::Open(t) => format!("open {t}"),
+        Effect::Switch(t) => format!("switch {t}"),
         Effect::Call(n) => format!("call {n}"),
         Effect::Shell(c) => format!("shell {}", c.chars().take(80).collect::<String>()),
     }
@@ -551,4 +555,22 @@ impl parachute_core::agent::Platform for LinuxBackend {
             })
             .collect()
     }
+}
+
+/// Focus an open window whose class or title matches `target` (case ignored).
+/// Exact class first, then class or title containing it. Hyprland only for now.
+fn switch_to(target: &str) -> anyhow::Result<String> {
+    if !hypr::detected() {
+        anyhow::bail!("switching windows is only supported on Hyprland so far; use open");
+    }
+    let t = target.to_lowercase();
+    let clients = hypr::clients();
+    let found = clients
+        .iter()
+        .find(|w| w.class.to_lowercase() == t)
+        .or_else(|| clients.iter().find(|w| w.class.to_lowercase().contains(&t)))
+        .or_else(|| clients.iter().find(|w| w.title.to_lowercase().contains(&t)))
+        .ok_or_else(|| anyhow::anyhow!("no open window matches {target:?}"))?;
+    hypr::dispatch(&hypr_lua::Dispatch::Focus(found.selector()))?;
+    Ok(format!("{} \"{}\"", found.class, found.title))
 }
