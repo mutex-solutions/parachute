@@ -95,6 +95,7 @@ fn sh_quote(arg: &str) -> String {
 ///   systemd unit or another seat), so a child of ours would not reach the
 ///   desktop, while the compositor's child inherits the session; or
 /// - uwsm is missing, so there is no session-aware spawner to use.
+///
 /// `PARACHUTE_HYPR_EXEC=1` forces it. With uwsm and a desktop environment
 /// (Omarchy's normal case) uwsm stays the default: it gives the app its own
 /// systemd scope, as Omarchy's own launcher does.
