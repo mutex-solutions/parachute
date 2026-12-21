@@ -288,3 +288,34 @@ fn an_unsure_early_check_changes_nothing() {
     assert_eq!(effects, 3, "the second reply ran in full");
     assert!(!out.ok, "the final check was unsure, so the run is not done");
 }
+
+#[test]
+fn an_early_check_keeps_the_answer_of_a_done_reply() {
+    let effects = Rc::new(Cell::new(0));
+    let asked = Rc::new(Cell::new(0));
+    let mut phone = Phone::new(effects.clone());
+    let first = reply(KEY).replace("\"finishes_task\":true", "\"finishes_task\":false");
+    let model = Scripted {
+        reply: r#"{"done":"There are 35 files."}"#.into(),
+        later: RefCell::new(vec![first]),
+        cut: None,
+        effects: effects.clone(),
+        seen: RefCell::new(Vec::new()),
+    };
+    let opts = Options {
+        max_turns: 2,
+        ..Options::default()
+    };
+    let mut jev = EarlyJev(Verdict::Confirmed, asked.clone());
+    let out = run_task(
+        &mut phone,
+        &model,
+        &mut jev,
+        &mut AllowAll,
+        "t",
+        &opts,
+        &mut |_| (),
+    );
+    assert!(out.ok);
+    assert_eq!(out.summary, "There are 35 files.");
+}

@@ -312,7 +312,12 @@ pub fn run_task<P: Platform + ?Sized>(
             let confirmed = live.early_done || live.gate_confirms();
             if confirmed {
                 add_time(|x| x.check_ms += live.gate_ms);
-                let summary = turns.last().map_or_else(String::new, |t| t.note.clone());
+                // A "done" reply carries the answer the user asked for; keep it.
+                let summary = answer
+                    .as_ref()
+                    .and_then(|a| a["done"].as_str())
+                    .map(String::from)
+                    .unwrap_or_else(|| turns.last().map_or_else(String::new, |t| t.note.clone()));
                 log(&format!(
                     "check (early, {}): Confirmed after the last segment ({} ms waited); the planner's next reply was not used",
                     decider.name(),
