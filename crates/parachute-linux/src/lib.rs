@@ -6,6 +6,7 @@ pub mod hypr_lua;
 pub mod input;
 pub mod launch;
 pub mod mutter;
+pub mod term_context;
 pub mod terminal;
 
 use anyhow::Result;
@@ -339,6 +340,14 @@ impl Backend for LinuxBackend {
             }
             Err(_) => Ui { unavailable: true, ..Ui::default() },
         };
+        if self.app.is_none() {
+            if let Some(note) = active_terminal_note(&ui) {
+                ui.context = Some(match ui.context.take() {
+                    Some(c) => format!("{note} {c}"),
+                    None => note,
+                });
+            }
+        }
         ui.terminal = terminal::capture(60);
         ui.files = self
             .files
@@ -402,6 +411,16 @@ impl Backend for LinuxBackend {
     }
 }
 
+/// On Hyprland, when the shown window is a terminal: its tty, foreground
+/// command and cwd, read from /proc.
+fn active_terminal_note(ui: &Ui) -> Option<String> {
+    let hw = hypr::active_window()?;
+    if ui.window.as_deref() != Some(hw.title.as_str()) || !term_context::looks_like_terminal_window(&hw) {
+        return None;
+    }
+    term_context::context_for(&hw, &hypr::clients()).map(|c| term_context::summary(&c))
+}
+
 pub fn describe(effect: &Effect) -> String {
     match effect {
         Effect::Act { action: Action::SetValue(v), id, .. } => format!("set_value #{id} ({} chars)", v.chars().count()),
@@ -421,6 +440,20 @@ impl parachute_core::agent::Platform for LinuxBackend {
 
     fn other_windows(&mut self) -> String {
         let current = self.ui.window.clone();
+        if hypr::detected() {
+            // The compositor knows every window, terminals included.
+            let clients = hypr::clients();
+            let terms = term_context::terminal_contexts(&clients);
+            return clients
+                .iter()
+                .filter(|w| Some(&w.title) != current.as_ref() && !w.title.is_empty())
+                .take(15)
+                .map(|w| match terms.get(&w.address) {
+                    Some(c) => format!("  {:?} app {:?} {}\n", w.title, w.class, term_context::summary(c)),
+                    None => format!("  {:?} app {:?}\n", w.title, w.class),
+                })
+                .collect();
+        }
         match self.windows() {
             Ok(ws) => ws
                 .into_iter()
