@@ -1,7 +1,9 @@
 //! Model clients behind one trait: Anthropic Messages and OpenAI-compatible chat.
+use super::sse;
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone)]
 pub struct Msg {
@@ -15,11 +17,38 @@ pub struct Reply {
     pub input_tokens: u64,
     pub output_tokens: u64,
     pub ms: u64,
+    /// Time from the request to the first reply text, when the reply was streamed.
+    pub first_text_ms: Option<u64>,
+    /// The reply hit the token limit, so its end is cut off.
+    pub truncated: bool,
 }
 
 pub trait Model {
     fn complete(&self, system: &str, messages: &[Msg]) -> Result<Reply>;
     fn name(&self) -> String;
+
+    /// Like [`Model::complete`], but hands each piece of reply text to `on_text` as it arrives.
+    /// `on_text` returns false to stop reading; the reply so far is then returned. Models that
+    /// cannot stream hand over the whole text once, which is what this default does.
+    fn stream(&self, system: &str, messages: &[Msg], on_text: &mut dyn FnMut(&str) -> bool) -> Result<Reply> {
+        let reply = self.complete(system, messages)?;
+        on_text(&reply.text);
+        Ok(reply)
+    }
+}
+
+/// One HTTP agent for every model and checker call in the process, so connections (and TLS
+/// sessions) are reused across calls and tasks, and [`HttpModel::prewarm`] can open one early.
+pub fn http() -> ureq::Agent {
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    AGENT
+        .get_or_init(|| {
+            ureq::AgentBuilder::new()
+                .timeout(Duration::from_secs(180))
+                .max_idle_connections_per_host(4)
+                .build()
+        })
+        .clone()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,7 +63,6 @@ pub struct HttpModel {
     pub key: String,
     pub model: String,
     pub max_tokens: u32,
-    agent: ureq::Agent,
 }
 
 fn env(names: &[&str]) -> Option<String> {
@@ -96,54 +124,80 @@ impl HttpModel {
             key: key.trim().to_string(),
             model: model.trim().to_string(),
             max_tokens: 4096,
-            agent: ureq::AgentBuilder::new()
-                .timeout(Duration::from_secs(180))
-                .build(),
         }
     }
-}
 
-impl Model for HttpModel {
-    fn name(&self) -> String {
-        self.model.clone()
+    /// Opens a connection to the model API ahead of the first call (for example when the user
+    /// starts speaking), with a small authenticated GET. Errors are ignored: this is only a head start.
+    pub fn prewarm(&self) -> u64 {
+        let start = Instant::now();
+        let url = format!("{}/v1/models", self.base_url.trim_end_matches("/v1"));
+        let req = self.auth(http().get(&url)).timeout(Duration::from_secs(5));
+        let resp = match req.call() {
+            Ok(r) => Some(r),
+            Err(ureq::Error::Status(_, r)) => Some(r),
+            Err(_) => None,
+        };
+        // Reading the body to the end puts the connection back in the pool.
+        if let Some(r) = resp {
+            let _ = std::io::copy(
+                &mut std::io::Read::take(r.into_reader(), 1 << 20),
+                &mut std::io::sink(),
+            );
+        }
+        start.elapsed().as_millis() as u64
     }
 
-    fn complete(&self, system: &str, messages: &[Msg]) -> Result<Reply> {
-        let start = std::time::Instant::now();
-        let msgs: Vec<Value> = messages
-            .iter()
-            .map(|m| json!({"role": if m.user {"user"} else {"assistant"}, "content": m.text}))
-            .collect();
-        let (url, body) = match self.api {
-            Api::Anthropic => (
-                format!("{}/v1/messages", self.base_url),
-                json!({
-                    "model": self.model,
-                    "max_tokens": self.max_tokens,
-                    // The stable prefix is cached; the observation goes last.
-                    "system": [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
-                    "messages": msgs,
-                }),
-            ),
-            Api::OpenAi => {
-                let mut all = vec![json!({"role": "system", "content": system})];
-                all.extend(msgs);
-                (
-                    format!("{}/v1/chat/completions", self.base_url.trim_end_matches("/v1")),
-                    json!({"model": self.model, "max_tokens": self.max_tokens, "messages": all}),
-                )
-            }
-        };
-        let mut req = self.agent.post(&url).set("content-type", "application/json");
-        req = match self.api {
+    fn auth(&self, req: ureq::Request) -> ureq::Request {
+        match self.api {
             Api::Anthropic => req
                 .set("x-api-key", &self.key)
                 .set("authorization", &format!("Bearer {}", self.key))
                 .set("anthropic-version", "2023-06-01"),
             Api::OpenAi => req.set("authorization", &format!("Bearer {}", self.key)),
-        };
-        let resp = match req.send_json(body) {
-            Ok(r) => r,
+        }
+    }
+
+    /// The URL and JSON body of one call.
+    fn request(&self, system: &str, messages: &[Msg], stream: bool) -> (String, Value) {
+        let msgs: Vec<Value> = messages
+            .iter()
+            .map(|m| json!({"role": if m.user {"user"} else {"assistant"}, "content": m.text}))
+            .collect();
+        match self.api {
+            Api::Anthropic => {
+                let mut body = json!({
+                    "model": self.model,
+                    "max_tokens": self.max_tokens,
+                    // The stable prefix is cached; the observation goes last.
+                    "system": [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
+                    "messages": msgs,
+                });
+                if stream {
+                    body["stream"] = json!(true);
+                }
+                (format!("{}/v1/messages", self.base_url), body)
+            }
+            Api::OpenAi => {
+                let mut all = vec![json!({"role": "system", "content": system})];
+                all.extend(msgs);
+                let mut body = json!({"model": self.model, "max_tokens": self.max_tokens, "messages": all});
+                if stream {
+                    body["stream"] = json!(true);
+                    body["stream_options"] = json!({"include_usage": true});
+                }
+                (
+                    format!("{}/v1/chat/completions", self.base_url.trim_end_matches("/v1")),
+                    body,
+                )
+            }
+        }
+    }
+
+    fn send(&self, url: &str, body: Value) -> Result<ureq::Response> {
+        let req = self.auth(http().post(url).set("content-type", "application/json"));
+        match req.send_json(body) {
+            Ok(r) => Ok(r),
             Err(ureq::Error::Status(code, r)) => {
                 let text = r.into_string().unwrap_or_default();
                 bail!(
@@ -152,10 +206,69 @@ impl Model for HttpModel {
                 );
             }
             Err(e) => bail!("model call failed: {e}"),
-        };
-        let v: Value = resp.into_json()?;
-        let ms = start.elapsed().as_millis() as u64;
-        Ok(match self.api {
+        }
+    }
+
+    /// One streamed call. `got_text` is set once any reply text was handed to `on_text`.
+    fn stream_once(
+        &self,
+        system: &str,
+        messages: &[Msg],
+        on_text: &mut dyn FnMut(&str) -> bool,
+        got_text: &mut bool,
+    ) -> Result<Reply> {
+        let start = Instant::now();
+        let (url, body) = self.request(system, messages, true);
+        let resp = self.send(&url, body)?;
+        if !resp.content_type().contains("event-stream") {
+            // A server that ignores "stream" answers with one JSON body.
+            let v: Value = resp.into_json()?;
+            let mut reply = self.parse(&v, start.elapsed().as_millis() as u64);
+            reply.first_text_ms = Some(reply.ms);
+            *got_text = true;
+            on_text(&reply.text);
+            return Ok(reply);
+        }
+        let mut reply = Reply::default();
+        let reader = std::io::BufReader::new(resp.into_reader());
+        let api = self.api;
+        let saw = sse::read(reader, |data| {
+            let events = match api {
+                Api::Anthropic => sse::anthropic(data)?,
+                Api::OpenAi => sse::openai(data)?,
+            };
+            for ev in events {
+                match ev {
+                    sse::Event::Text(t) => {
+                        reply
+                            .first_text_ms
+                            .get_or_insert(start.elapsed().as_millis() as u64);
+                        reply.text.push_str(&t);
+                        *got_text = true;
+                        if !on_text(&t) {
+                            return Ok(false);
+                        }
+                    }
+                    sse::Event::Usage { input, output } => {
+                        reply.input_tokens = input.unwrap_or(reply.input_tokens);
+                        reply.output_tokens = output.unwrap_or(reply.output_tokens);
+                    }
+                    sse::Event::Truncated => reply.truncated = true,
+                    sse::Event::Done => return Ok(false),
+                    sse::Event::Other => {}
+                }
+            }
+            Ok(true)
+        })?;
+        if !saw {
+            bail!("model call failed: the stream carried no events");
+        }
+        reply.ms = start.elapsed().as_millis() as u64;
+        Ok(reply)
+    }
+
+    fn parse(&self, v: &Value, ms: u64) -> Reply {
+        match self.api {
             Api::Anthropic => Reply {
                 text: v["content"]
                     .as_array()
@@ -172,6 +285,8 @@ impl Model for HttpModel {
                     + v["usage"]["cache_creation_input_tokens"].as_u64().unwrap_or(0),
                 output_tokens: v["usage"]["output_tokens"].as_u64().unwrap_or(0),
                 ms,
+                truncated: v["stop_reason"].as_str() == Some("max_tokens"),
+                ..Reply::default()
             },
             Api::OpenAi => Reply {
                 text: v["choices"][0]["message"]["content"]
@@ -181,8 +296,38 @@ impl Model for HttpModel {
                 input_tokens: v["usage"]["prompt_tokens"].as_u64().unwrap_or(0),
                 output_tokens: v["usage"]["completion_tokens"].as_u64().unwrap_or(0),
                 ms,
+                truncated: v["choices"][0]["finish_reason"].as_str() == Some("length"),
+                ..Reply::default()
             },
-        })
+        }
+    }
+}
+
+impl Model for HttpModel {
+    fn name(&self) -> String {
+        self.model.clone()
+    }
+
+    fn complete(&self, system: &str, messages: &[Msg]) -> Result<Reply> {
+        let start = Instant::now();
+        let (url, body) = self.request(system, messages, false);
+        let v: Value = self.send(&url, body)?.into_json()?;
+        Ok(self.parse(&v, start.elapsed().as_millis() as u64))
+    }
+
+    fn stream(&self, system: &str, messages: &[Msg], on_text: &mut dyn FnMut(&str) -> bool) -> Result<Reply> {
+        let start = Instant::now();
+        let mut got_text = false;
+        match self.stream_once(system, messages, on_text, &mut got_text) {
+            // One retry after a network blip, only while nothing of the reply has been used
+            // (freefall's rule): a step that already ran must never run twice.
+            Err(e) if !got_text && !format!("{e:#}").contains("HTTP 4") => {
+                let mut reply = self.stream_once(system, messages, on_text, &mut got_text)?;
+                reply.ms = start.elapsed().as_millis() as u64;
+                Ok(reply)
+            }
+            other => other,
+        }
     }
 }
 

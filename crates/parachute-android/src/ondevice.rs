@@ -192,6 +192,69 @@ impl Model for Interruptible {
             }
         }
     }
+
+    /// Streams on the worker thread and hands each piece of text to `on_text` on this thread, so
+    /// steps still run here (next to the device) and Stop still ends the wait at once.
+    fn stream(
+        &self,
+        system: &str,
+        messages: &[Msg],
+        on_text: &mut dyn FnMut(&str) -> bool,
+    ) -> anyhow::Result<Reply> {
+        enum Piece {
+            Text(String),
+            End(anyhow::Result<Reply>),
+        }
+        let start = std::time::Instant::now();
+        let (tx, rx) = mpsc::channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let (inner, system, messages, worker_stop) = (
+            Arc::clone(&self.inner),
+            system.to_string(),
+            messages.to_vec(),
+            Arc::clone(&stop),
+        );
+        std::thread::Builder::new()
+            .name("parachute-model".into())
+            .spawn(move || {
+                let text_tx = tx.clone();
+                let r = inner.stream(&system, &messages, &mut |t| {
+                    text_tx.send(Piece::Text(t.to_string())).is_ok() && !worker_stop.load(Ordering::Relaxed)
+                });
+                let _ = tx.send(Piece::End(r));
+            })?;
+        let mut so_far = Reply::default();
+        loop {
+            match rx.recv_timeout(Duration::from_millis(50)) {
+                Ok(Piece::Text(t)) => {
+                    so_far
+                        .first_text_ms
+                        .get_or_insert(start.elapsed().as_millis() as u64);
+                    so_far.text.push_str(&t);
+                    if !on_text(&t) {
+                        // Leave the rest of the reply to the worker; it stops at its next piece.
+                        stop.store(true, Ordering::Relaxed);
+                        so_far.ms = start.elapsed().as_millis() as u64;
+                        return Ok(so_far);
+                    }
+                }
+                Ok(Piece::End(reply)) => {
+                    let mut reply = reply?;
+                    // The text already went to `on_text` piece by piece; keep the local timing.
+                    reply.ms = start.elapsed().as_millis() as u64;
+                    return Ok(reply);
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) if self.cancel.load(Ordering::Relaxed) => {
+                    stop.store(true, Ordering::Relaxed);
+                    anyhow::bail!("{}", agent::STOPPED)
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => (),
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    anyhow::bail!("the model call ended without an answer")
+                }
+            }
+        }
+    }
 }
 
 /// Runs the shared agent loop on the phone with the given model and checker.
@@ -268,6 +331,8 @@ pub fn run_task<T: Transport>(transport: T, request: &Value, cancel: Arc<AtomicB
             .as_u64()
             .map_or(12, |n| n.clamp(1, 40) as u32),
         cancel: Some(cancel),
+        // Debug builds can turn streamed steps off to compare timings.
+        stream: request["stream"].as_bool().unwrap_or(true),
         ..Options::default()
     };
     run(transport, &task, &model, &mut chain, &opts)

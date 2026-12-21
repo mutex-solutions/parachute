@@ -107,6 +107,10 @@ pub struct Session<'p, B> {
     paused: Option<Failure>,
     pulls: u8,
     observed: Option<Truth>,
+    /// Index of this program's first step in the whole reply (streamed parts start later).
+    offset: usize,
+    /// Whether the last top-level step is the goal assertion.
+    goal_last: bool,
 }
 
 impl<'p, B: Backend> Session<'p, B> {
@@ -119,7 +123,18 @@ impl<'p, B: Backend> Session<'p, B> {
             paused: None,
             pulls: 0,
             observed: None,
+            offset: 0,
+            goal_last: true,
         }
+    }
+
+    /// A session for one part of a streamed program: its steps start at `offset` in the whole
+    /// program, and its last step is the goal only if `goal_last`. Failure paths use these.
+    pub fn part(program: &'p Program, backend: B, offset: usize, goal_last: bool) -> Self {
+        let mut s = Self::new(program, backend);
+        s.offset = offset;
+        s.goal_last = goal_last;
+        s
     }
 
     pub fn backend(&self) -> &B {
@@ -275,10 +290,11 @@ impl<'p, B: Backend> Session<'p, B> {
     fn failure(&self, step: &Step, reason: Reason, start: u64) -> Failure {
         let mut path = String::new();
         for (i, frame) in self.stack.iter().enumerate() {
-            if i == 0 && frame.pc + 1 == frame.steps.len() {
+            if i == 0 && self.goal_last && frame.pc + 1 == frame.steps.len() {
                 path.push_str("/goal");
             } else {
-                path.push_str(&format!("/{}/{}", frame.block.label(), frame.pc));
+                let pc = if i == 0 { frame.pc + self.offset } else { frame.pc };
+                path.push_str(&format!("/{}/{pc}", frame.block.label()));
             }
             if frame.iteration > 0 {
                 path.push_str(&format!("#{}", frame.iteration));

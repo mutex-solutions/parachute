@@ -8,6 +8,6 @@ pub mod agent;
 pub mod mock;
 pub mod view;
 
-pub use language::{Action, Patch, Predicate, Program, Query, Step};
+pub use language::{Action, MAX_PROGRAM_STEPS, Patch, Predicate, Program, Query, Step};
 pub use model::{Backend, DispatchError, Effect, Node, Truth, Ui};
 pub use runtime::{Failure, Hit, Reason, Session, Stats};

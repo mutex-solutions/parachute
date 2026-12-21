@@ -55,6 +55,9 @@ object TaskRunner {
 
     /** Starts [task]. False when another task is running or the setup is incomplete (a line says why). */
     @Synchronized
+    /** Debug builds only (set by DebugReceiver): run with streamed steps on or off, for timing tests. */
+    @Volatile var testStream: Boolean? = null
+
     fun start(context: Context, task: String, voice: VoiceTiming? = null): Boolean {
         val app = context.applicationContext
         if (running) return false
@@ -84,6 +87,7 @@ object TaskRunner {
         thread(name = "parachute-task") {
             val host = TaskHost()
             val request = JSONObject().put("op", "task").put("id", id).put("task", task).put("settings", settings.forCore())
+            testStream?.let { request.put("stream", it) }
             val reply = try {
                 JSONObject(Core.nativeRun(host, request.toString()))
             } catch (e: Throwable) {

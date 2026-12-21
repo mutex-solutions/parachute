@@ -256,14 +256,33 @@ impl Program {
         if doc.version != 1 {
             return Err("expected version 1".into());
         }
-        validate(&doc.steps, 1, &mut 256)?;
+        let mut budget = MAX_PROGRAM_STEPS;
+        validate(&doc.steps, 1, &mut budget)?;
         doc.goal.validate(1).map_err(|e| format!("goal: {e}"))?;
         doc.steps.push(Step::Assert(doc.goal));
         Ok(Self(doc.steps))
     }
 }
 
+impl Step {
+    /// Parses and validates one top-level step, as streamed from a planner reply. `remaining` is the
+    /// step budget shared with the other steps of the same program (256 in all, nested ones counted).
+    pub fn parse_one(src: &str, remaining: &mut usize) -> Result<Self, String> {
+        let step: Self = decode(src)?;
+        validate(std::slice::from_ref(&step), 1, remaining)?;
+        Ok(step)
+    }
+}
+
+/// The step budget of one program, for [`Step::parse_one`].
+pub const MAX_PROGRAM_STEPS: usize = 256;
+
 impl Program {
+    /// A program of already validated steps with no goal, run as one part of a streamed reply.
+    pub(crate) fn part(steps: Vec<Step>) -> Self {
+        Self(steps)
+    }
+
     /// Every path named by a `file` predicate, so a backend knows what to stat.
     pub fn files(&self) -> Vec<String> {
         fn pred(p: &Predicate, out: &mut Vec<String>) {

@@ -256,6 +256,8 @@ pub(crate) fn run_agent<P: parachute_core::agent::Platform + ?Sized>(
         },
         max_turns,
         verbose,
+        // PARACHUTE_STREAM=0 waits for each whole reply before running its steps.
+        stream: std::env::var("PARACHUTE_STREAM").map_or(true, |v| v.trim() != "0"),
         ..Options::default()
     };
     eprintln!(

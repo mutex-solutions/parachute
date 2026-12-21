@@ -34,7 +34,10 @@ class DebugReceiver : BroadcastReceiver() {
                 store.save(next)
                 Log.i(TAG, "settings saved: $next")
             }
-            "$PREFIX.RUN" -> withActivity(context) { it.runForTest(intent.getStringExtra("task").orEmpty()) }
+            "$PREFIX.RUN" -> {
+                TaskRunner.testStream = if (intent.hasExtra("stream")) intent.getBooleanExtra("stream", true) else null
+                withActivity(context) { it.runForTest(intent.getStringExtra("task").orEmpty()) }
+            }
             "$PREFIX.LISTEN" -> {
                 val wav = intent.getStringExtra("wav")?.let { File(context.filesDir, File(it).name) }
                 if (wav != null && !wav.canRead()) Log.w(TAG, "no such file in files/: ${wav.name}")
