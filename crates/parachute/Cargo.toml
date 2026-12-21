@@ -14,7 +14,8 @@ path = "src/main.rs"
 [dependencies]
 parachute-core = { path = "../parachute-core" }
 parachute-linux = { path = "../parachute-linux" }
-clap = { version = "4", features = ["derive"] }
+parachute-android = { path = "../parachute-android" }
+clap = { version = "4", features = ["derive", "env"] }
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
