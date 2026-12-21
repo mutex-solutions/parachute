@@ -45,6 +45,8 @@ pub struct Live {
     pub early_done: bool,
     /// Time spent waiting for the early check.
     pub gate_ms: u64,
+    /// What the early check said, once it was waited for.
+    pub gate_verdict: Option<Verdict>,
 }
 
 impl Live {
@@ -63,6 +65,7 @@ impl Live {
             gate: None,
             early_done: false,
             gate_ms: 0,
+            gate_verdict: None,
         }
     }
 
@@ -76,6 +79,7 @@ impl Live {
             .recv_timeout(Duration::from_secs(3))
             .unwrap_or(Verdict::Uncertain);
         self.gate_ms += t.elapsed().as_millis() as u64;
+        self.gate_verdict = Some(v);
         self.early_done = v == Verdict::Confirmed;
         self.early_done
     }

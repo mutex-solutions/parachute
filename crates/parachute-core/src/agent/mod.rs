@@ -252,7 +252,6 @@ pub fn run_task<P: Platform + ?Sized>(
         live.gate = ask_early
             .take()
             .and_then(|evidence| decider.early(&evidence, &view_text));
-        let early_asked = live.gate.is_some();
         let streamed = model.stream(
             &system,
             &[Msg {
@@ -311,8 +310,8 @@ pub fn run_task<P: Platform + ?Sized>(
                 .is_some_and(|a| a["done"].is_string() || a["program"].is_object());
         if wants_gate || live.early_done {
             let confirmed = live.early_done || live.gate_confirms();
-            add_time(|x| x.check_ms += live.gate_ms);
             if confirmed {
+                add_time(|x| x.check_ms += live.gate_ms);
                 let summary = turns.last().map_or_else(String::new, |t| t.note.clone());
                 log(&format!(
                     "check (early, {}): Confirmed after the last segment ({} ms waited); the planner's next reply was not used",
@@ -321,8 +320,18 @@ pub fn run_task<P: Platform + ?Sized>(
                 ));
                 return finish(true, summary, Some(Verdict::Confirmed), turns, calls, tin, tout);
             }
-        } else if early_asked {
-            log("early check not used");
+        } else if live.gate.is_some() {
+            log("early check not used (the reply had no program)");
+        }
+        if let Some(v) = live.gate_verdict
+            && !live.early_done
+        {
+            add_time(|x| x.check_ms += live.gate_ms);
+            log(&format!(
+                "check (early, {}): {v:?}, so the planner's reply is used ({} ms waited)",
+                decider.name(),
+                live.gate_ms
+            ));
         }
         if live.stop.is_none() && live.refused.is_empty() && streamed_steps == 0 {
             let Some(answer) = answer.as_ref() else {
