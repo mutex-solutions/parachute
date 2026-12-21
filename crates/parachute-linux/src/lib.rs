@@ -88,7 +88,10 @@ fn keysym(key: &str) -> Option<u32> {
 impl LinuxBackend {
     pub fn new(app: Option<String>) -> Result<Self> {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
-        let atspi = rt.block_on(Atspi::connect())?;
+        let mut atspi = rt.block_on(Atspi::connect())?;
+        if let Some(ms) = std::env::var("PARACHUTE_TREE_DEADLINE_MS").ok().and_then(|v| v.parse().ok()) {
+            atspi.deadline = Duration::from_millis(ms);
+        }
         let mut b = Self {
             rt,
             atspi,
