@@ -379,4 +379,64 @@ mod tests {
         let _ = server.await;
         Ok(())
     }
+
+    /// The core's mock screen, dressed up as a platform.
+    struct Fake(parachute_core::mock::Mock);
+    impl parachute_core::Backend for Fake {
+        fn now(&self) -> u64 {
+            self.0.now()
+        }
+        fn snapshot(&self) -> &parachute_core::Ui {
+            self.0.snapshot()
+        }
+        fn advance(&mut self, until: u64) {
+            self.0.advance(until)
+        }
+        fn dispatch(&mut self, e: parachute_core::Effect) -> Result<(), parachute_core::DispatchError> {
+            self.0.dispatch(e)
+        }
+    }
+    impl Platform for Fake {
+        fn platform(&self) -> &'static str {
+            "fake"
+        }
+        fn other_windows(&mut self) -> String {
+            String::new()
+        }
+        fn watch_files(&mut self, _: Vec<String>) {}
+        fn drain_log(&mut self) -> Vec<String> {
+            Vec::new()
+        }
+    }
+
+    fn shop() -> Fake {
+        let ui = parachute_core::Ui {
+            window: Some("Shop".into()),
+            nodes: vec![parachute_core::Node::new(1, "button", "Buy It Now")],
+            ..Default::default()
+        };
+        Fake(parachute_core::mock::Mock::new(ui, vec![]))
+    }
+
+    const BUY: &str = r#"{"version":1,"steps":[{"act":{"window":"Shop","target":{"name":"Buy It Now"},"action":"click"}}],"goal":{"window":"Shop"}}"#;
+
+    #[test]
+    fn run_program_refuses_risky_steps_without_yes() {
+        let program = Program::parse(BUY).unwrap();
+        let mut p = shop();
+        let r = run_program(&mut p, &program, false).unwrap();
+        assert!(!r.ok, "{}", r.text);
+        assert!(r.text.contains("REFUSED"), "{}", r.text);
+        assert!(r.text.contains("Buy It Now"), "{}", r.text);
+        assert!(p.0.log.is_empty(), "nothing may reach the app");
+    }
+
+    #[test]
+    fn run_program_lets_risky_steps_through_with_yes() {
+        let program = Program::parse(BUY).unwrap();
+        let mut p = shop();
+        let r = run_program(&mut p, &program, true).unwrap();
+        assert!(!r.text.contains("REFUSED"), "{}", r.text);
+        assert_eq!(p.0.log.len(), 1, "{}", r.text);
+    }
 }
