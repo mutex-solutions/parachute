@@ -116,6 +116,9 @@ enum Cmd {
         /// Print the timings as JSON
         #[arg(long)]
         json: bool,
+        /// Write what was heard (16 kHz mono WAV) to this file, to check a microphone
+        #[arg(long, value_name = "FILE")]
+        save_audio: Option<std::path::PathBuf>,
     },
     /// Serve Parachute's tools to other agents over MCP (stdio)
     Mcp {
@@ -144,6 +147,7 @@ fn main() -> Result<()> {
         max_turns,
         verbose,
         json,
+        save_audio,
     } = cli.cmd
     {
         if cli.platform == Target::Android {
@@ -163,6 +167,7 @@ fn main() -> Result<()> {
             max_turns,
             verbose,
             json,
+            save_audio,
         })?;
         std::process::exit(code);
     }

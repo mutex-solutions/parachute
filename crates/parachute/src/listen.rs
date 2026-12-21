@@ -36,6 +36,7 @@ pub struct ListenArgs {
     pub max_turns: u32,
     pub verbose: bool,
     pub json: bool,
+    pub save_audio: Option<PathBuf>,
 }
 
 /// Plays fixed samples: lets a WAV file go through a [`Speaker`].
@@ -139,6 +140,10 @@ pub fn run(a: ListenArgs) -> Result<i32> {
         source.pause();
         ctl.set(Phase::Working);
         report_heard(&heard, stt.name());
+        if let Some(path) = &a.save_audio {
+            std::fs::write(path, pcm::wav_bytes(&heard.pcm, pcm::RATE))
+                .with_context(|| format!("cannot write {}", path.display()))?;
+        }
         if heard.text.is_empty() {
             if heard.ended == Ended::Stopped && !a.once {
                 break; // an empty toggle ends a hands-free session
