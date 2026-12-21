@@ -366,7 +366,7 @@ impl<'p, B: Backend> Session<'p, B> {
             let frame = self.stack.last_mut().unwrap();
             if !matches!(
                 frame.steps[frame.pc],
-                Step::Act { .. } | Step::Key { .. } | Step::Type { .. } | Step::Open(_) | Step::Call(_)
+                Step::Act { .. } | Step::Key { .. } | Step::Type { .. } | Step::Open(_) | Step::Call(_) | Step::Shell(_)
             ) {
                 return Err("cannot replace a contract or control step");
             }
@@ -425,6 +425,7 @@ fn resolve(ui: &Ui, step: &Step) -> Result<Effect, Reason> {
             text: text.clone(),
         },
         Step::Call(name) => Effect::Call(name.clone()),
+        Step::Shell(cmd) => Effect::Shell(cmd.clone()),
         Step::Open(target) => Effect::Open(target.clone()),
         _ => unreachable!("only effect steps are resolved"),
     })

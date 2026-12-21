@@ -1,0 +1,128 @@
+//! Runtime policy: risky clicks and keys need the user's yes, whatever the model wrote.
+use crate::{Action, Backend, DispatchError, Effect, Ui};
+
+const RISKY: &[&str] = &[
+    "delete", "remove", "erase", "format", "uninstall", "install", "send", "post", "publish",
+    "pay", "buy", "purchase", "checkout", "check out", "place order", "confirm and pay",
+    "commit to buy", "bid", "transfer", "submit order", "subscribe", "allow", "grant",
+    "call", "empty trash", "factory reset", "sign out", "log out", "discard",
+];
+
+/// What to do when an action looks risky.
+pub trait Approver {
+    /// Return true to let the action through.
+    fn approve(&mut self, what: &str) -> bool;
+}
+
+/// Denies everything risky (for MCP and non-interactive runs without `--yes`).
+pub struct DenyRisky;
+impl Approver for DenyRisky {
+    fn approve(&mut self, _: &str) -> bool {
+        false
+    }
+}
+
+/// Allows everything (`--yes`).
+pub struct AllowAll;
+impl Approver for AllowAll {
+    fn approve(&mut self, _: &str) -> bool {
+        true
+    }
+}
+
+pub fn risky_label(ui: &Ui, effect: &Effect) -> Option<String> {
+    let text = match effect {
+        Effect::Act { id, action: Action::Click, .. } => {
+            let n = ui.nodes.iter().find(|n| n.id == *id)?;
+            format!("{} {}", n.name, n.value)
+        }
+        Effect::Key { chord, .. } if chord.eq_ignore_ascii_case("Shift+Delete") => "permanent delete".into(),
+        Effect::Shell(cmd) => return risky_shell(cmd).then(|| format!("run `{cmd}`")),
+        _ => return None,
+    };
+    let lower = text.to_lowercase();
+    RISKY.iter().any(|w| contains_word(&lower, w)).then(|| match effect {
+        Effect::Act { .. } => format!("click \"{}\"", text.trim()),
+        Effect::Key { chord, .. } => format!("press {chord}"),
+        _ => unreachable!(),
+    })
+}
+
+/// Read-only commands run without asking; anything else that changes the system asks.
+const SAFE_SHELL: &[&str] = &[
+    "ls", "pwd", "cat", "head", "tail", "wc", "grep", "rg", "find", "echo", "date", "whoami",
+    "uname", "df", "du", "free", "uptime", "ps", "which", "env", "git status", "git log",
+    "git diff", "git branch", "git show", "cargo check", "cargo build", "cargo test", "cd",
+    "mkdir", "touch", "python3 --version", "node --version", "tree", "stat", "file", "less",
+    "nvim", "vim", "clear", "history", "top", "btop", "htop", "man",
+];
+
+pub fn risky_shell(cmd: &str) -> bool {
+    let c = cmd.trim();
+    // Pipes into a shell, sudo, deletes and redirects that overwrite always ask.
+    let alarming = ["sudo", "rm ", "rm\t", "mkfs", "dd ", "shutdown", "reboot", "poweroff", "chmod -R", "chown -R",
+        "| sh", "| bash", "|sh", "|bash", "curl ", "wget ", ":(){", "git push", "git reset --hard", "pacman", "yay ", "npm publish"];
+    if alarming.iter().any(|a| c.contains(a)) {
+        return true;
+    }
+    !c.split(|ch| ch == ';' || ch == '&' || ch == '|')
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .all(|part| SAFE_SHELL.iter().any(|s| part == *s || part.starts_with(&format!("{s} "))))
+}
+
+fn contains_word(hay: &str, word: &str) -> bool {
+    hay.match_indices(word).any(|(i, _)| {
+        let before = hay[..i].chars().next_back().is_none_or(|c| !c.is_alphanumeric());
+        let after = hay[i + word.len()..].chars().next().is_none_or(|c| !c.is_alphanumeric());
+        before && after
+    })
+}
+
+/// Wraps a backend; asks the approver before a risky effect is delivered.
+pub struct Guarded<'a, B: Backend + ?Sized> {
+    pub inner: &'a mut B,
+    pub approver: &'a mut dyn Approver,
+    pub refused: Vec<String>,
+}
+
+impl<B: Backend + ?Sized> Backend for Guarded<'_, B> {
+    fn now(&self) -> u64 {
+        self.inner.now()
+    }
+    fn refresh(&mut self) {
+        self.inner.refresh()
+    }
+    fn snapshot(&self) -> &Ui {
+        self.inner.snapshot()
+    }
+    fn advance(&mut self, until: u64) {
+        self.inner.advance(until)
+    }
+    fn dispatch(&mut self, effect: Effect) -> Result<(), DispatchError> {
+        if let Some(label) = risky_label(self.inner.snapshot(), &effect) {
+            if !self.approver.approve(&label) {
+                self.refused.push(label);
+                return Err(DispatchError::Denied);
+            }
+        }
+        self.inner.dispatch(effect)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Node;
+    #[test]
+    fn flags_buy_but_not_buying_guide_words_inside_others() {
+        let ui = Ui {
+            nodes: vec![Node::new(1, "button", "Buy It Now"), Node::new(2, "button", "Callout"), Node::new(3, "link", "Sender details")],
+            ..Ui::default()
+        };
+        let click = |id| Effect::Act { window: "w".into(), id, action: Action::Click };
+        assert!(risky_label(&ui, &click(1)).is_some());
+        assert!(risky_label(&ui, &click(2)).is_none());
+        assert!(risky_label(&ui, &click(3)).is_none());
+    }
+}

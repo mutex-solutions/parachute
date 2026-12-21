@@ -1,8 +1,10 @@
 //! Linux backend for Parachute.
 pub mod atspi;
+pub mod hypr;
 pub mod input;
 pub mod launch;
 pub mod mutter;
+pub mod terminal;
 
 use anyhow::Result;
 use parachute_core::{Action, Backend, DispatchError, Effect, Ui};
@@ -290,6 +292,9 @@ impl LinuxBackend {
                 .map(|id| format!("launched {id}"))
                 .map_err(|e| (DispatchError::Denied, format!("{e:#}"))),
             Effect::Call(name) => Err((DispatchError::Denied, format!("unknown skill {name}"))),
+            Effect::Shell(cmd) => terminal::run(cmd)
+                .map(|_| "sent to the parachute tmux session".to_string())
+                .map_err(|e| (DispatchError::Denied, format!("{e:#}"))),
         }
     }
 }
@@ -311,6 +316,7 @@ impl Backend for LinuxBackend {
             }
             Err(_) => Ui { unavailable: true, ..Ui::default() },
         };
+        ui.terminal = terminal::capture(60);
         ui.files = self
             .files
             .iter()
@@ -368,5 +374,36 @@ pub fn describe(effect: &Effect) -> String {
         Effect::Type { text, .. } => format!("type ({} chars)", text.chars().count()),
         Effect::Open(t) => format!("open {t}"),
         Effect::Call(n) => format!("call {n}"),
+        Effect::Shell(c) => format!("shell {}", c.chars().take(80).collect::<String>()),
+    }
+}
+
+impl parachute_core::agent::Platform for LinuxBackend {
+    fn platform(&self) -> &'static str {
+        "linux"
+    }
+
+    fn other_windows(&mut self) -> String {
+        let current = self.ui.window.clone();
+        match self.windows() {
+            Ok(ws) => ws
+                .into_iter()
+                .filter(|(app, title, _)| Some(title) != current.as_ref() && app != "gnome-shell" && !title.is_empty())
+                .take(15)
+                .map(|(app, title, _)| format!("  {title:?} app {app:?}\n"))
+                .collect(),
+            Err(_) => String::new(),
+        }
+    }
+
+    fn watch_files(&mut self, files: Vec<String>) {
+        LinuxBackend::watch_files(self, files)
+    }
+
+    fn drain_log(&mut self) -> Vec<String> {
+        self.log
+            .drain(..)
+            .map(|l| format!("{} {}{}", l.effect, if l.ok { "ok" } else { "FAILED" }, if l.note.is_empty() { String::new() } else { format!(" ({})", l.note) }))
+            .collect()
     }
 }

@@ -6,6 +6,7 @@ mod runtime;
 
 pub mod mock;
 pub mod view;
+pub mod agent;
 
 pub use language::{Action, Patch, Predicate, Program, Query, Step};
 pub use model::{Backend, DispatchError, Effect, Node, Truth, Ui};

@@ -45,6 +45,8 @@ pub struct Ui {
     pub nodes: Vec<Node>,
     pub unavailable: bool,
     pub files: BTreeSet<String>,
+    /// Recent output of the agent's terminal session, if the platform has one.
+    pub terminal: Option<String>,
 }
 
 impl Ui {
@@ -101,6 +103,10 @@ impl Predicate {
                 return result;
             }
             Self::File(path) => (ui.files.contains(path).into(), None),
+            Self::Output(text) => match &ui.terminal {
+                Some(t) => (t.contains(text.as_str()).into(), None),
+                None => (Truth::Unknown, None),
+            },
             _ if ui.unavailable => (Unknown, None),
             Self::Window(s) => (ui.in_window(s).into(), None),
             Self::Exists(q) | Self::Focus(q) => {
@@ -135,6 +141,7 @@ pub enum Effect {
     },
     Open(String),
     Call(String),
+    Shell(String),
 }
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
@@ -158,4 +165,23 @@ pub trait Backend {
     /// For a future deadline, must make progress without overshooting it.
     fn advance(&mut self, until: u64);
     fn dispatch(&mut self, effect: Effect) -> Result<(), DispatchError>;
+}
+
+/// Lets a session borrow a backend, so the agent loop keeps ownership across segments.
+impl<B: Backend + ?Sized> Backend for &mut B {
+    fn now(&self) -> u64 {
+        (**self).now()
+    }
+    fn refresh(&mut self) {
+        (**self).refresh()
+    }
+    fn snapshot(&self) -> &Ui {
+        (**self).snapshot()
+    }
+    fn advance(&mut self, until: u64) {
+        (**self).advance(until)
+    }
+    fn dispatch(&mut self, effect: Effect) -> Result<(), DispatchError> {
+        (**self).dispatch(effect)
+    }
 }

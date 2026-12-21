@@ -21,6 +21,8 @@ pub enum Predicate {
     Focus(Query),
     Window(String),
     File(String),
+    /// The agent terminal's recent output contains this text.
+    Output(String),
     All(Vec<Predicate>),
     Any(Vec<Predicate>),
     Not(Box<Predicate>),
@@ -53,6 +55,8 @@ pub enum Step {
     },
     Open(String),
     Call(String),
+    /// Run a shell command in the agent's own terminal session (Linux).
+    Shell(String),
     Assert(Predicate),
     WaitUntil {
         test: Predicate,
@@ -173,7 +177,7 @@ impl Predicate {
         }
         match self {
             Self::Exists(q) | Self::Focus(q) => q.validate(),
-            Self::Window(s) | Self::File(s) => nonempty(s),
+            Self::Window(s) | Self::File(s) | Self::Output(s) => nonempty(s),
             Self::Not(p) => p.validate(depth + 1),
             Self::All(ps) | Self::Any(ps) => {
                 if !(1..=16).contains(&ps.len()) {
@@ -205,7 +209,7 @@ fn validate(steps: &[Step], depth: u32, remaining: &mut usize) -> Result<(), Str
                     nonempty(window)?;
                     nonempty(text)
                 }
-                Step::Open(s) | Step::Call(s) => nonempty(s),
+                Step::Open(s) | Step::Call(s) | Step::Shell(s) => nonempty(s),
                 Step::Assert(p) => p.validate(1),
                 Step::WaitUntil {
                     test,

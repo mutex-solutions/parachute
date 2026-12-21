@@ -231,10 +231,33 @@ impl Atspi {
         Ok(per_app.into_iter().flatten().collect())
     }
 
-    /// The window to work in: the active one, or the newest window of `app`.
+    async fn pid_of(&self, bus: &str) -> Option<u32> {
+        let dbus = zbus::fdo::DBusProxy::new(&self.conn).await.ok()?;
+        let name = zbus::names::BusName::try_from(bus.to_string()).ok()?;
+        dbus.get_connection_unix_process_id(name).await.ok()
+    }
+
+    /// The window to work in. On Hyprland, the compositor says which window is
+    /// active (AT-SPI has no focus there); elsewhere the AT-SPI `active` state does.
+    /// With `app`, the newest showing window of that app.
     pub async fn pick_window(&self, app: Option<&str>) -> Result<Option<(String, String, ObjRef)>> {
         let wins = self.windows().await?;
         let want = |a: &str| app.is_none_or(|x| a.eq_ignore_ascii_case(x) || a.to_lowercase().contains(&x.to_lowercase()));
+        if app.is_none() {
+            if let Some(hw) = crate::hypr::active_window() {
+                // Match by title first, then by process id.
+                if let Some((a, t, _, o)) = wins.iter().find(|(_, t, _, _)| *t == hw.title) {
+                    return Ok(Some((a.clone(), t.clone(), o.clone())));
+                }
+                for (a, t, _, o) in &wins {
+                    if self.pid_of(&o.bus).await == Some(hw.pid) {
+                        return Ok(Some((a.clone(), t.clone(), o.clone())));
+                    }
+                }
+                // Active window has no accessibility tree (a terminal, a game...).
+                return Ok(None);
+            }
+        }
         let active = wins.iter().find(|(a, _, s, _)| want(a) && s.contains("active"));
         let chosen = active.or_else(|| {
             if app.is_some() {
@@ -265,6 +288,11 @@ impl Atspi {
     /// Walk a window breadth-first, one batch of calls per level, and prune.
     pub async fn snapshot(&mut self, app: Option<&str>) -> Result<(Ui, Option<String>)> {
         let Some((app_name, title, win)) = self.pick_window(app).await? else {
+            if let Some(hw) = crate::hypr::active_window() {
+                // A window without an accessibility tree, e.g. a terminal.
+                let ui = Ui { window: Some(hw.title.clone()), app: Some(hw.class.clone()), ..Ui::default() };
+                return Ok((ui, Some(hw.class)));
+            }
             return Ok((Ui { window: None, ..Ui::default() }, None));
         };
         // Fetch breadth-first (one batch of calls per level), then print depth-first.
@@ -342,7 +370,7 @@ impl Atspi {
             nodes.push(Node { id, role, name: raw.name.trim().to_string(), value, states, depth });
         }
         Ok((
-            Ui { window: Some(title), app: None, focus, nodes, unavailable: false, files: BTreeSet::new() },
+            Ui { window: Some(title), app: None, focus, nodes, unavailable: false, files: BTreeSet::new(), terminal: None },
             Some(app_name),
         ))
     }

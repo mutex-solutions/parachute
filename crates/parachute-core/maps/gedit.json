@@ -1,0 +1,1 @@
+{"apps":["gedit","org.gnome.gedit"],"map":"Editor: File, Text, Find (Ctrl+F), Save As via Ctrl+Shift+S or File > Save As. Chooser: Name, Save; possible Replace File: Replace, Cancel. Editor shows saved basename. Find bar: Search, Match case, Next; result label e.g. 1 of 2. File > New Tab (Ctrl+T) opens Untitled Document 1."}
