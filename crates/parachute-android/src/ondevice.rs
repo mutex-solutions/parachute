@@ -6,7 +6,7 @@
 //! which blocks until the user has answered on screen.
 use crate::{AndroidPlatform, CallError, Transport};
 use parachute_core::agent::decider::{Chain, Decider, Jev, ModelDecider};
-use parachute_core::agent::model::{Api, HttpModel, Model, Msg, Reply};
+use parachute_core::agent::model::{Api, Fallback, HttpModel, Model, Msg, Reply, default_check_model};
 use parachute_core::agent::policy::Approver;
 use parachute_core::agent::{self, Options};
 use serde_json::{Value, json};
@@ -170,6 +170,10 @@ impl Model for Interruptible {
         self.inner.name()
     }
 
+    fn warmer(&self) -> Option<parachute_core::agent::model::Warmer> {
+        self.inner.warmer()
+    }
+
     fn complete(&self, system: &str, messages: &[Msg]) -> anyhow::Result<Reply> {
         let (tx, rx) = mpsc::channel();
         let (inner, system, messages) = (Arc::clone(&self.inner), system.to_string(), messages.to_vec());
@@ -183,6 +187,69 @@ impl Model for Interruptible {
             match rx.recv_timeout(Duration::from_millis(50)) {
                 Ok(reply) => return reply,
                 Err(mpsc::RecvTimeoutError::Timeout) if self.cancel.load(Ordering::Relaxed) => {
+                    anyhow::bail!("{}", agent::STOPPED)
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => (),
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    anyhow::bail!("the model call ended without an answer")
+                }
+            }
+        }
+    }
+
+    /// Streams on the worker thread and hands each piece of text to `on_text` on this thread, so
+    /// steps still run here (next to the device) and Stop still ends the wait at once.
+    fn stream(
+        &self,
+        system: &str,
+        messages: &[Msg],
+        on_text: &mut dyn FnMut(&str) -> bool,
+    ) -> anyhow::Result<Reply> {
+        enum Piece {
+            Text(String),
+            End(anyhow::Result<Reply>),
+        }
+        let start = std::time::Instant::now();
+        let (tx, rx) = mpsc::channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let (inner, system, messages, worker_stop) = (
+            Arc::clone(&self.inner),
+            system.to_string(),
+            messages.to_vec(),
+            Arc::clone(&stop),
+        );
+        std::thread::Builder::new()
+            .name("parachute-model".into())
+            .spawn(move || {
+                let text_tx = tx.clone();
+                let r = inner.stream(&system, &messages, &mut |t| {
+                    text_tx.send(Piece::Text(t.to_string())).is_ok() && !worker_stop.load(Ordering::Relaxed)
+                });
+                let _ = tx.send(Piece::End(r));
+            })?;
+        let mut so_far = Reply::default();
+        loop {
+            match rx.recv_timeout(Duration::from_millis(50)) {
+                Ok(Piece::Text(t)) => {
+                    so_far
+                        .first_text_ms
+                        .get_or_insert(start.elapsed().as_millis() as u64);
+                    so_far.text.push_str(&t);
+                    if !on_text(&t) {
+                        // Leave the rest of the reply to the worker; it stops at its next piece.
+                        stop.store(true, Ordering::Relaxed);
+                        so_far.ms = start.elapsed().as_millis() as u64;
+                        return Ok(so_far);
+                    }
+                }
+                Ok(Piece::End(reply)) => {
+                    let mut reply = reply?;
+                    // The text already went to `on_text` piece by piece; keep the local timing.
+                    reply.ms = start.elapsed().as_millis() as u64;
+                    return Ok(reply);
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) if self.cancel.load(Ordering::Relaxed) => {
+                    stop.store(true, Ordering::Relaxed);
                     anyhow::bail!("{}", agent::STOPPED)
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => (),
@@ -246,10 +313,19 @@ pub fn run_task<T: Transport>(transport: T, request: &Value, cancel: Arc<AtomicB
         return json!({"ok": false, "error": "no task"});
     };
     let model = http(&settings, &settings.model, &cancel);
-    let check_model = settings
-        .check_model
-        .as_deref()
-        .map(|m| http(&settings, m, &cancel));
+    // Without a checker model in the settings, use a known fast one on the same endpoint,
+    // falling back to the planner if the endpoint does not serve it.
+    let check_model = match settings.check_model.as_deref() {
+        Some(m) => Some(http(&settings, m, &cancel)),
+        None => default_check_model(&settings.base_url, &settings.model).map(|fast| {
+            let client =
+                |m: &str| Box::new(HttpModel::new(settings.api, &settings.base_url, &settings.key, m));
+            Interruptible {
+                inner: Arc::new(Fallback::new(client(fast), client(&settings.model))),
+                cancel: Arc::clone(&cancel),
+            }
+        }),
+    };
     let mut jev = settings.jev_key.as_ref().map(|key| Jev {
         key: key.clone(),
         model: "jev-latest".into(),
@@ -268,9 +344,38 @@ pub fn run_task<T: Transport>(transport: T, request: &Value, cancel: Arc<AtomicB
             .as_u64()
             .map_or(12, |n| n.clamp(1, 40) as u32),
         cancel: Some(cancel),
+        // Debug builds can turn streamed steps off to compare timings.
+        stream: request["stream"].as_bool().unwrap_or(true),
         ..Options::default()
     };
     run(transport, &task, &model, &mut chain, &opts)
+}
+
+/// `{"op":"prewarm","settings":{...}}`: opens the connections the next task will use (model,
+/// checker model, Jev) and returns when they are open. The app calls it on a worker thread when
+/// the user starts speaking; the connections wait in the shared pool for the task.
+pub fn prewarm(request: &Value) -> Value {
+    let settings = match Settings::parse(&request["settings"]) {
+        Ok(s) => s,
+        Err(e) => return json!({"ok": false, "error": e}),
+    };
+    let start = std::time::Instant::now();
+    let client = |m: &str| HttpModel::new(settings.api, &settings.base_url, &settings.key, m);
+    let mut warmers: Vec<parachute_core::agent::model::Warmer> = Vec::new();
+    // The checker model is on the same endpoint, so the planner's connection serves it too.
+    warmers.extend(client(&settings.model).warmer());
+    if let Some(key) = &settings.jev_key {
+        let jev = Jev {
+            key: key.clone(),
+            model: "jev-latest".into(),
+        };
+        warmers.extend(jev.warmer());
+    }
+    let threads: Vec<_> = warmers.into_iter().map(std::thread::spawn).collect();
+    for t in threads {
+        let _ = t.join();
+    }
+    json!({"ok": true, "ms": start.elapsed().as_millis() as u64})
 }
 
 /// `{"op":"test_model","settings":{...}}`: one tiny model call, for the settings screen's Test button.

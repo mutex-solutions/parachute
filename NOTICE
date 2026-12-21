@@ -82,6 +82,16 @@ channel shape of crates/parachute-voice/src/device.rs follows
 src/audio/cpal_capture.rs.
 
 -------------------------------------------------------------------------------
+freefall — https://github.com/walidboulanouar/freefall, commit 67d3757
+Copyright (c) 2026 Freefall contributors
+Used in: crates/parachute-core/src/agent/sse.rs (tolerant server-sent-event reader
+and the Anthropic / OpenAI chat-completions stream decoding, ported from Python:
+src/freefall/providers/_http.py, anthropic.py, openai_compatible.py). Ideas only, no
+code: running each planner step as soon as it is complete in the stream, never running
+a step cut off by the token limit, and retrying a model call only while nothing of its
+reply has run (src/freefall/brain/loop.py).
+
+-------------------------------------------------------------------------------
 MIT License text (applies to the portions above, with the copyright lines
 given for each project):
 

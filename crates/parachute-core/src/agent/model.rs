@@ -1,7 +1,9 @@
 //! Model clients behind one trait: Anthropic Messages and OpenAI-compatible chat.
+use super::sse;
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone)]
 pub struct Msg {
@@ -15,11 +17,67 @@ pub struct Reply {
     pub input_tokens: u64,
     pub output_tokens: u64,
     pub ms: u64,
+    /// Time from the request to the first reply text, when the reply was streamed.
+    pub first_text_ms: Option<u64>,
+    /// The reply hit the token limit, so its end is cut off.
+    pub truncated: bool,
 }
 
 pub trait Model {
     fn complete(&self, system: &str, messages: &[Msg]) -> Result<Reply>;
     fn name(&self) -> String;
+
+    /// Work that opens this model's connection ahead of its first call, to run on any thread.
+    fn warmer(&self) -> Option<Warmer> {
+        None
+    }
+
+    /// Like [`Model::complete`], but hands each piece of reply text to `on_text` as it arrives.
+    /// `on_text` returns false to stop reading; the reply so far is then returned. Models that
+    /// cannot stream hand over the whole text once, which is what this default does.
+    fn stream(&self, system: &str, messages: &[Msg], on_text: &mut dyn FnMut(&str) -> bool) -> Result<Reply> {
+        let reply = self.complete(system, messages)?;
+        on_text(&reply.text);
+        Ok(reply)
+    }
+}
+
+/// Opens a connection ahead of time; see [`Model::warmer`] and [`super::decider::Decider::warmer`].
+pub type Warmer = Box<dyn FnOnce() + Send>;
+
+/// GETs `url` with `headers` on the shared agent and reads the body, so the connection
+/// (TCP and TLS) is left open in the pool for the real call. Errors are ignored.
+pub fn warm(url: &str, headers: &[(&str, String)]) -> u64 {
+    let start = Instant::now();
+    let mut req = http().get(url).timeout(Duration::from_secs(5));
+    for (k, v) in headers {
+        req = req.set(k, v);
+    }
+    let resp = match req.call() {
+        Ok(r) | Err(ureq::Error::Status(_, r)) => Some(r),
+        Err(_) => None,
+    };
+    if let Some(r) = resp {
+        let _ = std::io::copy(
+            &mut std::io::Read::take(r.into_reader(), 1 << 20),
+            &mut std::io::sink(),
+        );
+    }
+    start.elapsed().as_millis() as u64
+}
+
+/// One HTTP agent for every model and checker call in the process, so connections (and TLS
+/// sessions) are reused across calls and tasks, and [`HttpModel::prewarm`] can open one early.
+pub fn http() -> ureq::Agent {
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    AGENT
+        .get_or_init(|| {
+            ureq::AgentBuilder::new()
+                .timeout(Duration::from_secs(180))
+                .max_idle_connections_per_host(4)
+                .build()
+        })
+        .clone()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,7 +92,6 @@ pub struct HttpModel {
     pub key: String,
     pub model: String,
     pub max_tokens: u32,
-    agent: ureq::Agent,
 }
 
 fn env(names: &[&str]) -> Option<String> {
@@ -96,54 +153,77 @@ impl HttpModel {
             key: key.trim().to_string(),
             model: model.trim().to_string(),
             max_tokens: 4096,
-            agent: ureq::AgentBuilder::new()
-                .timeout(Duration::from_secs(180))
-                .build(),
         }
     }
-}
 
-impl Model for HttpModel {
-    fn name(&self) -> String {
-        self.model.clone()
+    /// Opens a connection to the model API ahead of the first call (for example when the user
+    /// starts speaking), with a small authenticated GET. Returns the time it took.
+    pub fn prewarm(&self) -> u64 {
+        self.warm_fn()()
     }
 
-    fn complete(&self, system: &str, messages: &[Msg]) -> Result<Reply> {
-        let start = std::time::Instant::now();
-        let msgs: Vec<Value> = messages
-            .iter()
-            .map(|m| json!({"role": if m.user {"user"} else {"assistant"}, "content": m.text}))
-            .collect();
-        let (url, body) = match self.api {
-            Api::Anthropic => (
-                format!("{}/v1/messages", self.base_url),
-                json!({
-                    "model": self.model,
-                    "max_tokens": self.max_tokens,
-                    // The stable prefix is cached; the observation goes last.
-                    "system": [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
-                    "messages": msgs,
-                }),
-            ),
-            Api::OpenAi => {
-                let mut all = vec![json!({"role": "system", "content": system})];
-                all.extend(msgs);
-                (
-                    format!("{}/v1/chat/completions", self.base_url.trim_end_matches("/v1")),
-                    json!({"model": self.model, "max_tokens": self.max_tokens, "messages": all}),
-                )
-            }
+    fn warm_fn(&self) -> impl FnOnce() -> u64 + Send + 'static {
+        let url = format!("{}/v1/models", self.base_url.trim_end_matches("/v1"));
+        let headers = match self.api {
+            Api::Anthropic => vec![
+                ("x-api-key", self.key.clone()),
+                ("anthropic-version", "2023-06-01".to_string()),
+            ],
+            Api::OpenAi => vec![("authorization", format!("Bearer {}", self.key))],
         };
-        let mut req = self.agent.post(&url).set("content-type", "application/json");
-        req = match self.api {
+        move || warm(&url, &headers)
+    }
+
+    fn auth(&self, req: ureq::Request) -> ureq::Request {
+        match self.api {
             Api::Anthropic => req
                 .set("x-api-key", &self.key)
                 .set("authorization", &format!("Bearer {}", self.key))
                 .set("anthropic-version", "2023-06-01"),
             Api::OpenAi => req.set("authorization", &format!("Bearer {}", self.key)),
-        };
-        let resp = match req.send_json(body) {
-            Ok(r) => r,
+        }
+    }
+
+    /// The URL and JSON body of one call.
+    fn request(&self, system: &str, messages: &[Msg], stream: bool) -> (String, Value) {
+        let msgs: Vec<Value> = messages
+            .iter()
+            .map(|m| json!({"role": if m.user {"user"} else {"assistant"}, "content": m.text}))
+            .collect();
+        match self.api {
+            Api::Anthropic => {
+                let mut body = json!({
+                    "model": self.model,
+                    "max_tokens": self.max_tokens,
+                    // The stable prefix is cached; the observation goes last.
+                    "system": [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
+                    "messages": msgs,
+                });
+                if stream {
+                    body["stream"] = json!(true);
+                }
+                (format!("{}/v1/messages", self.base_url), body)
+            }
+            Api::OpenAi => {
+                let mut all = vec![json!({"role": "system", "content": system})];
+                all.extend(msgs);
+                let mut body = json!({"model": self.model, "max_tokens": self.max_tokens, "messages": all});
+                if stream {
+                    body["stream"] = json!(true);
+                    body["stream_options"] = json!({"include_usage": true});
+                }
+                (
+                    format!("{}/v1/chat/completions", self.base_url.trim_end_matches("/v1")),
+                    body,
+                )
+            }
+        }
+    }
+
+    fn send(&self, url: &str, body: Value) -> Result<ureq::Response> {
+        let req = self.auth(http().post(url).set("content-type", "application/json"));
+        match req.send_json(body) {
+            Ok(r) => Ok(r),
             Err(ureq::Error::Status(code, r)) => {
                 let text = r.into_string().unwrap_or_default();
                 bail!(
@@ -152,10 +232,69 @@ impl Model for HttpModel {
                 );
             }
             Err(e) => bail!("model call failed: {e}"),
-        };
-        let v: Value = resp.into_json()?;
-        let ms = start.elapsed().as_millis() as u64;
-        Ok(match self.api {
+        }
+    }
+
+    /// One streamed call. `got_text` is set once any reply text was handed to `on_text`.
+    fn stream_once(
+        &self,
+        system: &str,
+        messages: &[Msg],
+        on_text: &mut dyn FnMut(&str) -> bool,
+        got_text: &mut bool,
+    ) -> Result<Reply> {
+        let start = Instant::now();
+        let (url, body) = self.request(system, messages, true);
+        let resp = self.send(&url, body)?;
+        if !resp.content_type().contains("event-stream") {
+            // A server that ignores "stream" answers with one JSON body.
+            let v: Value = resp.into_json()?;
+            let mut reply = self.parse(&v, start.elapsed().as_millis() as u64);
+            reply.first_text_ms = Some(reply.ms);
+            *got_text = true;
+            on_text(&reply.text);
+            return Ok(reply);
+        }
+        let mut reply = Reply::default();
+        let reader = std::io::BufReader::new(resp.into_reader());
+        let api = self.api;
+        let saw = sse::read(reader, |data| {
+            let events = match api {
+                Api::Anthropic => sse::anthropic(data)?,
+                Api::OpenAi => sse::openai(data)?,
+            };
+            for ev in events {
+                match ev {
+                    sse::Event::Text(t) => {
+                        reply
+                            .first_text_ms
+                            .get_or_insert(start.elapsed().as_millis() as u64);
+                        reply.text.push_str(&t);
+                        *got_text = true;
+                        if !on_text(&t) {
+                            return Ok(false);
+                        }
+                    }
+                    sse::Event::Usage { input, output } => {
+                        reply.input_tokens = input.unwrap_or(reply.input_tokens);
+                        reply.output_tokens = output.unwrap_or(reply.output_tokens);
+                    }
+                    sse::Event::Truncated => reply.truncated = true,
+                    sse::Event::Done => return Ok(false),
+                    sse::Event::Other => {}
+                }
+            }
+            Ok(true)
+        })?;
+        if !saw {
+            bail!("model call failed: the stream carried no events");
+        }
+        reply.ms = start.elapsed().as_millis() as u64;
+        Ok(reply)
+    }
+
+    fn parse(&self, v: &Value, ms: u64) -> Reply {
+        match self.api {
             Api::Anthropic => Reply {
                 text: v["content"]
                     .as_array()
@@ -172,6 +311,8 @@ impl Model for HttpModel {
                     + v["usage"]["cache_creation_input_tokens"].as_u64().unwrap_or(0),
                 output_tokens: v["usage"]["output_tokens"].as_u64().unwrap_or(0),
                 ms,
+                truncated: v["stop_reason"].as_str() == Some("max_tokens"),
+                ..Reply::default()
             },
             Api::OpenAi => Reply {
                 text: v["choices"][0]["message"]["content"]
@@ -181,8 +322,105 @@ impl Model for HttpModel {
                 input_tokens: v["usage"]["prompt_tokens"].as_u64().unwrap_or(0),
                 output_tokens: v["usage"]["completion_tokens"].as_u64().unwrap_or(0),
                 ms,
+                truncated: v["choices"][0]["finish_reason"].as_str() == Some("length"),
+                ..Reply::default()
             },
-        })
+        }
+    }
+}
+
+impl Model for HttpModel {
+    fn name(&self) -> String {
+        self.model.clone()
+    }
+
+    fn warmer(&self) -> Option<Warmer> {
+        let f = self.warm_fn();
+        Some(Box::new(move || {
+            f();
+        }))
+    }
+
+    fn complete(&self, system: &str, messages: &[Msg]) -> Result<Reply> {
+        let start = Instant::now();
+        let (url, body) = self.request(system, messages, false);
+        let v: Value = self.send(&url, body)?.into_json()?;
+        Ok(self.parse(&v, start.elapsed().as_millis() as u64))
+    }
+
+    fn stream(&self, system: &str, messages: &[Msg], on_text: &mut dyn FnMut(&str) -> bool) -> Result<Reply> {
+        let start = Instant::now();
+        let mut got_text = false;
+        match self.stream_once(system, messages, on_text, &mut got_text) {
+            // One retry after a network blip, only while nothing of the reply has been used
+            // (freefall's rule): a step that already ran must never run twice.
+            Err(e) if !got_text && !format!("{e:#}").contains("HTTP 4") => {
+                let mut reply = self.stream_once(system, messages, on_text, &mut got_text)?;
+                reply.ms = start.elapsed().as_millis() as u64;
+                Ok(reply)
+            }
+            other => other,
+        }
+    }
+}
+
+/// A faster model for the final "is it done?" check, for endpoints where one is known.
+/// Measured on the lab gateway (VERIFY_SYSTEM prompt, 6 calls each): deepseek-v41-flash answered
+/// in 0.96 s median (1.7 s on a screen that is not done) against 1.9 s for gpt-6.1-terra and
+/// 3.3 s for gpt-6.3-astra, with the same verdicts. Returns None when the planner is that model.
+pub fn default_check_model(base_url: &str, planner: &str) -> Option<&'static str> {
+    let fast = if base_url.contains("api.anthropic.com") {
+        "claude-haiku-5-5"
+    } else if base_url.contains("api.openai.com") {
+        return None;
+    } else {
+        // Gateways: Fallback switches to the planner if this one is not served.
+        "deepseek-v41-flash"
+    };
+    (fast != planner).then_some(fast)
+}
+
+/// Tries `first`; if its endpoint rejects it (an HTTP 4xx, e.g. an unknown model), uses `then`
+/// from then on. Other errors use `then` for that call only.
+pub struct Fallback {
+    pub first: Box<dyn Model + Send + Sync>,
+    pub then: Box<dyn Model + Send + Sync>,
+    rejected: std::sync::atomic::AtomicBool,
+}
+
+impl Fallback {
+    pub fn new(first: Box<dyn Model + Send + Sync>, then: Box<dyn Model + Send + Sync>) -> Self {
+        Self {
+            first,
+            then,
+            rejected: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+}
+
+impl Model for Fallback {
+    fn warmer(&self) -> Option<Warmer> {
+        self.first.warmer()
+    }
+
+    fn name(&self) -> String {
+        if self.rejected.load(std::sync::atomic::Ordering::Relaxed) {
+            self.then.name()
+        } else {
+            self.first.name()
+        }
+    }
+
+    fn complete(&self, system: &str, messages: &[Msg]) -> Result<Reply> {
+        use std::sync::atomic::Ordering;
+        if !self.rejected.load(Ordering::Relaxed) {
+            match self.first.complete(system, messages) {
+                Ok(r) => return Ok(r),
+                Err(e) if format!("{e:#}").contains("HTTP 4") => self.rejected.store(true, Ordering::Relaxed),
+                Err(_) => {}
+            }
+        }
+        self.then.complete(system, messages)
     }
 }
 
@@ -206,6 +444,38 @@ pub fn extract_json(text: &str) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_rejected_fast_model_falls_back_for_good() {
+        struct Fixed(&'static str, bool);
+        impl Model for Fixed {
+            fn name(&self) -> String {
+                self.0.into()
+            }
+            fn complete(&self, _: &str, _: &[Msg]) -> Result<Reply> {
+                if self.1 {
+                    bail!("model call failed: HTTP 400: unknown model")
+                }
+                Ok(Reply {
+                    text: self.0.into(),
+                    ..Reply::default()
+                })
+            }
+        }
+        let f = Fallback::new(Box::new(Fixed("fast", true)), Box::new(Fixed("planner", false)));
+        assert_eq!(f.complete("", &[]).unwrap().text, "planner");
+        assert_eq!(f.name(), "planner");
+        let f = Fallback::new(Box::new(Fixed("fast", false)), Box::new(Fixed("planner", false)));
+        assert_eq!(f.complete("", &[]).unwrap().text, "fast");
+        assert_eq!(
+            default_check_model("http://10.0.0.1:8317", "deepseek-v41-flash"),
+            None
+        );
+        assert_eq!(
+            default_check_model("https://api.anthropic.com", "claude-sonnet-5-5"),
+            Some("claude-haiku-5-5")
+        );
+    }
+
     #[test]
     fn extracts_json_from_fenced_reply() {
         let v = extract_json("Sure:\n```json\n{\"done\": \"saved\"}\n```\nthanks").unwrap();

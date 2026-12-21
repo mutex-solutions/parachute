@@ -3,13 +3,16 @@
 pub mod decider;
 pub mod maps;
 pub mod model;
+pub mod partial;
 pub mod policy;
 pub mod prompt;
+pub mod segment;
+pub mod sse;
 
-use crate::{Backend, Program, Session, view};
+use crate::{Backend, Program, view};
 use decider::{Decider, Verdict};
 use model::{Model, Msg, extract_json};
-use policy::{Approver, Guarded};
+use policy::Approver;
 use serde::Serialize;
 use std::cell::RefCell;
 use std::sync::Arc;
@@ -48,10 +51,19 @@ pub struct Options {
     pub verbose: bool,
     /// The user's Stop. Checked before every model call and every effect, so a run ends within one step.
     pub cancel: Option<Arc<AtomicBool>>,
+    /// Run each step of a segment as soon as it is complete in the streamed reply.
+    pub stream: bool,
+    /// Show the maps of apps the task names, so one segment can open an app and go on.
+    pub target_maps: bool,
+    /// Open the model's and checkers' connections on a background thread when the run starts.
+    pub prewarm: bool,
+    /// After a segment whose goal held, ask the fast checker (Jev) whether the whole task is done,
+    /// alongside the next planner call; if it is confident, end there instead of waiting for "done".
+    pub early_check: bool,
 }
 
 impl Options {
-    fn cancelled(&self) -> bool {
+    pub(crate) fn cancelled(&self) -> bool {
         self.cancel.as_ref().is_some_and(|c| c.load(Ordering::Relaxed))
     }
 }
@@ -67,6 +79,10 @@ impl Default for Options {
             view_limit: 250,
             verbose: false,
             cancel: None,
+            stream: true,
+            target_maps: true,
+            prewarm: true,
+            early_check: true,
         }
     }
 }
@@ -92,6 +108,8 @@ pub struct Outcome {
     pub ms: u64,
     /// Wall time of each planner call, in order (also the ones that answered done or were unusable).
     pub model_calls_ms: Vec<u64>,
+    /// Time to the first reply text of each streamed planner call, in order.
+    pub model_first_text_ms: Vec<u64>,
     /// Where the time went, in milliseconds.
     pub timing: Timing,
 }
@@ -104,10 +122,12 @@ pub struct Timing {
     pub run_ms: u64,
     pub check_ms: u64,
     pub harness_ms: u64,
+    /// From the start of the run to the first effect delivered (0: none).
+    pub first_action_ms: u64,
 }
 
 thread_local! {
-    static TIMING: std::cell::Cell<Timing> = const { std::cell::Cell::new(Timing { observe_ms: 0, model_ms: 0, run_ms: 0, check_ms: 0, harness_ms: 0 }) };
+    static TIMING: std::cell::Cell<Timing> = const { std::cell::Cell::new(Timing { observe_ms: 0, model_ms: 0, run_ms: 0, check_ms: 0, harness_ms: 0, first_action_ms: 0 }) };
 }
 
 fn add_time(f: impl FnOnce(&mut Timing)) {
@@ -151,6 +171,9 @@ pub fn run_task<P: Platform + ?Sized>(
 ) -> Outcome {
     let start = Instant::now();
     TIMING.with(|c| c.set(Timing::default()));
+    if opts.prewarm {
+        prewarm(model, decider);
+    }
     let mut system = prompt::SYSTEM.to_string();
     if opts.mode == Mode::Step {
         system.push_str(prompt::STEP_MODE);
@@ -164,7 +187,12 @@ pub fn run_task<P: Platform + ?Sized>(
     let mut turns = Vec::new();
     let (mut calls, mut tin, mut tout) = (0u32, 0u64, 0u64);
     let mut failures_in_a_row = 0;
+    // Evidence for an early "is it done?" after a segment that held but did not claim to finish.
+    let mut ask_early: Option<String> = None;
     let call_ms: RefCell<Vec<u64>> = RefCell::new(Vec::new());
+    let first_text: RefCell<Vec<u64>> = RefCell::new(Vec::new());
+    let first_action: std::cell::Cell<Option<Instant>> = std::cell::Cell::new(None);
+    let first_action_ms = |at: Option<Instant>| at.map_or(0, |a| a.duration_since(start).as_millis() as u64);
     let finish =
         |ok: bool, summary: String, verdict: Option<Verdict>, turns: Vec<Turn>, calls, tin, tout| Outcome {
             ok,
@@ -176,8 +204,10 @@ pub fn run_task<P: Platform + ?Sized>(
             output_tokens: tout,
             ms: start.elapsed().as_millis() as u64,
             model_calls_ms: call_ms.borrow().clone(),
+            model_first_text_ms: first_text.borrow().clone(),
             timing: {
                 let mut t = TIMING.with(|c| c.get());
+                t.first_action_ms = first_action_ms(first_action.get());
                 let total = start.elapsed().as_millis() as u64;
                 t.harness_ms = total.saturating_sub(t.model_ms + t.check_ms);
                 t
@@ -196,28 +226,50 @@ pub fn run_task<P: Platform + ?Sized>(
         } else {
             history.join("\n")
         };
+        // Maps of the apps the task names, so a segment can open one and keep going.
+        let targets = if opts.target_maps {
+            maps::for_task(task, platform.platform(), app.as_deref())
+        } else {
+            Vec::new()
+        };
+        let targets = if targets.is_empty() {
+            String::new()
+        } else {
+            let lines: Vec<String> = targets.iter().map(|(n, m)| format!("- {n}: {m}")).collect();
+            format!("\n\nTARGET APP MAPS (apps the task names):\n{}", lines.join("\n"))
+        };
         let user = format!(
             // Stable parts first (task, app map), changing parts last, so prefix caches hit more.
-            "TASK: {task}\n\nAPP MAP ({}):\n{}\n\nHISTORY:\n{hist}\n\nVIEW:\n{view_text}",
+            "TASK: {task}\n\nAPP MAP ({}):\n{}{targets}\n\nHISTORY:\n{hist}\n\nVIEW:\n{view_text}",
             app.as_deref().unwrap_or("unknown app"),
             if map.is_empty() { "(none)" } else { &map }
         );
         if opts.verbose {
             log(&format!("--- turn {} view ---\n{view_text}", turn + 1));
         }
-        let reply = match model.complete(
+        // Steps run as soon as they are complete in the streamed reply (segment mode only).
+        let mut live = segment::Live::new(opts.stream && opts.mode == Mode::Segments);
+        live.gate = ask_early
+            .take()
+            .and_then(|evidence| decider.early(&evidence, &view_text));
+        let streamed = model.stream(
             &system,
             &[Msg {
                 user: true,
                 text: user,
             }],
-        ) {
+            &mut |chunk| live.feed(chunk, &mut *platform, &mut *approver, opts),
+        );
+        if first_action.get().is_none() {
+            first_action.set(live.first_effect);
+        }
+        let reply = match streamed {
             _ if opts.cancelled() => {
                 log(STOPPED);
                 return finish(false, STOPPED.into(), None, turns, calls, tin, tout);
             }
             Ok(r) => r,
-            Err(e) => {
+            Err(e) if live.ran.is_empty() && live.stop.is_none() => {
                 return finish(
                     false,
                     format!("model error: {e:#}"),
@@ -228,55 +280,133 @@ pub fn run_task<P: Platform + ?Sized>(
                     tout,
                 );
             }
+            // Steps already ran: report the broken stream like a failed segment and look again.
+            Err(e) => {
+                live.stop.get_or_insert(segment::Stop::Failed(serde_json::json!({
+                    "reason": format!("the reply stream broke after {} steps ran: {e:#}", live.ran.len())
+                })));
+                model::Reply {
+                    text: live.text().to_string(),
+                    ..model::Reply::default()
+                }
+            }
         };
-        add_time(|x| x.model_ms += reply.ms);
-        call_ms.borrow_mut().push(reply.ms);
+        // Time spent running streamed steps is run time, not model time.
+        let model_ms = reply.ms.saturating_sub(live.run_ms);
+        add_time(|x| x.model_ms += model_ms);
+        call_ms.borrow_mut().push(model_ms);
+        if let Some(ft) = reply.first_text_ms {
+            first_text.borrow_mut().push(ft);
+        }
         calls += 1;
         tin += reply.input_tokens;
         tout += reply.output_tokens;
-        let Some(answer) = extract_json(&reply.text) else {
-            history.push(format!(
-                "turn {}: your reply was not a JSON object; answer with exactly one JSON object",
-                turn + 1
+        let streamed_steps = live.ran.len();
+        let answer = extract_json(&reply.text);
+        // The early check is due before anything of this reply runs, including a "done".
+        let wants_gate = live.gate.is_some()
+            && answer
+                .as_ref()
+                .is_some_and(|a| a["done"].is_string() || a["program"].is_object());
+        if wants_gate || live.early_done {
+            let confirmed = live.early_done || live.gate_confirms();
+            if confirmed {
+                add_time(|x| x.check_ms += live.gate_ms);
+                // A "done" reply carries the answer the user asked for; keep it.
+                let summary = answer
+                    .as_ref()
+                    .and_then(|a| a["done"].as_str())
+                    .map(String::from)
+                    .unwrap_or_else(|| turns.last().map_or_else(String::new, |t| t.note.clone()));
+                log(&format!(
+                    "check (early, {}): Confirmed after the last segment ({} ms waited); {}",
+                    decider.name(),
+                    live.gate_ms,
+                    if answer.as_ref().is_some_and(|a| a["done"].is_string()) {
+                        "the planner's done stands without a second check"
+                    } else {
+                        "nothing of the planner's next reply ran"
+                    }
+                ));
+                return finish(true, summary, Some(Verdict::Confirmed), turns, calls, tin, tout);
+            }
+        } else if live.gate.is_some() {
+            log("early check not used (the reply had no program)");
+        }
+        if let Some(v) = live.gate_verdict
+            && !live.early_done
+        {
+            add_time(|x| x.check_ms += live.gate_ms);
+            log(&format!(
+                "check (early, {}): {v:?}, so the planner's reply is used ({} ms waited)",
+                decider.name(),
+                live.gate_ms
             ));
-            log("model reply was not JSON; asking again");
-            continue;
-        };
-
-        if let Some(done) = answer["done"].as_str() {
-            log(&format!("model says done: {done} ({} ms model)", reply.ms));
-            let (v, why) = verify(platform, decider, task, opts, log);
-            if v == Verdict::Contradicted {
+        }
+        if live.stop.is_none() && live.refused.is_empty() && streamed_steps == 0 {
+            let Some(answer) = answer.as_ref() else {
                 history.push(format!(
-                    "turn {}: you said done, but the checker disagrees: {why}. Look again.",
+                    "turn {}: your reply was not a JSON object; answer with exactly one JSON object",
                     turn + 1
                 ));
+                log("model reply was not JSON; asking again");
                 continue;
+            };
+            if let Some(done) = answer["done"].as_str() {
+                log(&format!("model says done: {done} ({model_ms} ms model)"));
+                let (v, why) = verify(platform, decider, task, opts, log);
+                if v == Verdict::Contradicted {
+                    history.push(format!(
+                        "turn {}: you said done, but the checker disagrees: {why}. Look again.",
+                        turn + 1
+                    ));
+                    continue;
+                }
+                return finish(
+                    v == Verdict::Confirmed,
+                    done.to_string(),
+                    Some(v),
+                    turns,
+                    calls,
+                    tin,
+                    tout,
+                );
             }
-            return finish(
-                v == Verdict::Confirmed,
-                done.to_string(),
-                Some(v),
-                turns,
-                calls,
-                tin,
-                tout,
-            );
+            if let Some(why) = answer["fail"].as_str() {
+                log(&format!("model gives up: {why}"));
+                return finish(false, why.to_string(), None, turns, calls, tin, tout);
+            }
         }
-        if let Some(why) = answer["fail"].as_str() {
-            log(&format!("model gives up: {why}"));
-            return finish(false, why.to_string(), None, turns, calls, tin, tout);
-        }
-
-        let note = answer["note"].as_str().unwrap_or("").to_string();
+        let answer = answer.unwrap_or_default();
+        let note = answer["note"]
+            .as_str()
+            .map(String::from)
+            .or_else(|| segment::partial_note(&reply.text))
+            .unwrap_or_default();
         let finishes = answer["finishes_task"].as_bool().unwrap_or(false);
-        let src = answer["program"].to_string();
-        let program = match Program::parse(&src) {
+        let ran_note = if streamed_steps > 0 {
+            format!(" after {streamed_steps} steps already ran")
+        } else {
+            String::new()
+        };
+        // The whole program, once the reply is complete. Steps that ran must be its first steps.
+        let program = match &live.stop {
+            Some(segment::Stop::Invalid(e)) => Err(e.clone()),
+            Some(segment::Stop::Failed(_)) => Ok(None),
+            None if !live.refused.is_empty() => Ok(None),
+            None => match Program::parse(&answer["program"].to_string()) {
+                Ok(p) if p.steps().get(..streamed_steps) == Some(&live.ran[..]) => Ok(Some(p)),
+                Ok(_) => Err("the finished reply does not match the steps that ran".into()),
+                Err(e) if reply.truncated => Err(format!("{e} (the reply hit the token limit)")),
+                Err(e) => Err(e),
+            },
+        };
+        let program = match program {
             Ok(p) => p,
             Err(e) => {
-                log(&format!("invalid program: {e}"));
+                log(&format!("invalid program{ran_note}: {e}"));
                 history.push(format!(
-                    "turn {}: your program was invalid ({e}); fix it",
+                    "turn {}: your program was invalid{ran_note} ({e}); fix it",
                     turn + 1
                 ));
                 failures_in_a_row += 1;
@@ -294,7 +424,9 @@ pub fn run_task<P: Platform + ?Sized>(
                 continue;
             }
         };
-        if opts.mode == Mode::Step {
+        if let Some(program) = &program
+            && opts.mode == Mode::Step
+        {
             let effects = program
                 .steps()
                 .iter()
@@ -308,30 +440,40 @@ pub fn run_task<P: Platform + ?Sized>(
                 continue;
             }
         }
-        log(&format!("segment {}: {note} ({} ms model)", turn + 1, reply.ms));
-        platform.watch_files(program.files());
+        log(&format!(
+            "segment {}: {note} ({model_ms} ms model{})",
+            turn + 1,
+            reply
+                .first_text_ms
+                .map(|t| format!(", first text at {t} ms"))
+                .unwrap_or_default()
+        ));
         let run_start = Instant::now();
-        let (result, refused) = {
-            let mut guarded = Guarded {
-                inner: &mut *platform,
-                approver: &mut *approver,
-                refused: Vec::new(),
-                cancel: opts.cancel.as_deref(),
-            };
-            let mut session = Session::new(&program, &mut guarded);
-            let r = match session.run() {
-                Ok(stats) => Ok(stats),
-                Err(f) => Err(serde_json::to_value(f).unwrap_or_default()),
-            };
-            drop(session);
-            (r, guarded.refused)
+        let result = match (&live.stop, &program) {
+            (Some(segment::Stop::Failed(f)), _) => Err(f.clone()),
+            (_, Some(program)) if live.refused.is_empty() => {
+                // What is left after the streamed steps: usually only the goal, on a fresh read.
+                let rest = program.steps()[streamed_steps..].to_vec();
+                live.run(platform, approver, opts, rest, streamed_steps, true)
+            }
+            _ => Err(serde_json::json!({"reason": "denied"})),
         };
+        if first_action.get().is_none() {
+            first_action.set(live.first_effect);
+        }
+        let refused = std::mem::take(&mut live.refused);
         let actions = platform.drain_log();
         for a in &actions {
             log(&format!("  {a}"));
         }
-        let run_ms = run_start.elapsed().as_millis() as u64;
+        let run_ms = run_start.elapsed().as_millis() as u64 + live.run_ms;
         add_time(|x| x.run_ms += run_ms);
+        if streamed_steps > 0 {
+            log(&format!(
+                "  ({streamed_steps} steps ran while the reply streamed, {} ms)",
+                live.run_ms
+            ));
+        }
         let result_text = match &result {
             Ok(_) => "ok: steps ran and the goal held".to_string(),
             Err(f) => {
@@ -347,7 +489,7 @@ pub fn run_task<P: Platform + ?Sized>(
         turns.push(Turn {
             note: note.clone(),
             result: result_text.clone(),
-            model_ms: reply.ms,
+            model_ms,
             run_ms,
             actions,
         });
@@ -383,6 +525,13 @@ pub fn run_task<P: Platform + ?Sized>(
         match result {
             Ok(_) => {
                 failures_in_a_row = 0;
+                if !finishes && opts.early_check && opts.mode == Mode::Segments {
+                    ask_early = Some(format!(
+                        "{task}\n\nSTEPS THE AGENT RAN (each checked by the runtime on a fresh read of the screen):\n{}\n\nThe last step's goal held on a fresh read: {}",
+                        history.join("\n"),
+                        answer["program"]["goal"]
+                    ));
+                }
                 if finishes {
                     let evidence = format!(
                         "{task}\n\nSTEPS THE AGENT RAN (each checked by the runtime on a fresh read of the screen):\n{}\n\nThe final step's goal held on a fresh read: {}",
@@ -433,6 +582,21 @@ pub fn run_task<P: Platform + ?Sized>(
     )
 }
 
+/// Opens the connections of `model` and `decider` on a background thread and returns at once.
+/// Voice front ends call this when the user starts speaking; `run_task` calls it at its start.
+/// The checkers' hosts may be far away, and their check comes at the end of the run, when a
+/// connection opened now is still in the pool.
+pub fn prewarm(model: &dyn Model, decider: &dyn Decider) {
+    let warmers: Vec<model::Warmer> = [model.warmer(), decider.warmer()].into_iter().flatten().collect();
+    if warmers.is_empty() {
+        return;
+    }
+    // A failed spawn only loses the head start.
+    let _ = std::thread::Builder::new()
+        .name("parachute-prewarm".into())
+        .spawn(move || warmers.into_iter().for_each(|w| w()));
+}
+
 fn verify<P: Platform + ?Sized>(
     platform: &mut P,
     decider: &mut dyn Decider,
@@ -462,3 +626,6 @@ fn verify<P: Platform + ?Sized>(
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
