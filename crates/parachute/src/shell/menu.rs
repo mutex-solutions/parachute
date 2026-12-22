@@ -84,7 +84,13 @@ fn pick() -> Result<Option<Action>> {
         }
         // With the assistant open, the first row closes it: say so.
         let open = super::state::ask_pill().is_some();
-        for (glyph, label, action) in ROWS {
+        // While it works, Stop is the first row: the menu opens with its first row
+        // selected, so Enter stops. (The menu has no way to preselect or dim a row.)
+        let mut rows: Vec<_> = ROWS.iter().collect();
+        if busy {
+            rows.sort_by_key(|r| r.2 != Action::Stop);
+        }
+        for (glyph, label, action) in rows {
             let label = match action {
                 Action::Talk if open => CLOSE_LABEL,
                 _ => label,

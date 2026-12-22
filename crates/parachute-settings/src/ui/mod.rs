@@ -373,15 +373,15 @@ fn build(
         .build();
     sidebar.append(&nav_scroll);
     let foot = gtk::Label::builder()
-        // One line, 12 px clear of the sidebar's edges; the version is this crate's
-        // (the workspace version), never a constant kept by hand.
-        .label(format!("v{} · saved as you change", env!("CARGO_PKG_VERSION")))
+        // One short line under the icons' column that fits in a monospace font too; the
+        // version is this crate's (the workspace version), never a constant kept by hand.
+        .label(format!("v{} · autosaved", env!("CARGO_PKG_VERSION")))
         .tooltip_text(
             "Settings are saved as you change them. A running assistant uses them the next time it starts.",
         )
         .xalign(0.0)
         .ellipsize(gtk::pango::EllipsizeMode::End)
-        .margin_start(12)
+        .margin_start(22)
         .margin_end(12)
         .margin_bottom(14)
         .margin_top(8)

@@ -114,6 +114,15 @@ const SHORT_MAX: usize = 150;
 /// clause (the whole text is in the tooltip and in "Copy report"). A skipped or failed check
 /// says what to do when the report has a fix.
 pub fn short(check: &Check) -> String {
+    // A passed check of the self-test in plain words; the report's own wording (the
+    // literal command and what came back) is in the tooltip and in "Copy report".
+    if check.status == Status::Ok {
+        match check.name.as_str() {
+            "Terminal" => return "ran a command in a terminal and read the result back".into(),
+            "Keyboard" => return "typed into its own terminal window and read the text back".into(),
+            _ => {}
+        }
+    }
     let text = match (&check.fix, check.status) {
         (Some(fix), Status::Skip) => format!("skipped: {fix}"),
         (Some(fix), Status::Fail | Status::Warn) => fix.clone(),
@@ -202,7 +211,7 @@ mod tests {
         };
         assert_eq!(short(&long).chars().count(), 150);
         let wordy = Check {
-            name: "Terminal".into(),
+            name: "Screen read".into(),
             status: Status::Ok,
             detail: format!(
                 "ran `echo parachute-selftest` in tmux session `parachute` and read it back, {}; closed it",
@@ -219,6 +228,14 @@ mod tests {
             ..wordy
         };
         assert!(short(&terminal).ends_with("read back parachute-selftest-58557"));
+        let plain = Check {
+            name: "Terminal".into(),
+            ..terminal
+        };
+        assert_eq!(
+            short(&plain),
+            "ran a command in a terminal and read the result back"
+        );
         let voice = |detail: &str, status| Check {
             name: "Voice".into(),
             status,

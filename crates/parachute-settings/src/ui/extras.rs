@@ -192,9 +192,9 @@ fn keycap_box(keys: &str) -> gtk::Box {
     caps
 }
 
-/// Fill the key list from the settings and the bindings file. Returns how many keys that
-/// are set are not bound yet.
-fn fill_shortcuts(list: &gtk::Box, cfg: &parachute_config::Config) -> usize {
+/// Fill the key list from the settings and the bindings file. Returns the actions whose
+/// key is set but not written to Hyprland yet, by the first word of their title ("Talk").
+fn fill_shortcuts(list: &gtk::Box, cfg: &parachute_config::Config) -> Vec<&'static str> {
     while let Some(child) = list.first_child() {
         list.remove(&child);
     }
@@ -205,7 +205,7 @@ fn fill_shortcuts(list: &gtk::Box, cfg: &parachute_config::Config) -> usize {
         .filter(|l| !l.trim_start().starts_with("--"))
         .collect::<Vec<_>>()
         .join("\n");
-    let mut missing = 0;
+    let mut missing = Vec::new();
     for s in SHORTCUTS {
         let line = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
@@ -252,15 +252,23 @@ fn fill_shortcuts(list: &gtk::Box, cfg: &parachute_config::Config) -> usize {
             let caps = keycap_box(&keys);
             // Keycaps stay dim until Hyprland has the binding.
             if s.key.is_some() && !written.contains(&format!("\"{}\"", keys.trim())) {
-                missing += 1;
+                missing.push(s.title.split(' ').next().unwrap_or(s.title));
                 let mut cap = caps.first_child();
                 while let Some(c) = cap {
                     c.add_css_class("dim");
                     cap = c.next_sibling();
                 }
-                caps.set_tooltip_text(Some("not bound yet"));
+                caps.set_tooltip_text(Some("Chosen here, but not written to Hyprland yet"));
+                side.append(&caps);
+                let note = gtk::Label::builder()
+                    .label("not written yet")
+                    .halign(gtk::Align::End)
+                    .build();
+                note.add_css_class("warn-line");
+                side.append(&note);
+            } else {
+                side.append(&caps);
             }
-            side.append(&caps);
         }
         line.append(&side);
         list.append(&line);
@@ -268,8 +276,8 @@ fn fill_shortcuts(list: &gtk::Box, cfg: &parachute_config::Config) -> usize {
     missing
 }
 
-/// The keys as keycaps, one row per action. When keys are not bound yet, a notice bar on
-/// top says how many and holds the button that writes them.
+/// The keys as keycaps, one row per action. When keys are not written yet, a notice bar on
+/// top names them and holds the button that writes them.
 pub fn bindings(ctx: &Rc<Ctx>) -> gtk::Widget {
     let column = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
@@ -317,12 +325,18 @@ pub fn bindings(ctx: &Rc<Ctx>) -> gtk::Widget {
         let (clash, clashes) = (clash.clone(), clashes.clone());
         Rc::new(move |cfg| {
             let missing = fill_shortcuts(&list, cfg);
-            notice_text.set_label(&match missing {
-                1 => "⚠  1 key is not bound yet".to_string(),
-                n => format!("⚠  {n} keys are not bound yet"),
+            notice_text.set_label(&match missing.as_slice() {
+                [one] => format!("⚠  {one} is not written to Hyprland yet"),
+                [first @ .., last] => {
+                    format!(
+                        "⚠  {} and {last} are not written to Hyprland yet",
+                        first.join(", ")
+                    )
+                }
+                [] => String::new(),
             });
-            notice.set_visible(missing > 0);
-            again.set_visible(missing == 0);
+            notice.set_visible(!missing.is_empty());
+            again.set_visible(missing.is_empty());
             // Ask Hyprland (through `parachute setup conflicts`) whether a key is taken.
             let mut cmd = parachute();
             cmd.args(["setup", "conflicts"]);

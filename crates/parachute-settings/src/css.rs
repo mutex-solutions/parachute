@@ -229,7 +229,7 @@ window.parachute .sidebar-pane {{ background-color: {bg}; border-right: 1px soli
 .parachute .krow-title {{ font-weight: 700; font-size: 1.1em; }}
 .parachute .keycap {{ background-color: {keycap}; border: 1px solid {line_strong}; border-bottom-width: 2px; border-radius: {control}px; padding: 2px 9px; min-height: 22px; font-size: 12px; color: {fg}; }}
 .parachute .keycap.unset {{ border-style: dashed; color: {fg2}; }}
-.parachute .keycap.dim {{ opacity: 0.8; }}
+.parachute .keycap.dim {{ opacity: 0.45; }}
 .parachute .warn-line {{ color: {warn}; font-size: 12px; }}
 .parachute .ok-line {{ color: {green}; font-size: 12px; }}
 .parachute toast {{ background-color: {raised}; color: {fg}; border: 1px solid {line_strong}; border-radius: {control}px; box-shadow: 0 6px 18px rgba(0,0,0,0.28); }}

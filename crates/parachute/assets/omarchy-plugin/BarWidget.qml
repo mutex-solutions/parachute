@@ -191,7 +191,7 @@ BarWidget {
     ColorAnimation { to: root.smokeAt(0, root.accent); duration: 900; easing.type: Easing.InOutSine }
   }
 
-  // 0 -> 1 -> 0, slow: the payload's pulse while listening, the dome's breath
+  // 0 -> 1 -> 0, slow: the badge's pulse while listening, the dome's breath
   // while working.
   property real breath: 0
   SequentialAnimation on breath {
@@ -202,7 +202,7 @@ BarWidget {
     onRunningChanged: if (!running) root.breath = 0
   }
 
-  // 0 -> 1 every 2.4 s: the payload's orbit under the dome while thinking.
+  // 0 -> 1 every 2.4 s: which of the three dots is lit while thinking.
   property real orbit: 0.25
   NumberAnimation on orbit {
     from: 0; to: 1; duration: 2400; loops: Animation.Infinite
@@ -225,10 +225,12 @@ BarWidget {
     : (busy && !still ? flowing : (tint !== "" ? tint : (busy ? smokeAt(0, accent) : own)))
 
   // Parachute's mark, the canopy (design tokens, section 7), on its 24 x 24
-  // grid: a scalloped dome, two cords and the payload. The dome stays in every
-  // state; what hangs under it says what Parachute is doing. The bar scales
-  // the mark to its icon size from the frame below, which never changes, so
-  // the moving parts do not make the icon jump.
+  // grid: a scalloped dome, two cords and the payload. The whole mark is the
+  // same in every state; the colour and a small badge at the lower right say
+  // what Parachute is doing (dot: listening, three dots: thinking, ring:
+  // asking, tick: done, "!": error; working has no badge, the dome breathes).
+  // The bar scales the mark to its icon size from the frame below, which never
+  // changes, so the moving parts do not make the icon jump.
   Component {
     id: mark
 
@@ -240,8 +242,9 @@ BarWidget {
       opacity: root.blink
 
       readonly property real stroke: 2
-      readonly property bool cords: root.phase === "idle" || root.phase === "working"
-      readonly property bool payload: !root.done && !root.failed
+      // The badge's centre.
+      readonly property real bx: 19.6
+      readonly property real by: 19.6
 
       ShapePath {
         strokeWidth: -1
@@ -270,42 +273,67 @@ BarWidget {
         // Cords.
         ShapePath {
           strokeWidth: frame.stroke * 0.85
-          strokeColor: frame.cords ? root.paint : "transparent"
+          strokeColor: root.paint
           fillColor: "transparent"
           capStyle: ShapePath.RoundCap
           joinStyle: ShapePath.RoundJoin
           PathSvg { path: "M 2.2 12.6 L 12 21 M 21.8 12.6 L 12 21" }
         }
 
-        // Done: a tick under the canopy. Error: an exclamation mark.
+        // The payload, where the cords meet.
         ShapePath {
-          strokeWidth: frame.stroke * 1.1
-          strokeColor: root.done || root.failed ? root.paint : "transparent"
-          fillColor: "transparent"
-          capStyle: ShapePath.RoundCap
-          joinStyle: ShapePath.RoundJoin
-          PathSvg { path: root.failed ? "M 12 15.4 L 12 18.6 M 12 22.2 L 12 22.21" : "M 7.4 18.2 L 10.7 21.5 L 16.8 15.3" }
+          strokeWidth: -1
+          strokeColor: "transparent"
+          fillColor: root.paint
+          PathSvg { path: "M 10.1 21.2 a 1.9 1.9 0 1 0 3.8 0 a 1.9 1.9 0 1 0 -3.8 0 Z" }
         }
       }
 
-      // The payload: at rest under the cords, pulsing while Parachute listens,
-      // circling under the dome while it thinks.
+      // The badge. Done: a tick. Error: an exclamation mark.
+      Shape {
+        width: 24
+        height: 24
+        preferredRendererType: Shape.CurveRenderer
+        visible: root.done || root.failed
+        ShapePath {
+          strokeWidth: 1.9
+          strokeColor: root.paint
+          fillColor: "transparent"
+          capStyle: ShapePath.RoundCap
+          joinStyle: ShapePath.RoundJoin
+          PathSvg { path: root.failed ? "M 19.6 15.2 L 19.6 19.4 M 19.6 22.6 L 19.6 22.61" : "M 16.4 19.8 L 18.6 22 L 22.6 17" }
+        }
+      }
+
+      // Listening: a dot that pulses. Asking: a ring (a different shape, so it
+      // reads without colour too).
       Rectangle {
-        // A question is a ring, not a dot: its shape differs from listening and
-        // thinking even without colour.
-        readonly property real r: root.asking ? 2.9 : (root.listening ? 1.9 + 1.0 * root.breath : 1.9)
-        readonly property real angle: root.orbit * 2 * Math.PI
-        readonly property real cx: root.phase === "thinking" ? 12 + 5 * Math.cos(angle) : 12
-        readonly property real cy: root.phase === "thinking" ? 18.8 + 2 * Math.sin(angle) : (root.listening ? 19.6 : (root.asking ? 20.4 : 21.2))
-        visible: frame.payload
-        x: cx - r
-        y: cy - r
+        readonly property real r: root.asking ? 2.7 : 2.1 + 0.7 * root.breath
+        visible: root.listening || root.asking
+        x: frame.bx - r
+        y: frame.by - r
         width: 2 * r
         height: 2 * r
         radius: r
         color: root.asking ? "transparent" : root.paint
         border.width: root.asking ? 1.5 : 0
         border.color: root.paint
+      }
+
+      // Thinking: three dots in a row, lit one after the other.
+      Repeater {
+        model: 3
+        Rectangle {
+          required property int index
+          visible: root.phase === "thinking"
+          x: 15.2 + 3.1 * index
+          y: frame.by - 1
+          width: 2
+          height: 2
+          radius: 1
+          color: root.paint
+          opacity: root.moving ? 0.45 + 0.55 * Math.max(0, Math.cos((root.orbit - index / 3) * 2 * Math.PI)) : 1
+        }
       }
     }
   }
