@@ -647,9 +647,14 @@ impl Content {
                 // The agent's last step ("Delete the file …") is not an answer either.
                 let bare = text.is_empty() || (m.result_ok && text == "Done.");
                 if let Some(rest) = text.strip_prefix(crate::state::UNSURE).filter(|_| !m.result_ok) {
-                    c.title = "Done, but I could not confirm it".into();
-                    c.body = shorten(&first_upper(rest.trim()), 400);
-                    c.card = !c.body.is_empty();
+                    // It may well not be done: what the agent believes stands under an honest headline.
+                    let says = match first_upper(rest.trim()) {
+                        s if s.is_empty() => "It may be done.".into(),
+                        s => shorten(&s, 380),
+                    };
+                    c.title = "I could not confirm this".into();
+                    c.body = format!("{says} Please check.");
+                    c.card = true;
                 } else if bare || (m.result_ok && is_instruction(&text) && !m.task.is_empty()) {
                     c.title = "Done".into();
                     // With no sentence of its own, the result says what was done: the request.
@@ -1291,10 +1296,13 @@ pub(crate) mod tests {
         };
         let (phase, c) = done("I think this is done, but I could not confirm it. 12 times 12 is 144.");
         assert_eq!(phase, Phase::Done);
-        assert_eq!(c.title, "Done, but I could not confirm it");
-        assert_eq!((c.body.as_str(), c.card), ("12 times 12 is 144.", true));
+        assert_eq!(c.title, "I could not confirm this");
+        assert_eq!(
+            (c.body.as_str(), c.card),
+            ("12 times 12 is 144. Please check.", true)
+        );
         let (_, c) = done(crate::state::UNSURE);
-        assert!(!c.card && c.title == "Done, but I could not confirm it");
+        assert_eq!(c.body, "It may be done. Please check.");
     }
 
     #[test]

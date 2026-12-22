@@ -463,11 +463,12 @@ internal class PillView(context: Context) : ViewGroup(context) {
                 val all = state.result.trim().ifEmpty { if (state.ok) "Done" else "Not finished" }
                 // With no sentence of its own, a good result says what was done: the request.
                 val asked = state.request.trim().trimEnd('.').takeIf { state.ok && it.isNotEmpty() && all.trimEnd('.') == "Done" }
-                // The core ran the task but could not check its end: that is not a failure, so nothing is red.
+                // The core ran the task but could not check its end. That is not a failure, so nothing is red; it may
+                // well not be done either, so what the agent believes stands under an honest headline.
                 val unsure = !state.ok && all.startsWith(UNSURE)
                 val cut = Regex("(?<=[.!?])\\s+|\\s+·\\s+").find(all)
-                val head = if (stopped) "Stopped" else if (unsure) "Done, but I could not confirm it" else if (cut != null) all.substring(0, cut.range.first).trimEnd('.') else all.trimEnd('.')
-                val rest = if (stopped) "I won’t do anything more." else asked ?: cut?.let { all.substring(it.range.last + 1).trim() }?.ifEmpty { null }
+                val head = if (stopped) "Stopped" else if (unsure) "I could not confirm this" else if (cut != null) all.substring(0, cut.range.first).trimEnd('.') else all.trimEnd('.')
+                val rest = if (stopped) "I won’t do anything more." else if (unsure) all.removePrefix(UNSURE).trim().ifEmpty { "It may be done." } + " Please check." else asked ?: cut?.let { all.substring(it.range.last + 1).trim() }?.ifEmpty { null }
                 row(
                     Kind.DONE, state, head, rest,
                     if (stopped || unsure) Glyph.CANOPY else if (state.ok) Glyph.CHECK else Glyph.BANG, Control.CLOSE, UiAction.Dismiss, UiAction.TapToTalk,
