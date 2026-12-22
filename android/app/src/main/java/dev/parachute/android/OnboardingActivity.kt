@@ -123,6 +123,8 @@ class OnboardingActivity : Activity() {
         if (modelOpen) saveModel()
         store.welcomed = true
         if (then != null) startActivity(Intent(this, then))
+        // Home, not the system's accessibility page that was opened from here and still lies under this screen.
+        if (talk) startActivity(Intent(this, MainActivity::class.java))
         if (talk) AssistantService.open(this, "welcome")
         finish()
     }

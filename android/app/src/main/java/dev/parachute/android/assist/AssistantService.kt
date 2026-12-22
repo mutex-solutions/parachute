@@ -360,7 +360,8 @@ class AssistantService : Service(), TaskRunner.Listener {
             // The setup is incomplete, or a task is already running: say why, in the runner's own words.
             val why = TaskRunner.lines().lastOrNull() ?: "Could not start."
             UiBus.publish(UiState.Error(why))
-            main.postDelayed({ if (UiBus.current is UiState.Error && !TaskRunner.running) UiBus.publish(UiState.Idle) }, ERROR_SHOWN_MS)
+            // A problem the user has to fix (no key, no connection) stays until they tap or close the pill.
+            if (!dev.parachute.android.app.Problems.isLine(why)) main.postDelayed({ if (UiBus.current is UiState.Error && !TaskRunner.running) UiBus.publish(UiState.Idle) }, ERROR_SHOWN_MS)
         }
     }
 
