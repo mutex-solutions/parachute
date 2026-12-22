@@ -21,3 +21,7 @@ rustix = { version = "1", features = ["fs", "process"] }
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+# Only for `examples/poke.rs`, the live click test.
+evdev = "0.13"

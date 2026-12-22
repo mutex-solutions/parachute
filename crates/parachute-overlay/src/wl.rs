@@ -779,6 +779,13 @@ impl PointerHandler for App {
                 continue;
             }
             let at = self.scene.hit(e.position.0 as f32, e.position.1 as f32, now);
+            let debug = std::env::var_os("PARACHUTE_OVERLAY_DEBUG").is_some();
+            if debug && !matches!(e.kind, PointerEventKind::Motion { .. }) {
+                eprintln!(
+                    "pointer {:?} at {:.0},{:.0} on {at:?}",
+                    e.kind, e.position.0, e.position.1
+                );
+            }
             match e.kind {
                 PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } => {
                     self.pointer_in = true;
