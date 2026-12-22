@@ -74,7 +74,12 @@ pub enum UiEvent {
     /// The task ended.
     Done {
         ok: bool,
+        /// The run's summary in the log's words; front ends use it only to tell how the run ended.
         summary: String,
+        /// The words for the person ([`crate::agent::Outcome::user_text`]). Empty from a sender
+        /// that has none: then `summary` is shown.
+        #[serde(default)]
+        text: String,
         #[serde(default)]
         ms: u64,
     },
@@ -257,6 +262,7 @@ mod tests {
             UiEvent::Done {
                 ok: true,
                 summary: "done".into(),
+                text: String::new(),
                 ms: 12,
             },
             UiEvent::Error {

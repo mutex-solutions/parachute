@@ -561,6 +561,36 @@ fn an_app_opened_ahead_is_in_the_history_of_the_first_planner_call() {
 }
 
 #[test]
+fn a_done_that_reads_like_a_step_is_not_kept_but_an_answer_is() {
+    // The planner sometimes answers `done` with its next order: nobody is told to do it.
+    let (out, _, _) = run(
+        r#"{"done":"Open Display settings and enable dark theme if it is off."}"#.into(),
+        None,
+        true,
+        true,
+    );
+    assert_eq!(out.summary, "");
+    assert_eq!(out.end, End::Unverified);
+    assert_eq!(
+        out.user_text(),
+        "I think this is done, but I could not confirm it."
+    );
+    // The answer to a question is the whole point of the run.
+    let (out, _, _) = run(
+        r#"{"done":"Today is Tuesday, 22 December 2026."}"#.into(),
+        None,
+        true,
+        true,
+    );
+    assert_eq!(out.summary, "Today is Tuesday, 22 December 2026.");
+    assert!(
+        out.spoken_text().ends_with("Today is Tuesday, 22 December 2026."),
+        "{}",
+        out.spoken_text()
+    );
+}
+
+#[test]
 fn text_typed_by_a_failed_segment_is_not_typed_again_unasked() {
     // Every turn types "Hello" and then asserts something that is not on screen.
     let typing = r#"{"note":"type","program":{"version":1,"steps":[{"type":{"window":"w","text":"Hello"}}],"goal":{"exists":{"name":"Nowhere"}}},"finishes_task":true}"#;
@@ -615,4 +645,11 @@ fn text_typed_by_a_failed_segment_is_not_typed_again_unasked() {
         &mut |_| (),
     );
     assert_eq!(effects.get(), 2);
+}
+
+#[test]
+fn the_planner_is_told_what_a_done_sentence_is_for() {
+    assert!(prompt::SYSTEM.contains("read aloud to the user"));
+    assert!(prompt::SYSTEM.contains("Never an instruction or a plan"));
+    assert!(prompt::SYSTEM.contains("If the TASK is a question"));
 }

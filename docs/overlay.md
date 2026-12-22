@@ -118,7 +118,7 @@ overlay answers the same way. The types are in
 {"type":"doing","text":"Waiting for Trash"}   // what happens this moment; the pill counts a wait over 1 s
 {"type":"action","label":"click Empty","kind":"click","rect":[812,560,96,36]}
 {"type":"approval","id":2,"what":"click \"Empty Trash\"","timeout_ms":20000}
-{"type":"checking"} {"type":"done","ok":true,"summary":"Trash is empty."}
+{"type":"checking"} {"type":"done","ok":true,"summary":"Trash is empty.","text":"Trash is empty."}
 {"type":"error","message":"I could not reach the model."}
 {"type":"idle"} {"type":"dismiss"} {"type":"stop_request"} {"type":"ping"}
 // overlay -> agent
