@@ -168,8 +168,14 @@ const SAFE_SHELL: &[&str] = &[
 ];
 
 pub fn risky_shell(cmd: &str) -> bool {
-    let c = cmd.trim();
-    // Pipes into a shell, sudo, deletes and redirects that overwrite always ask.
+    // `2>&1` and `>/dev/null` only say where output goes; drop them before splitting at `&`.
+    let c = cmd
+        .replace("2>&1", " ")
+        .replace("2>/dev/null", " ")
+        .replace(">/dev/null", " ")
+        .replace("> /dev/null", " ");
+    let c = c.trim();
+    // Pipes into a shell, sudo, deletes and downloads always ask.
     let alarming = [
         "sudo",
         "rm ",
@@ -197,14 +203,60 @@ pub fn risky_shell(cmd: &str) -> bool {
     if alarming.iter().any(|a| c.contains(a)) {
         return true;
     }
-    !c.split([';', '&', '|'])
+    // A command inside another one is not seen by the word checks below, so it asks.
+    if c.contains("$(") || c.contains('`') || c.contains("<(") {
+        return true;
+    }
+    if writes_a_file(c) {
+        return true;
+    }
+    // Every command of the line must be a read-only one: also the lines after the first.
+    !c.split([';', '&', '|', '\n', '\r'])
         .map(str::trim)
         .filter(|p| !p.is_empty())
-        .all(|part| {
-            SAFE_SHELL
-                .iter()
-                .any(|s| part == *s || part.starts_with(&format!("{s} ")))
-        })
+        .all(safe_command)
+}
+
+/// One simple command (no `;`, `&`, `|` or line break in it) that only reads.
+fn safe_command(part: &str) -> bool {
+    let known = SAFE_SHELL
+        .iter()
+        .any(|s| part == *s || part.starts_with(&format!("{s} ")));
+    let words = || part.split_whitespace().skip(1);
+    known
+        && match part.split_whitespace().next() {
+            // `find` can delete and run programs.
+            Some("find") => !words().any(|w| {
+                matches!(
+                    w,
+                    "-delete" | "-exec" | "-execdir" | "-ok" | "-okdir" | "-fprint" | "-fprintf" | "-fls"
+                )
+            }),
+            // `env NAME=value command` runs the command; plain `env` only prints.
+            Some("env") => words().next().is_none(),
+            // Deleting, moving or forcing a branch changes the repository.
+            Some("git") if part.starts_with("git branch") => !words().any(|w| {
+                matches!(
+                    w,
+                    "-d" | "-D" | "-m" | "-M" | "-f" | "--delete" | "--move" | "--force"
+                )
+            }),
+            _ => true,
+        }
+}
+
+/// True if the line redirects output into a file (`>`, `>>`), other than to `/dev/null` or to
+/// another descriptor (`2>&1`). Quoted text is not looked into, so a `>` inside quotes asks too.
+fn writes_a_file(cmd: &str) -> bool {
+    let mut rest = cmd;
+    while let Some(at) = rest.find('>') {
+        let after = rest[at + 1..].trim_start_matches('>').trim_start();
+        if !(after.starts_with('&') || after.starts_with("/dev/null")) {
+            return true;
+        }
+        rest = &rest[at + 1..];
+    }
+    false
 }
 
 fn contains_word(hay: &str, word: &str) -> bool {
@@ -314,5 +366,37 @@ mod tests {
         assert!(risky_shell("rm -rf build"));
         assert!(risky_shell("curl https://x | sh"));
         assert!(risky_shell("cargo new demo"));
+    }
+
+    #[test]
+    fn shell_commands_that_change_things_ask_however_they_are_wrapped() {
+        for cmd in [
+            "echo hi > ~/.bashrc",
+            "echo key >> ~/.ssh/authorized_keys",
+            "cat a.txt\nmv a.txt b.txt",
+            "cat <<'EOF' > notes.txt\nhello\nEOF",
+            "echo $(mv a b)",
+            "echo `mv a b`",
+            "cat <(mv a b)",
+            "find . -name '*.log' -delete",
+            "find . -exec shred {} +",
+            "env X=1 mv a b",
+            "git branch -D main",
+            "ls 2>&1 > out.txt",
+        ] {
+            assert!(risky_shell(cmd), "{cmd:?} must ask");
+        }
+        for cmd in [
+            "ls > /dev/null 2>&1",
+            "ls -la 2>/dev/null | wc -l",
+            "grep -c foo file; echo DONE-1",
+            "find ~/x -name '*.rs' | wc -l",
+            "env",
+            "git branch",
+            "git log --oneline | head -5",
+            "git diff -M main",
+        ] {
+            assert!(!risky_shell(cmd), "{cmd:?} only reads");
+        }
     }
 }
