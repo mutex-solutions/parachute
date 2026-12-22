@@ -7,7 +7,8 @@ for you. No computer is needed after the install.
 You need:
 
 - a phone with Android 11 or newer (arm64; x86_64 emulators work too);
-- an API key for a model: Anthropic, or any OpenAI-compatible endpoint.
+- an API key for a model: Anthropic, OpenAI, or your own OpenAI-compatible server (which may
+  need no key).
 
 ## 1. Install the APK
 
@@ -30,9 +31,9 @@ fails with `INSTALL_FAILED_UPDATE_INCOMPATIBLE`, uninstall the old one first.
 
 ## 2. The welcome steps
 
-Open Parachute. The first screen is "Set up Parachute": three things it needs, and two
-optional shortcuts. Every step can be left for later, and you can come back to this screen
-from Settings → Calling Parachute → Setup.
+Open Parachute. The first screen is "Set up Parachute": two permissions, the setup form,
+and two optional shortcuts. One key is enough; everything else has a working default. Every step can be left for later, and you can come back to this screen
+from Settings → Ways to open it → Setup.
 
 ![The welcome screen on first launch](images/android-setup.png)
 
@@ -41,8 +42,21 @@ from Settings → Calling Parachute → Setup.
 | Step | Button | What happens |
 |---|---|---|
 | Microphone | Allow | Android asks for the microphone (and, on Android 13 and newer, for notifications). |
-| Accessibility | Open settings | Android's accessibility settings open. Tap "Parachute" in the list, turn on "Use Parachute", and tap Allow when Android asks about full control. |
-| Model | Add | A small form: Anthropic or OpenAI-compatible, API key, model id, and an optional base URL. "Test" makes one tiny call and says "Works · 0.8 s" or what is wrong. Then "Save". |
+| Accessibility | Turn on | Android's accessibility settings open. Tap "Parachute" in the list, turn on "Use Parachute", and tap Allow when Android asks about full control. |
+| Your AI key | Save and test | The form below. It folds away once the model has answered. |
+
+**The form.** Paste your key, check the model, tap "Save and test".
+
+| Card | What to fill in | Default |
+|---|---|---|
+| **Model** | "Provider": Anthropic, OpenAI or Other (OpenAI-compatible). "Address": filled in for Anthropic and OpenAI; for Other, for example `http://192.168.1.20:11434/v1`. "API key". "Model": once there is a key, Parachute reads the provider's model list and picks one; tap the arrow to choose another, or type a name. | Anthropic |
+| **Voice in** | How Parachute hears you: "This phone's speech recognition", "ElevenLabs" (needs an ElevenLabs key) or "Your own speech server" (needs its address, for example `http://192.168.1.20:8000/v1`). | This phone's speech recognition |
+| **Voice out** | How Parachute answers aloud: "This phone's voice", "ElevenLabs", "Your own speech server" or "Off". | This phone's voice |
+| **Done-checker** | A TypeSafe Jev key. Jev then double-checks that a task is really done. Optional, recommended. | not set |
+
+"Save and test" saves the form, then shows a result on each card: "Works · claude-sonnet-5-6
+answered in 800 ms", or what is wrong and how to fix it. The model test asks one tiny
+question, so it uses a few tokens. A Jev key is only saved, not tested.
 
 **The accessibility switch is greyed out?** Android does that for apps installed from a
 file. Open the phone's Settings → Apps → Parachute, tap ⋮ at the top right, then "Allow
@@ -117,7 +131,7 @@ model.
 
 ![The plan on the pill, with Cancel and Start](images/android-plan.png)
 
-- For every task: Settings → "Check the plan with me first".
+- For every task: Settings → "Show me the plan first".
 - For one task: begin with "plan first", for example "Plan first: turn on dark theme."
 
 Tap Start or Cancel, or just say "yes" or "no". You can also say a change, and it makes a
@@ -129,19 +143,17 @@ new plan. No answer within 30 seconds means no.
 
 | Page | What is there | Default |
 |---|---|---|
-| **Model** | Anthropic or OpenAI-compatible; base URL (optional); model id; API key; "Test connection". | Anthropic; no model and no key |
-| **Checker and safety** | A checker model for the final "is it really done?" look (optional; empty lets Parachute pick a fast one). A TypeSafe Jev key (optional; with it, Jev checks first). The list of steps it always asks about. | empty |
-| **Check the plan with me first** | Show a short plan and wait for "start" before every task. | off |
-| **Voice** | "Speak replies". An ElevenLabs key (optional): with it, ElevenLabs listens and speaks instead of the phone's own engines. A live microphone meter. | speaks; the phone's own speech |
-| **Turn detection** | When you count as finished talking: Patient (1000 ms of silence), Normal (600 ms) or Fast (400 ms), or your own value from 300 to 2000 ms. "Smart end of turn" waits when a sentence is clearly unfinished. "Let me interrupt while it speaks". "Stay open until I close it". | Normal; all three on |
+| **Setup form** | The same four cards as on the welcome screen: Model, Voice in, Voice out and Done-checker, with "Save and test" ([step 2](#2-the-welcome-steps)). | the phone's own speech; no model and no key |
+| **What it asks first** | The list of steps it always asks about. A model for the final "is it really done?" look (optional; empty lets Parachute pick a fast one). | empty |
+| **Show me the plan first** | Show a short plan and wait for "start" before every task. | off |
+| **Listening** | When you count as finished talking: Patient (1000 ms of silence), Normal (600 ms) or Fast (400 ms), or your own value from 300 to 2000 ms. "Smart end of turn" waits when a sentence is clearly unfinished. "Let me interrupt while it speaks". "Stay open until I close it". A live microphone meter. | Normal; all three on |
 | **Look** | Theme: System, Light or Dark. Colours follow your wallpaper (Android 12 and newer). "Reduce motion". | System; full motion |
-| **Calling Parachute** | Whether Parachute is the digital assistant, whether the tile is added, whether the accessibility service is on, and "Setup" to see the welcome steps again. | |
+| **Ways to open it** | Whether Parachute is the digital assistant, whether the tile is added, whether the accessibility service is on, and "Setup" to see the welcome steps again. | |
 | **Self-test**, **Help** | See below. | |
 
 Each page saves when you leave it.
 
-**Base URL.** Leave it empty for the provider's own address. For a gateway or your own
-server, `https://` works anywhere. Plain `http://` is accepted only for a host on your own
+**Address.** Change it only for a gateway or your own server. There, `https://` works anywhere. Plain `http://` is accepted only for a host on your own
 network: private and loopback addresses, Tailscale addresses, and names ending in
 `.local`, `.lan`, `.internal`, `.home.arpa` or `.ts.net`.
 
@@ -165,7 +177,7 @@ and Parachute is not yet the digital assistant.
 | Screen reading | Reads the current screen through the engine. |
 | Screen control | Opens Settings, waits for it, goes Home. |
 | Ways in | Tells you if another app is the digital assistant. |
-| Model reachable | Always skipped: the self-test uses no AI. Use Settings → Model → "Test connection". |
+| Model reachable | Always skipped: the self-test uses no AI. Use Settings → "Save and test". |
 
 ## 7. Permissions
 
@@ -174,7 +186,7 @@ and Parachute is not yet the digital assistant.
 | Accessibility service | To read the screen as text and to tap, type and scroll. It also draws the pill, so no "display over other apps" permission is needed. |
 | Microphone | To hear you. It is on only while the pill is open and listening. |
 | Notifications | The running-task notification with Stop, and the result. |
-| Internet | To call the model you set up (and ElevenLabs or Jev, if you gave those keys). |
+| Internet | To call the model you set up (and ElevenLabs, your speech server or Jev, if you set them up). |
 | Foreground service | Keeps the open assistant on top of other apps, and runs the task, until you close or stop it. |
 
 Parachute does not ask for contacts, location, storage, the camera or SMS.
@@ -188,10 +200,10 @@ Parachute does not ask for contacts, location, storage, the camera or SMS.
   is blanked first. No screenshots are sent.
 - **The checker:** the same endpoint by default. If you add a TypeSafe Jev key, the task
   and the screen text also go to TypeSafe.
-- **Speech:** without an ElevenLabs key, the phone's own speech recognition and
-  text-to-speech are used (on the device when the phone offers that; some phones use
-  their vendor's network service). With an ElevenLabs key, your recorded request and the
-  reply text go to ElevenLabs.
+- **Speech:** by default the phone's own speech recognition and text-to-speech are used (on
+  the device when the phone offers that; some phones use their vendor's network service).
+  With ElevenLabs or your own speech server as Voice in, your recorded request goes there;
+  as Voice out, the reply text goes there.
 - **What stays on the phone:** your settings; your keys, encrypted with a key in the
   Android Keystore; and a list of past runs (the request, the result and timings), which
   feeds "Recent". The app is excluded from Android backups. Uninstalling the app removes
@@ -208,10 +220,10 @@ Run the self-test first. It finds most problems.
 | "Turn on Parachute's accessibility service first." | Android turns the service off after an app update or a crash. Turn it on again in Settings → Accessibility. |
 | No pill appears | The accessibility service draws the pill. Turn the service on. |
 | Holding power opens another assistant | Settings → Apps → Default apps → Digital assistant app → Parachute. |
-| "The key was refused." / "The provider does not know this model." | Settings → Model: fix the key or the model id, then "Test connection". |
-| "Plain http:// works only for a host on your own network." | Use `https://`, or a host on your own network. |
-| "Voice input isn't available on this device." | The phone has no speech recognition. Add an ElevenLabs key in Settings → Voice, or type your tasks. |
-| It cuts you off, or waits too long | Settings → Turn detection: Patient or Fast. |
+| "The key was refused." / "The provider does not know this model." | Settings: paste the whole key again or pick a model from the list, then "Save and test". |
+| "http:// works only on your own network." | Use `https://`, or a host on your own network. |
+| "Voice input isn't available on this device." | The phone has no speech recognition. In Settings → Voice in, choose ElevenLabs or your own speech server, or type your tasks. |
+| It cuts you off, or waits too long | Settings → Listening: Patient or Fast. |
 | The keys are gone after a restore or reset | The Keystore key was reset. Enter the keys again. |
 | `INSTALL_FAILED_UPDATE_INCOMPATIBLE` | A build signed with another key is installed. Uninstall it, then install again. |
 
@@ -232,7 +244,7 @@ adb install -r android/app/build/outputs/apk/debug/app-debug.apk
 ```
 
 To reach a model gateway on your computer's network from a phone on USB, forward a port
-and use `http://127.0.0.1:8317` as the base URL:
+and use `http://127.0.0.1:8317` as the address:
 
 ```sh
 socat TCP-LISTEN:8317,bind=127.0.0.1,fork,reuseaddr TCP:GATEWAY_HOST:8317 &

@@ -59,8 +59,10 @@ class VoiceInput(
         val id = ++session
         listening = true
         onState(State.LISTENING, "Listening…")
-        if (settings.elevenKey.isNotBlank()) {
-            scribe(id, settings.elevenKey, testAudio)
+        if (settings.hearsWithEleven) {
+            scribe(id, "elevenlabs ${ElevenLabs.STT_MODEL}", testAudio) { wav -> ElevenLabs.transcribe(settings.elevenKey, wav) }
+        } else if (settings.hearsWithServer) {
+            scribe(id, "speech server", testAudio) { wav -> SpeechServer.transcribe(settings.speechUrl, wav) }
         } else {
             val onDevice = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
                 runCatching { SpeechRecognizer.isOnDeviceRecognitionAvailable(context) }.getOrDefault(false)
@@ -105,7 +107,8 @@ class VoiceInput(
 
     // ---- ElevenLabs Scribe -------------------------------------------------------------------------------------
 
-    private fun scribe(id: Int, key: String, testAudio: File?) {
+    /** Our own recording, then [transcribe] (ElevenLabs Scribe or your own speech server) turns the WAV into text. */
+    private fun scribe(id: Int, engine: String, testAudio: File?, transcribe: (ByteArray) -> String) {
         thread(name = "parachute-listen") {
             try {
                 val c = Capture(if (testAudio != null) FileSource(testAudio) else MicSource(), endSilenceMs)
@@ -122,8 +125,8 @@ class VoiceInput(
                     return@thread
                 }
                 main.post { if (id == session) onState(State.TRANSCRIBING, "Transcribing…") }
-                val text = ElevenLabs.transcribe(key, heard.wav)
-                val timing = VoiceTiming("elevenlabs ${ElevenLabs.STT_MODEL}", heard.lastVoiceAt, heard.endpointAt, SystemClock.uptimeMillis())
+                val text = transcribe(heard.wav)
+                val timing = VoiceTiming(engine, heard.lastVoiceAt, heard.endpointAt, SystemClock.uptimeMillis())
                 main.post { deliver(id, text, timing) }
             } catch (e: Exception) {
                 Log.w(TAG, "scribe failed: ${e.javaClass.simpleName}")
