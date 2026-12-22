@@ -91,7 +91,8 @@ class Palette(context: Context) {
         PaletteKind.ERR -> errSmoke
     }
 
-    private fun status(c: Int) = intArrayOf(c, mix(c, smoke[0], 0.5f), mix(c, Color.WHITE, 0.25f), smoke[2])
+    /** Only a hint of the theme's smoke: a question must read as amber all round the screen, not as work. */
+    private fun status(c: Int) = intArrayOf(c, mix(c, smoke[0], 0.25f), mix(c, Color.WHITE, 0.25f), mix(c, smoke[2], 0.2f))
 
     /**
      * Material You accents are often one hue in three tones, and grey wallpapers give colourless ones. Smoke in

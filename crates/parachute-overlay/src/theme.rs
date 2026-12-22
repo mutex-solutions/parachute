@@ -150,9 +150,10 @@ impl Theme {
     pub fn status_smoke(&self, status: Rgb) -> [Rgb; 4] {
         [
             status,
-            mix(status, self.smoke[0], 0.5),
+            mix(status, self.smoke[0], 0.25),
             mix(status, [1.0; 3], 0.25),
-            self.smoke[2],
+            // Only a hint of the theme: a question must read as amber all round, not as work.
+            mix(status, self.smoke[2], 0.2),
         ]
     }
 
