@@ -116,9 +116,16 @@ chmod +x "$WORK/fakebin/sudo"
 run env PATH="$WORK/fakebin:$PATH" PARACHUTE_UINPUT_DEVICE="$WORK/no-such-device" \
   sh "$ROOT/install.sh" --yes --no-packages --no-bindings > "$WORK/log10" 2>&1 || { cat "$WORK/log10"; fail "uinput install failed"; }
 for want in 'modprobe uinput' '/etc/modules-load.d/parachute.conf' '/etc/udev/rules.d/70-parachute-uinput.rules' \
-  'udevadm control --reload-rules' 'usermod -aG input'; do
+  'udevadm control --reload-rules'; do
   grep -q -- "$want" "$WORK/sudo.log" || { cat "$WORK/sudo.log"; fail "the uinput setup did not run: $want"; }
 done
+# The group is only changed for a user who is not in it yet.
+if id -nG "${USER:-tester}" 2>/dev/null | tr ' ' '\n' | grep -qx input; then
+  grep -q -- 'usermod' "$WORK/sudo.log" && { cat "$WORK/sudo.log"; fail "usermod ran for a user who is in group input already"; }
+  grep -q 'is in group input already' "$WORK/log10" || fail "no word that the user is in the group already"
+else
+  grep -q -- 'usermod -aG input' "$WORK/sudo.log" || { cat "$WORK/sudo.log"; fail "the uinput setup did not run: usermod -aG input"; }
+fi
 grep -q 'log out and in again' "$WORK/log10" || fail "no hint to log in again"
 grep -q '^udev_rule=1$' "$WORK/home/.local/state/parachute/install.state" || fail "the udev rule was not remembered for uninstall"
 run env PATH="$WORK/fakebin:$PATH" sh "$ROOT/install.sh" --no-packages --no-bindings < /dev/null > "$WORK/log11" 2>&1 || true
