@@ -1,0 +1,143 @@
+//! The scene: model + motion + painter in one place, shared by the live
+//! surface and the offline shots.
+use crate::anim::Anim;
+use crate::layout::{self, Content, Rect};
+use crate::paint::{Frame, Painter};
+use crate::state::{Control, Model};
+use crate::text::{Fonts, Scaled};
+use crate::theme::Theme;
+use tiny_skia::Pixmap;
+
+pub struct Scene {
+    pub model: Model,
+    pub anim: Anim,
+    pub fonts: Fonts,
+    painter: Painter,
+    theme: Theme,
+    /// The theme we are fading from, and when the switch began.
+    old_theme: Option<(Theme, f64)>,
+    pub blur: bool,
+    pub hover: Option<Control>,
+    pub pressed: Option<Control>,
+}
+
+impl Scene {
+    pub fn new(theme: Theme, blur: bool) -> Self {
+        let mut fonts = Fonts::new(theme.font.as_deref());
+        let model = Model::new();
+        let content = Content::of(&model, 0.0);
+        let l = layout::layout(
+            &content,
+            &mut Scaled {
+                fonts: &mut fonts,
+                scale: 1.0,
+            },
+        );
+        Self {
+            anim: Anim::new(content, l),
+            model,
+            fonts,
+            painter: Painter::default(),
+            theme,
+            old_theme: None,
+            blur,
+            hover: None,
+            pressed: None,
+        }
+    }
+
+    /// Switch theme with a 400 ms cross-fade.
+    pub fn set_theme(&mut self, theme: Theme, now: f64) {
+        if theme == self.theme {
+            return;
+        }
+        if theme.font != self.theme.font {
+            self.fonts.set_family(theme.font.as_deref());
+        }
+        let old = std::mem::replace(&mut self.theme, theme);
+        self.old_theme = Some((old, now));
+    }
+
+    /// The colours to paint with right now.
+    pub fn theme(&self, now: f64) -> Theme {
+        match &self.old_theme {
+            Some((old, at)) if now - at < 0.4 => old.blend(&self.theme, ((now - at) / 0.4) as f32),
+            _ => self.theme.clone(),
+        }
+    }
+
+    /// Recompute words and layout and advance the motion. Returns the delay to the next frame.
+    pub fn update(&mut self, now: f64, scale: f32) -> Option<f32> {
+        let content = Content::of(&self.model, now);
+        if content != self.anim.content {
+            let l = layout::layout(
+                &content,
+                &mut Scaled {
+                    fonts: &mut self.fonts,
+                    scale,
+                },
+            );
+            self.anim.set_content(content, l, now);
+        }
+        let fading = self.old_theme.as_ref().is_some_and(|(_, at)| now - at < 0.45);
+        if !fading {
+            self.old_theme = None;
+        }
+        let theme = self.theme(now);
+        let next = self.anim.step(&self.model, &theme, now);
+        if fading { Some(crate::anim::MORPH) } else { next }
+    }
+
+    /// Paint the pill surface. Call `update` first.
+    pub fn paint(&mut self, px: &mut Pixmap, now: f64, scale: f32) {
+        let theme = self.theme(now);
+        let ring = self
+            .model
+            .ask
+            .as_ref()
+            .map_or((0.0, 0), |a| (a.left / a.total, a.left.ceil().max(0.0) as u32));
+        let prev = self
+            .anim
+            .prev
+            .as_ref()
+            .map(|(c, l)| (c, l, self.anim.content_out(now)));
+        let frame = Frame {
+            scale,
+            drawn: self.anim.drawn(now),
+            radius: self.anim.radius(),
+            content: &self.anim.content,
+            layout: &self.anim.layout,
+            content_in: self.anim.content_in(now),
+            prev,
+            params: self.anim.params(&theme),
+            theme: &theme,
+            blur: self.blur,
+            hover: self.hover,
+            pressed: self.pressed,
+            ring,
+            level: self.anim.l,
+            t: now as f32,
+        };
+        self.painter.paint(px, &frame, &mut self.fonts);
+    }
+
+    /// The control under a point of the surface (logical pixels).
+    pub fn hit(&self, x: f32, y: f32, now: f64) -> Option<Control> {
+        layout::hit(&self.anim.content, &self.anim.layout, &self.anim.drawn(now), x, y)
+    }
+
+    /// The rectangle that takes pointer input, at the pill's target size. A question takes
+    /// its whole card (resting the pointer on it pauses the countdown). Everything else takes
+    /// only the control at the right end: clicks on the words go through to the app below.
+    pub fn input_rect(&self) -> Rect {
+        let (c, l) = (&self.anim.content, &self.anim.layout);
+        let d = layout::Drawn::centred(l.w, l.h, 0.0);
+        if c.phase.expanded() {
+            d.rect()
+        } else if c.end != layout::End::None {
+            Rect::new(d.x + d.w - 38.0, d.y, 38.0, layout::H)
+        } else {
+            Rect::default()
+        }
+    }
+}

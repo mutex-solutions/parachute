@@ -14,6 +14,7 @@ Status: early. Omarchy (Hyprland) is the first-class desktop. GNOME works too. A
 | `parachute-android` + `android/` | The Android platform and app: accessibility service, on-device agent with voice, or driven from a computer over ADB. |
 | `parachute-linux` | The Linux platform: AT-SPI accessibility, Hyprland IPC, keyboard input, app launching, and the agent's own terminal (tmux). |
 | `parachute-voice` | Microphone, endpointing, speech-to-text and text-to-speech backends, playback. |
+| `parachute-overlay` | What you see on Omarchy / Hyprland: the pill at the top of the screen, the glow around the screen edge while the agent is in charge, and the marks where it acts. |
 | `parachute` | The `parachute` command. |
 
 How the pieces work together, from a spoken task to the done-check, is in [docs/how-it-works.md](docs/how-it-works.md).
@@ -208,6 +209,21 @@ waits for your yes. Both are described in [docs/voice-turns.md](docs/voice-turns
 
 Building with voice needs the ALSA headers (`alsa-lib`; `libasound2-dev` on Debian and Ubuntu).
 Key bindings for Omarchy and plain Hyprland, and every setting, are in [docs/omarchy.md](docs/omarchy.md).
+
+## See it work (Omarchy / Hyprland)
+
+A pill at the top of the screen shows what Parachute is doing: listening, the plan,
+the current step, a question before anything risky, the result. While it is in charge
+the screen edge glows, every click leaves a mark, and Esc or the Stop button ends it.
+
+```sh
+parachute overlay --demo          # every state, no model and no microphone
+parachute run --ui "Open LibreOffice Writer and type: hello"
+parachute assistant toggle        # bind this to one key: open the assistant, press again to close
+```
+
+It follows your Omarchy theme, lets clicks through everywhere but the pill, and the agent
+never reads it as a window. Details: [docs/overlay.md](docs/overlay.md).
 
 ## Use from other agents
 

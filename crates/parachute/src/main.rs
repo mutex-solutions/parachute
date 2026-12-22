@@ -11,6 +11,7 @@ mod listen;
 mod mcp;
 mod report;
 mod stoppable;
+mod ui;
 
 #[derive(Parser)]
 #[command(
@@ -69,6 +70,9 @@ enum Cmd {
         /// Print the outcome as JSON
         #[arg(long)]
         json: bool,
+        /// Show the on-screen pill for this task even if the assistant is not open
+        #[arg(long)]
+        ui: bool,
         /// Plan check: say what is about to be done and wait for a yes before acting
         /// (also PARACHUTE_PLAN_CHECK=1, or start the task with "plan first:")
         #[arg(long)]
@@ -138,6 +142,34 @@ enum Cmd {
         #[arg(long, value_name = "FILE")]
         save_audio: Option<std::path::PathBuf>,
     },
+    /// The on-screen pill, screen-edge glow and action marks (Wayland). Usually started by
+    /// `parachute assistant`; `--demo` plays every state without a model or a microphone.
+    Overlay {
+        /// Play the scripted self-test of every state, then exit
+        #[arg(long)]
+        demo: bool,
+        /// Stay open as an assistant and wait for events
+        #[arg(long)]
+        open: bool,
+        /// Stay open as an assistant and run the listening session beside it
+        #[arg(long)]
+        assistant: bool,
+        /// Write a PNG of every state into this folder instead of opening a surface
+        #[arg(long, value_name = "DIR")]
+        shots: Option<std::path::PathBuf>,
+    },
+    /// Open or close the persistent assistant (bind `parachute assistant toggle` to one key)
+    Assistant {
+        /// toggle, open, close or status
+        #[arg(default_value = "toggle")]
+        action: String,
+    },
+    /// Stop the work in progress (what Esc and the pill's Stop button do)
+    Stop {
+        /// Sent by the Escape binding
+        #[arg(long)]
+        key: bool,
+    },
     /// Check this desktop: accessibility, keyboard, tmux, browser, microphone, model and
     /// speech settings. Calls no model. Exits non-zero when a check fails
     Doctor {
@@ -169,6 +201,14 @@ fn main() -> Result<()> {
     envfile::load();
     let cli = Cli::parse();
     match &cli.cmd {
+        Cmd::Overlay {
+            demo,
+            open,
+            assistant,
+            shots,
+        } => return ui::overlay(*demo, *open, *assistant, shots.clone()),
+        Cmd::Assistant { action } => std::process::exit(ui::assistant(action)?),
+        Cmd::Stop { key } => std::process::exit(ui::stop(*key)),
         Cmd::Doctor { .. } | Cmd::Demo { .. } if cli.platform == Target::Android => {
             anyhow::bail!("doctor and demo check the Linux desktop; the Android app has its own self-test");
         }
@@ -291,9 +331,14 @@ fn main() -> Result<()> {
             max_turns,
             verbose,
             json,
+            ui,
             plan,
         } => {
+            if ui {
+                ui::want();
+            }
             let mut platform = LinuxBackend::new(None)?;
+            platform.on_effect = ui::effect_hook();
             run_task(
                 &mut platform,
                 &task,
@@ -308,7 +353,13 @@ fn main() -> Result<()> {
         }
         Cmd::Terminal => parachute_linux::terminal::show()?,
         Cmd::Windows => print!("{}", mcp::linux_windows()?),
-        Cmd::Mcp { .. } | Cmd::Listen { .. } | Cmd::Doctor { .. } | Cmd::Demo { .. } => {
+        Cmd::Mcp { .. }
+        | Cmd::Listen { .. }
+        | Cmd::Overlay { .. }
+        | Cmd::Assistant { .. }
+        | Cmd::Stop { .. }
+        | Cmd::Doctor { .. }
+        | Cmd::Demo { .. } => {
             unreachable!("handled above")
         }
     }
@@ -331,8 +382,12 @@ fn run_task<P: parachute_core::agent::Platform>(
     let mut ask = TtyApprover;
     let mut allow = policy::AllowAll;
     let mut deny = policy::DenyRisky;
+    let mut pill = ui::approver();
     let approver: &mut dyn policy::Approver = if yes {
         &mut allow
+    } else if let Some(p) = pill.as_mut() {
+        // The overlay is up: ask in the pill.
+        &mut **p
     } else if std::io::IsTerminal::is_terminal(&std::io::stdin()) {
         &mut ask
     } else {
@@ -342,8 +397,12 @@ fn run_task<P: parachute_core::agent::Platform>(
     // has nobody to ask and the run is refused rather than done unseen.
     let mut tty_plan = TtyPlanApprover;
     let mut no_plan = RefusePlans;
+    let mut pill_plan = ui::plan_approver();
     let plan_approver: &mut dyn parachute_core::agent::plan::PlanApprover =
-        if std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+        if let Some(p) = pill_plan.as_mut() {
+            // The overlay is up: the plan is a card in the pill.
+            &mut **p
+        } else if std::io::IsTerminal::is_terminal(&std::io::stdin()) {
             &mut tty_plan
         } else {
             &mut no_plan
@@ -445,6 +504,11 @@ pub(crate) fn run_agent<P: parachute_core::agent::Platform + ?Sized>(
     deciders.push(&mut model_decider);
     let mut chain = decider::Chain { deciders };
     let decider: &mut dyn decider::Decider = &mut chain;
+    ui::emit(parachute_core::ui_event::UiEvent::Working {
+        task: task.to_string(),
+    });
+    let run_over = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let cancel = ui::cancel_flag(extras.cancel.clone(), &run_over);
     let opts = Options {
         mode: if mode == "step" {
             Mode::Step
@@ -453,7 +517,7 @@ pub(crate) fn run_agent<P: parachute_core::agent::Platform + ?Sized>(
         },
         max_turns,
         verbose,
-        cancel: extras.cancel.clone(),
+        cancel,
         // PARACHUTE_STREAM=0 waits for each whole reply before running its steps.
         stream: std::env::var("PARACHUTE_STREAM").map_or(true, |v| v.trim() != "0"),
         // PARACHUTE_TARGET_MAPS=0 hides the maps of apps the task names.
@@ -491,8 +555,17 @@ pub(crate) fn run_agent<P: parachute_core::agent::Platform + ?Sized>(
         }),
         task,
         &opts,
-        &mut |l| eprintln!("{l}"),
+        &mut |l| {
+            eprintln!("{l}");
+            ui::progress(l);
+        },
     );
+    run_over.store(true, std::sync::atomic::Ordering::SeqCst);
+    ui::emit(parachute_core::ui_event::UiEvent::Done {
+        ok: out.ok,
+        summary: out.summary.clone(),
+        ms: out.ms,
+    });
     log_outcome(task, &out);
     Ok((out, plan))
 }
@@ -570,6 +643,7 @@ fn android(cmd: Cmd, serial: Option<&str>) -> Result<()> {
             max_turns,
             verbose,
             json,
+            ui: _,
             plan,
         } => {
             if let Some(e) = &b.read_error {
@@ -589,7 +663,13 @@ fn android(cmd: Cmd, serial: Option<&str>) -> Result<()> {
         }
         Cmd::Windows => print!("{}", mcp::android_apps(&b)),
         Cmd::Terminal => anyhow::bail!("there is no agent terminal on Android"),
-        Cmd::Mcp { .. } | Cmd::Listen { .. } | Cmd::Doctor { .. } | Cmd::Demo { .. } => {
+        Cmd::Mcp { .. }
+        | Cmd::Listen { .. }
+        | Cmd::Overlay { .. }
+        | Cmd::Assistant { .. }
+        | Cmd::Stop { .. }
+        | Cmd::Doctor { .. }
+        | Cmd::Demo { .. } => {
             unreachable!("handled in main")
         }
     }
