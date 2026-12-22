@@ -5,7 +5,7 @@ A release is a git tag `vX.Y.Z` on `main`. Pushing the tag starts
 
 | File | What it is |
 |---|---|
-| `parachute-X.Y.Z-x86_64-linux.tar.gz` | The `parachute` binary, `install.sh`, `LICENSE`, `NOTICE`, `README.md`, `docs/omarchy.md`. Built on Ubuntu 24.04, so it needs glibc 2.39 or newer; it also carries `parachute-settings`, the Settings window (GTK 4 + libadwaita), and `libasound.so.2` (alsa-lib). |
+| `parachute-X.Y.Z-x86_64-linux.tar.gz` | The `parachute` binary, `install.sh`, `LICENSE`, `NOTICE`, `THIRD-PARTY-LICENSES` (the notices of the crates in the binaries), `README.md`, `docs/omarchy.md`. Built on Ubuntu 24.04, so it needs glibc 2.39 or newer; it also carries `parachute-settings`, the Settings window (GTK 4 + libadwaita), and `libasound.so.2` (alsa-lib). |
 | `parachute-X.Y.Z-aarch64-linux.tar.gz` | The same for 64-bit ARM. If this build fails, the release is still published without it. |
 | `parachute-X.Y.Z.apk` | The Android app (arm64-v8a and x86_64), release build, signed with your key. |
 | `SHA256SUMS` | Checksums of the files above. `install.sh` checks its download against it. |
@@ -37,13 +37,36 @@ keytool -genkeypair -v \
 password are the same one. Do not put the file in the repository (`*.keystore`
 and `*.jks` are ignored by git).
 
-### 2. Add the four repository secrets
+### 2. Protect the release
+
+Anyone who can push a tag starts a release, and a tag can be put on any commit. Three
+things stand in the way; the first is in the workflow, the other two are repository
+settings (kept as code in the infra repository):
+
+- **The commit must be on `main`**, where every change needs a reviewed pull request.
+  `scripts/check-release-commit.sh` fails the first job otherwise. Somebody who can push
+  can also change the workflow on their own commit, so this alone stops only mistakes.
+- **The `release` environment** holds the signing secrets. It has required reviewers, so
+  the job "Sign the APK" waits until a reviewer approves the run, and nothing is
+  published before that. Admins cannot skip it. The secrets must not exist as repository
+  secrets as well: every workflow on every branch can read those.
+- **A tag ruleset**: only the release owners can create, move or delete a tag. It binds
+  the workflow's own token too, so push the tag yourself before you start the workflow by
+  hand with `draft=false`.
+
+Anyone with write access can still replace the files of a release that is already out,
+unless "immutable releases" is on in the repository settings.
+
+Before you approve a run, check that the tag and commit are the ones you expect and that
+the first job passed.
+
+### 3. Add the four secrets to the `release` environment
 
 ```sh
-base64 -w0 parachute-release.jks | gh secret set ANDROID_KEYSTORE_B64 --repo mutex-solutions/parachute
-gh secret set ANDROID_KEYSTORE_PASSWORD --repo mutex-solutions/parachute   # asks for the value
-gh secret set ANDROID_KEY_ALIAS --repo mutex-solutions/parachute --body parachute
-gh secret set ANDROID_KEY_PASSWORD --repo mutex-solutions/parachute        # the same password for PKCS12
+base64 -w0 parachute-release.jks | gh secret set ANDROID_KEYSTORE_B64 --env release --repo mutex-solutions/parachute
+gh secret set ANDROID_KEYSTORE_PASSWORD --env release --repo mutex-solutions/parachute   # asks for the value
+gh secret set ANDROID_KEY_ALIAS --env release --repo mutex-solutions/parachute --body parachute
+gh secret set ANDROID_KEY_PASSWORD --env release --repo mutex-solutions/parachute        # the same password for PKCS12
 ```
 
 | Secret | Value |
@@ -53,19 +76,19 @@ gh secret set ANDROID_KEY_PASSWORD --repo mutex-solutions/parachute        # the
 | `ANDROID_KEY_ALIAS` | The alias given to `keytool` (`parachute` above). |
 | `ANDROID_KEY_PASSWORD` | The key password. |
 
-The workflow writes the keystore to the runner's temporary folder, passes its
-path to Gradle as `ANDROID_KEYSTORE_FILE`, and deletes it after the build.
-`android/app/build.gradle.kts` reads the signing settings only from these
-environment variables; nothing about the key is in git.
+The APK is built with the debug key in one job, which runs third-party actions, build
+scripts and Gradle plugins and never sees the secrets. A second job signs it
+(`scripts/sign-apk.sh`): it runs only GitHub's own actions, only its signing step gets the
+secrets, and the keystore file is deleted when that step ends. Nothing about the key is in git.
 
 Write down the key's fingerprint, to compare with what the release job prints
-("Name and check the APK" step):
+("Sign and check the APK" step):
 
 ```sh
 keytool -list -v -keystore parachute-release.jks -alias parachute | grep SHA256
 ```
 
-### 3. Nothing else
+### 4. Nothing else
 
 The workflow uses the built-in `GITHUB_TOKEN` to create the release. Actions are
 pinned to commit SHAs; `.github/dependabot.yml` proposes updates weekly.
@@ -86,6 +109,8 @@ pinned to commit SHAs; `.github/dependabot.yml` proposes updates weekly.
 
    ```sh
    cargo test --workspace --locked
+   cargo install --locked cargo-about --features cli   # once: writes THIRD-PARTY-LICENSES
+   scripts/test-release.sh             # the rules above still hold in release.yml
    scripts/package-linux.sh            # dist/parachute-0.2.0-x86_64-linux.tar.gz
    scripts/test-install.sh dist        # installs and uninstalls in a throwaway home
    ```
@@ -104,13 +129,15 @@ pinned to commit SHAs; `.github/dependabot.yml` proposes updates weekly.
    installing the last full release.
 
 4. Watch it: `gh run watch --repo mutex-solutions/parachute`. About 15 minutes
-   on the first run, less with warm caches. When it is done, the release is
+   on the first run, less with warm caches. Then "Sign the APK" waits for a reviewer:
+   Review deployments → `release` → Approve. When it is done, the release is
    public at `https://github.com/mutex-solutions/parachute/releases`.
 
 To build everything without publishing, start the workflow by hand
 (Actions → release → Run workflow, or
 `gh workflow run release.yml -f tag=v0.2.0 -f draft=true`). It creates a
-**draft** release you can inspect, then publish or delete.
+**draft** release you can inspect, then publish or delete. It must run on a commit of
+`main`, and it needs the same approval.
 
 If a release is bad: `gh release delete v0.2.0 --cleanup-tag`, fix, bump the
 patch version and release again. Do not reuse a version that people may have
@@ -169,5 +196,6 @@ Omarchy users can then install it with `omarchy-pkg-aur-add parachute-bin`
 ## What CI checks on every pull request
 
 `.github/workflows/ci.yml`: `cargo fmt`, `clippy -D warnings` and the tests;
-`shellcheck` on the scripts; a Linux tarball built and installed with
+`shellcheck` on the scripts; `scripts/test-release.sh` (who may release, who sees the
+signing secrets); a Linux tarball built and installed with
 `scripts/test-install.sh`; and the Android debug APK (uploaded as an artifact).

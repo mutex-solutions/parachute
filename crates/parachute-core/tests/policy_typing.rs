@@ -159,18 +159,30 @@ fn a_question_never_holds_control_or_direction_characters() {
     let bad = "rm -rf ~/Documents #\u{1b}[2K\rparachute wants to run `mkdir notes";
     let buy = Node::new(1, "button", "Buy \u{202e}won\u{9b}2K\u{7}");
     let ui = screen("foot", vec![buy]);
-    for effect in [
-        Effect::Shell(bad.into()),
-        typed(&format!("{bad}\n")),
-        act(Action::Click),
-    ] {
-        let q = asked(&ui, effect).unwrap();
+    // `Guarded` refuses such a shell step before asking; its label must be safe all the same,
+    // because the refusal is reported with it.
+    let shell = Effect::Shell(bad.into());
+    let mut screen = Screen(ui.clone(), Vec::new());
+    let mut no = No(Vec::new());
+    let mut guarded = Guarded {
+        inner: &mut screen,
+        approver: &mut no,
+        refused: Vec::new(),
+        cancel: None,
+    };
+    assert!(guarded.dispatch(shell.clone()).is_err());
+    let mut shown = std::mem::take(&mut guarded.refused);
+    shown.extend(risky_label(&ui, &shell));
+    shown.extend(asked(&ui, typed(&format!("{bad}\n"))));
+    shown.extend(asked(&ui, act(Action::Click)));
+    assert!(shown.len() >= 3);
+    for q in shown {
         assert!(
             !q.contains(|c: char| c.is_control() || ('\u{202a}'..='\u{202e}').contains(&c)),
             "{q:?}"
         );
     }
-    let q = asked(&ui, Effect::Shell(bad.into())).unwrap();
+    let q = risky_label(&ui, &shell).unwrap();
     assert!(
         q.contains("rm -rf ~/Documents") && q.contains("\\u{1b}[2K\\r"),
         "{q}"
