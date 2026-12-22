@@ -28,7 +28,7 @@ internal class DriftView(context: Context) : View(context) {
     /** Debug builds: draw the Android 11/12 version on any phone. */
     var forceFallback = false
     var palette = Palette(context)
-    /** The pill in stage pixels, its corner radius, the mark's centre (stage pixels) and the whole pill's opacity. */
+    /** The pill in window pixels, its corner radius, the mark's centre (window pixels) and the whole pill's opacity. */
     val pill = RectF()
     var radius = 0f
     var markX = 0f; var markY = 0f
@@ -47,7 +47,7 @@ internal class DriftView(context: Context) : View(context) {
         scaleX = SCALE.toFloat(); scaleY = SCALE.toFloat()
     }
 
-    /** Lays the view out over the top [h] pixels of a stage [w] pixels wide. */
+    /** Lays the view out over a window of [w] x [h] pixels. */
     fun place(w: Int, h: Int) = layout(0, 0, ceil(w / SCALE.toFloat()).toInt(), ceil(h / SCALE.toFloat()).toInt())
 
     override fun onDraw(canvas: Canvas) {
@@ -74,7 +74,7 @@ internal class DriftView(context: Context) : View(context) {
         s.setFloatUniform("u_band", d.band)
         s.setFloatUniform("u_calm", d.calm)
         s.setFloatUniform("u_light", if (palette.dark) 0f else 1f)
-        s.setFloatUniform("u_ain", if (palette.dark) 0.90f else 0.62f)
+        s.setFloatUniform("u_ain", if (palette.dark) 0.80f else 0.62f)
         s.setFloatUniform("u_aout", if (palette.dark) 0.42f else 0.50f)
         s.setFloatUniform("u_alpha", pillAlpha)
         s.setFloatUniform("u_shadow", if (palette.dark) 0.28f else 0.16f)

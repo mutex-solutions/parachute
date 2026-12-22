@@ -10,8 +10,20 @@ import android.view.View
 /**
  * Shows where the agent acts: the target's outline lights up and a ring opens from its middle, like a canopy
  * opening. Each mark lives [LIFE_MS]. A white under-stroke keeps it readable on any background.
+ *
+ * The view sits in a small window of its own that [Overlay] puts round the live marks and removes when the last
+ * one has faded ([onIdle]); marks are given in screen pixels and [originX], [originY] say where the window is.
  */
-class TapMarkView(context: Context) : View(context) {
+internal class TapMarkView(context: Context) : View(context) {
+    var originX = 0; var originY = 0
+    var onIdle: (() -> Unit)? = null
+
+    /** How far a mark draws beyond its target, in pixels. */
+    val reach: Int get() = (64 * dp).toInt()
+
+    /** The targets of the marks that are still showing. */
+    fun live(): List<RectF> = marks.map { it.rect }
+
     private class Mark(val rect: RectF, val at: Long)
 
     private var palette = Palette(context)
@@ -29,9 +41,10 @@ class TapMarkView(context: Context) : View(context) {
     }
 
     override fun onDraw(canvas: Canvas) {
-        if (marks.isEmpty()) return
         val now = SystemClock.uptimeMillis()
         marks.removeAll { now - it.at > LIFE_MS }
+        if (marks.isEmpty()) { onIdle?.invoke(); return }
+        canvas.translate(-originX.toFloat(), -originY.toFloat())
         val still = Palette.reduceMotion(context)
         for (m in marks) {
             val p = ((now - m.at) / LIFE_MS.toFloat()).coerceIn(0f, 1f)
@@ -70,7 +83,7 @@ class TapMarkView(context: Context) : View(context) {
             paint.color = Palette.withAlpha(c1, fade)
             canvas.drawCircle(cx, cy, 5f * dp * (1f - 0.4f * out), paint)
         }
-        if (marks.isNotEmpty()) postInvalidateOnAnimation()
+        postInvalidateOnAnimation()
     }
 
     private companion object {

@@ -82,18 +82,18 @@ internal object Smoke {
             float shadow = u_shadow * exp(-ss * ss / 200.0) * smoothstep(-0.5, 1.0, sd) * u_alpha;
             float xn = pos.x / u_pill.z;
             float2 uv = pos / u_H;
-            float2 p = uv * 0.85 + float2(-u_fl, 0.0);
+            float2 p = uv * 0.52 + float2(-u_fl, 0.0);
             // The warp fields are kept broad and gentle (two octaves, lowered frequency and strength): that gives the
             // long silky ribbons of the reference renders and stays smooth in a layer of a third of the resolution.
             float2 q = 0.40 * float2(fbm2(0.5 * (p + float2(0.0, 0.21 * u_ph))), fbm2(0.5 * (p + float2(5.2, 1.3) + float2(-0.17 * u_ph, 0.0))));
             float2 r = 0.38 * float2(fbm2(0.6 * (p + u_warp * q + float2(1.7, 9.2) + 0.150 * u_ph)), fbm2(0.6 * (p + u_warp * q + float2(8.3, 2.8) - 0.126 * u_ph)));
             float f = fbm2(p + u_warp * r);
-            float d = clamp(0.5 + 0.78 * f, 0.0, 1.0);
-            float3 col = mix(u_p0, u_p1, smoothstep(0.15, 0.85, 0.5 + 2.2 * q.x));
-            col = mix(col, u_p2, 0.85 * smoothstep(0.30, 0.90, 0.5 + 2.2 * r.y));
+            float d = clamp(0.5 + 0.72 * f, 0.0, 1.0);
+            float3 col = mix(u_p0, u_p1, smoothstep(0.15, 0.85, 0.5 + 3.4 * q.x));
+            col = mix(col, u_p2, 0.85 * smoothstep(0.30, 0.90, 0.5 + 3.2 * r.y));
             col = mix(col, u_p3, 0.75 * smoothstep(0.62, 0.98, d));
             col *= mix(0.85 + 0.35 * d, 1.0 - 0.10 * d, u_light);
-            float wisp = smoothstep(0.18, 0.80, d);
+            float wisp = smoothstep(0.26, 0.92, d);
             float2 dm = pos - u_mark;
             float knot = exp(-dot(dm, dm) / pow(0.62 * u_H, 2.0));
             float edgeX = u_reach + 0.25 * q.y;
@@ -112,9 +112,10 @@ internal object Smoke {
         }
     """
 
-    /** Aura. u_size = the screen in dp, u_R = corner radius, u_T = reach, all in dp. */
+    /** Aura. u_size = the screen, u_origin = where this strip starts on it, u_R = corner radius, u_T = reach, all in dp. */
     const val AURA = """
         uniform float u_dpr;
+        uniform float2 u_origin;
         uniform float2 u_size;
         uniform float u_R;
         uniform float u_T;
@@ -139,7 +140,7 @@ internal object Smoke {
             return mix(u_p3, u_p0, k);
         }
         half4 main(float2 xy) {
-            float2 pos = xy / u_dpr;
+            float2 pos = xy / u_dpr + u_origin;
             float2 c = u_size * 0.5;
             float dIn = -sdRoundRect(pos - c, c, u_R);
             float T = u_T * u_boost;
@@ -150,7 +151,8 @@ internal object Smoke {
             float n1 = fbm2(ring * 1.6 + float2(0.13 * u_ph, -0.09 * u_ph));
             float n2 = snoise(pos * 0.011 + float2(0.07 * u_ph, -0.05 * u_ph));
             float reach = T * (0.55 + 0.45 * (0.5 + 0.5 * n1));
-            float I = 0.85 * exp(-dIn / 1.6) + 0.50 * exp(-dIn / (0.20 * reach)) + 0.20 * exp(-dIn / (0.55 * reach));
+            // A little wider than the reference numbers: this layer has a quarter of the resolution, which would starve a 1.6 dp line.
+            float I = 0.85 * exp(-dIn / 2.6) + 0.55 * exp(-dIn / (0.26 * reach)) + 0.30 * exp(-dIn / (0.70 * reach));
             float fromTop = abs(atan(pos.x - c.x, -(pos.y - c.y) * u_size.x / u_size.y)) / 3.14159265;
             float reveal = 1.0 - smoothstep(u_g - 0.18, u_g, fromTop);
             I *= (0.80 + 0.20 * n2) * u_breath * u_fade * reveal;

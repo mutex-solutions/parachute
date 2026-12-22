@@ -1,6 +1,7 @@
 package dev.parachute.android.ui
 
 import android.content.Context
+import android.content.res.Configuration
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
@@ -16,6 +17,7 @@ import android.text.StaticLayout
 import android.text.TextPaint
 import android.text.TextUtils
 import android.view.ViewGroup
+import android.view.WindowInsets
 import kotlin.math.PI
 import kotlin.math.ceil
 import kotlin.math.max
@@ -24,8 +26,9 @@ import kotlin.math.sin
 
 /**
  * The pill: Parachute's one object on screen, at the top centre under the status bar. It draws every [UiState]
- * and grows in place between them on springs (design/tokens.md sections 3, 6 and 7). The view fills the stage
- * window, which is not touchable; touches reach it through the small touch window that [Overlay] keeps exactly
+ * and grows in place between them on springs (design/tokens.md sections 3, 6 and 7). The view is the root of a
+ * window across the top of the screen that never takes touches (so the pill can move and glow freely without the
+ * window resizing every frame); touches reach it through the small touch window that [Overlay] keeps exactly
  * over the pill and that asks [hitAt] what was tapped.
  *
  * Layers, bottom to top: the body (here), the smoke and shadow ([DriftView], a child), then rim, mark, text and
@@ -58,6 +61,9 @@ internal class PillView(context: Context) : ViewGroup(context) {
     val drift = DriftView(context)
     /** Called when the pill's final rectangle changes, so the touch window can follow. */
     var onTargetChanged: (() -> Unit)? = null
+    /** Called when dark/light, the wallpaper palette or the screen's shape changed. */
+    var onConfigured: (() -> Unit)? = null
+    private var lastWidth = 0
 
     private var palette = Palette(context)
     private val dp = resources.displayMetrics.density
@@ -96,7 +102,6 @@ internal class PillView(context: Context) : ViewGroup(context) {
     private var shakeAt = 0L
     private var approvalShownAt = 0L
     private var lastFrame = 0L
-    private var frame = 0
     private var pressed = -1
 
     init {
@@ -106,7 +111,7 @@ internal class PillView(context: Context) : ViewGroup(context) {
 
     private fun text(size: Float, face: Typeface) = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { textSize = size * sp; typeface = face }
 
-    /** The stage tells the pill where the status bar or camera cutout ends. */
+    /** Where the status bar or camera cutout ends. */
     fun setTopInset(px: Int) {
         if (px == topInset) return
         topInset = px
@@ -121,9 +126,28 @@ internal class PillView(context: Context) : ViewGroup(context) {
         invalidate()
     }
 
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) =
+        setMeasuredDimension(MeasureSpec.getSize(widthMeasureSpec), MeasureSpec.getSize(heightMeasureSpec))
+
+    override fun onApplyWindowInsets(insets: WindowInsets): WindowInsets {
+        val bars = insets.getInsetsIgnoringVisibility(WindowInsets.Type.statusBars()).top
+        setTopInset(maxOf(bars, insets.displayCutout?.safeInsetTop ?: 0))
+        return insets
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        onConfigured?.invoke()
+        reloadPalette()
+        requestLayout()
+    }
+
+    /** How much of the screen's top the pill needs right now, in pixels: its final rectangle plus halo and shadow. */
+    fun neededHeight(): Int = targetBounds().bottom + ((DriftView.HALO_DP + 14) * dp).toInt()
+
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
-        drift.place(r - l, min(b - t, topInset + (MAX_HEIGHT_DP * dp).toInt()))
-        if (changed) scene?.let { show(it.state) }
+        drift.place(r - l, b - t)
+        if (changed && r - l != lastWidth) { lastWidth = r - l; scene?.let { show(it.state) } }
     }
 
     // ---------------------------------------------------------------- states
@@ -171,7 +195,7 @@ internal class PillView(context: Context) : ViewGroup(context) {
 
     val visible: Boolean get() = shown
 
-    /** The pill's final rectangle on the stage, in pixels (the touch window sits exactly here). */
+    /** The pill's final rectangle on the screen, in pixels (the touch window sits exactly here). */
     fun targetBounds(): Rect {
         val s = scene ?: return Rect()
         val left = ((measuredWidthOrStage() - s.w) / 2f).toInt()
@@ -355,9 +379,16 @@ internal class PillView(context: Context) : ViewGroup(context) {
             d.preset == DriftPreset.ASK || d.preset == DriftPreset.APPROVE || d.preset == DriftPreset.HEARD -> 2
             else -> 1
         }
-        frame++
-        if (frame % every == 0) drift.invalidate()
-        if (!reduce || moving || s.kind == Kind.WORKING || s.kind == Kind.APPROVAL || s.kind == Kind.LISTENING) postInvalidateOnAnimation()
+        // Redraw as often as the state needs: every frame while something moves or the smoke is lively, a few times
+        // a second when it only drifts, and not at all when motion is reduced and nothing changes.
+        drift.invalidate()
+        val live = s.kind == Kind.WORKING || s.kind == Kind.APPROVAL || s.kind == Kind.LISTENING
+        when {
+            reduce && !moving && !live -> Unit
+            reduce && !moving -> postInvalidateDelayed(250)
+            every == 1 -> postInvalidateOnAnimation()
+            else -> postInvalidateDelayed(16L * every - 6)
+        }
     }
 
     override fun dispatchDraw(canvas: Canvas) {
@@ -572,7 +603,6 @@ internal class PillView(context: Context) : ViewGroup(context) {
         const val TEXT_X_DP = 52f
         const val META_W_DP = 50f
         const val BUTTON_H_DP = 44f
-        const val MAX_HEIGHT_DP = 420f
         const val ID_BODY = 0
         const val ID_CONTROL = 1
         const val ID_NO = 2

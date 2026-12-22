@@ -2,7 +2,6 @@ package dev.parachute.android.ui
 
 import android.annotation.SuppressLint
 import android.content.Context
-import android.content.res.Configuration
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.os.Handler
@@ -11,8 +10,6 @@ import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
-import android.view.ViewGroup
-import android.view.WindowInsets
 import android.view.WindowManager
 import com.phoneuse.service.OverlayHooks
 import com.phoneuse.service.PhoneUseAccessibilityService
@@ -24,20 +21,29 @@ import kotlinx.coroutines.withContext
  * Everything Parachute draws over other apps, driven only by [UiBus]: the pill, the screen-edge glow and the tap
  * marks. It lives as long as the accessibility service is bound.
  *
- * Two accessibility-overlay windows (no extra permission; the agent's screen reader skips that window type, both
- * when reading and when working out what covers what):
- *  - the **stage**: the whole screen, never touchable, so every touch goes to the app underneath. Pill, glow and
- *    marks are drawn here and can move freely without resizing a window;
+ * All windows are accessibility overlays of the service (no extra permission; the agent's screen reader skips that
+ * window type, both when reading and when working out what covers what), and all but one never take touches:
+ *  - the **pill window**: a band across the top of the screen, as tall as the pill and its halo need;
+ *  - the **glow strips**: four thin windows along the screen edges, only while the agent is in charge ([Aura]);
+ *  - the **mark window**: a small window round the place where the agent acts, for under a second;
  *  - the **touch window**: invisible, exactly over the pill's final rectangle. Only here does Parachute take
  *    touches, and it steps aside when the agent itself has to tap under it.
+ * Nothing of Parachute lies over the middle of the screen, so apps there get every touch and are composited as
+ * without Parachute.
  */
-object Overlay : UiBus.StateListener, OverlayHooks {
+object Overlay : UiBus.StateListener, OverlayHooks, Aura.Host {
     private val main = Handler(Looper.getMainLooper())
     private var service: PhoneUseAccessibilityService? = null
-    private var stage: Stage? = null
+    private var pill: PillView? = null
+    private var pillHeight = 0
+    private var aura: Aura? = null
+    private var marks: TapMarkView? = null
+    private val marksBounds = Rect()
     private var touch: TouchView? = null
     private val touchBounds = Rect()
     private var stopTapped = false
+    private var hiddenForShot = false
+    private val shrink = Runnable { sizePill(false) }
 
     /** Debug builds: draw the Android 11/12 effects on any phone. Takes effect the next time the pill opens. */
     @Volatile var forceFallback = false
@@ -66,19 +72,19 @@ object Overlay : UiBus.StateListener, OverlayHooks {
 
     override fun onState(state: UiState) {
         when (state) {
-            is UiState.Hidden -> stage?.let { st ->
-                st.glow.hide(quick = true)
+            is UiState.Hidden -> pill?.let { p ->
+                aura?.hide(quick = true)
                 removeTouch()
-                st.pill.hide { if (UiBus.current is UiState.Hidden) remove() }
+                p.hide { if (UiBus.current is UiState.Hidden) remove() }
             }
-            is UiState.ActingAt -> stage?.takeIf { it.pill.visible }?.marks?.mark(state.left, state.top, state.right, state.bottom)
+            is UiState.ActingAt -> if (pill?.visible == true) mark(state)
             else -> {
-                val st = stage ?: add() ?: return
-                st.pill.show(state)
+                val p = pill ?: add() ?: return
+                p.show(state)
                 when (state) {
-                    is UiState.Working -> { stopTapped = false; st.glow.show(EdgeGlowView.Mode.WORK) }
-                    is UiState.Approval -> st.glow.show(EdgeGlowView.Mode.HOLD)
-                    else -> st.glow.hide(quick = stopTapped)
+                    is UiState.Working -> { stopTapped = false; aura?.show(Aura.Mode.WORK) }
+                    is UiState.Approval -> aura?.show(Aura.Mode.HOLD)
+                    else -> aura?.hide(quick = stopTapped)
                 }
                 placeTouch()
             }
@@ -97,50 +103,80 @@ object Overlay : UiBus.StateListener, OverlayHooks {
         gravity = Gravity.TOP or Gravity.START
         layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
         setFitInsetsTypes(0)
+        windowAnimations = 0
     }
 
-    private fun add(): Stage? {
+    private fun window(v: View, b: Rect, name: String, touchable: Boolean = false): Boolean {
+        val p = params(b.width(), b.height(), touchable).apply { x = b.left; y = b.top; title = name }
+        return runCatching { wm(v.context).addView(v, p) }.isSuccess
+    }
+
+    private fun move(v: View, b: Rect) {
+        val p = v.layoutParams as? WindowManager.LayoutParams ?: return
+        if (p.x == b.left && p.y == b.top && p.width == b.width() && p.height == b.height()) return
+        p.x = b.left; p.y = b.top; p.width = b.width(); p.height = b.height()
+        runCatching { wm(v.context).updateViewLayout(v, p) }
+    }
+
+    private fun unwindow(v: View?) { v?.let { runCatching { wm(it.context).removeView(it) } } }
+
+    private fun screen(c: Context): Rect = wm(c).currentWindowMetrics.bounds
+
+    private fun add(): PillView? {
         val s = service ?: return null
-        val st = Stage(s)
-        st.glow.forceFallback = forceFallback
-        st.pill.drift.forceFallback = forceFallback
-        val p = params(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT, false).apply { title = "Parachute" }
-        if (runCatching { wm(s).addView(st, p) }.isFailure) return null
-        st.pill.onTargetChanged = { placeTouch() }
-        stage = st
-        return st
+        val p = PillView(s)
+        p.drift.forceFallback = forceFallback
+        pillHeight = (160 * s.resources.displayMetrics.density).toInt()
+        if (!window(p, Rect(0, 0, screen(s).width(), pillHeight), "Parachute")) return null
+        p.onTargetChanged = { sizePill(true); placeTouch() }
+        p.onConfigured = { main.post { aura?.reconfigure(); sizePill(true); placeTouch() } }
+        pill = p
+        aura = Aura(s, this).also { it.forceFallback = forceFallback }
+        return p
+    }
+
+    /**
+     * Keeps the pill's window just tall enough for the pill and its halo. It grows at once (before the pill
+     * springs open) and shrinks only after the pill has settled, so the window never cuts the animation.
+     */
+    private fun sizePill(growOnly: Boolean) {
+        val p = pill ?: return
+        val need = p.neededHeight()
+        main.removeCallbacks(shrink)
+        if (need > pillHeight || (!growOnly && need < pillHeight)) {
+            pillHeight = need
+            move(p, Rect(0, 0, screen(p.context).width(), need))
+        } else if (need < pillHeight) {
+            main.postDelayed(shrink, 900)
+        }
     }
 
     private fun remove() {
+        main.removeCallbacks(shrink)
         removeTouch()
-        stage?.let { v -> runCatching { wm(v.context).removeView(v) } }
-        stage = null
+        aura?.remove(); aura = null
+        unwindow(marks); marks = null
+        unwindow(pill); pill = null
     }
 
     private fun removeTouch() {
-        touch?.let { v -> runCatching { wm(v.context).removeView(v) } }
+        unwindow(touch)
         touch = null
         touchBounds.setEmpty()
     }
 
     /** Puts the touch window exactly over the pill's final rectangle. */
     private fun placeTouch() {
-        val st = stage ?: return
-        val s = service ?: return
-        val b = st.pill.targetBounds()
-        if (b.isEmpty || !st.pill.visible) return
+        val p = pill ?: return
+        val b = p.targetBounds()
+        if (b.isEmpty || !p.visible) return
         touchBounds.set(b)
         val existing = touch
         if (existing == null) {
-            val v = TouchView(s, st.pill)
-            val p = params(b.width(), b.height(), true).apply { x = b.left; y = b.top; title = "Parachute pill" }
-            if (runCatching { wm(s).addView(v, p) }.isSuccess) touch = v
+            val v = TouchView(p.context, p)
+            if (window(v, b, "Parachute pill", touchable = true)) touch = v
         } else {
-            val p = existing.layoutParams as WindowManager.LayoutParams
-            if (p.x != b.left || p.y != b.top || p.width != b.width() || p.height != b.height()) {
-                p.x = b.left; p.y = b.top; p.width = b.width(); p.height = b.height()
-                runCatching { wm(s).updateViewLayout(existing, p) }
-            }
+            move(existing, b)
         }
     }
 
@@ -150,6 +186,28 @@ object Overlay : UiBus.StateListener, OverlayHooks {
         p.flags = if (on) p.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv() else p.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
         runCatching { wm(v.context).updateViewLayout(v, p) }
     }
+
+    /** Shows a tap mark: the mark window is put round all live marks and goes when the last one has faded. */
+    private fun mark(at: UiState.ActingAt) {
+        val s = service ?: return
+        val existing = marks
+        val v = existing ?: TapMarkView(s).also { m -> m.onIdle = { main.post { if (marks === m) { unwindow(m); marks = null } } } }
+        v.mark(at.left, at.top, at.right, at.bottom)
+        val b = Rect()
+        for (r in v.live()) b.union(r.left.toInt() - v.reach, r.top.toInt() - v.reach, r.right.toInt() + v.reach, r.bottom.toInt() + v.reach)
+        if (!b.intersect(screen(s))) return
+        v.originX = b.left; v.originY = b.top
+        if (existing == null) {
+            if (window(v, b, "Parachute mark")) marks = v
+        } else {
+            move(v, b)
+        }
+        marksBounds.set(b)
+    }
+
+    override fun addStrip(view: View, bounds: Rect): Boolean = window(view, bounds, "Parachute glow")
+
+    override fun removeStrip(view: View) = unwindow(view)
 
     // ---- hooks of the device controller: the overlay never gets in the agent's way
 
@@ -171,55 +229,27 @@ object Overlay : UiBus.StateListener, OverlayHooks {
 
     /** Screenshots taken for the agent do not show the overlay. */
     override suspend fun <T> hiddenForCapture(block: suspend () -> T): T {
-        val shown = withContext(Dispatchers.Main.immediate) { stage?.also { it.alpha = 0f } != null }
+        val shown = withContext(Dispatchers.Main.immediate) { pill != null && setShown(false) }
         if (!shown) return block()
         delay(50)
         try {
             return block()
         } finally {
-            withContext(Dispatchers.Main.immediate) { stage?.alpha = 1f }
+            withContext(Dispatchers.Main.immediate) { setShown(true) }
         }
+    }
+
+    private fun setShown(on: Boolean): Boolean {
+        hiddenForShot = !on
+        val a = if (on) 1f else 0f
+        pill?.alpha = a
+        marks?.alpha = a
+        aura?.setAlpha(a)
+        return true
     }
 
     /** The overlay never takes input focus (FLAG_NOT_FOCUSABLE), so there is nothing to release. */
     override suspend fun releaseInputFocus() = Unit
-
-    /** The full-screen window's content: glow at the bottom, tap marks, the pill on top. */
-    private class Stage(context: Context) : ViewGroup(context) {
-        val glow = EdgeGlowView(context)
-        val marks = TapMarkView(context)
-        val pill = PillView(context)
-        private var night = context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
-
-        init {
-            addView(glow); addView(marks); addView(pill)
-            importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-        }
-
-        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) =
-            setMeasuredDimension(MeasureSpec.getSize(widthMeasureSpec), MeasureSpec.getSize(heightMeasureSpec))
-
-        override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
-            glow.place(r - l, b - t)
-            marks.layout(0, 0, r - l, b - t)
-            pill.layout(0, 0, r - l, b - t)
-        }
-
-        override fun onApplyWindowInsets(insets: WindowInsets): WindowInsets {
-            val bars = insets.getInsetsIgnoringVisibility(WindowInsets.Type.statusBars()).top
-            val cutout = insets.displayCutout?.safeInsetTop ?: 0
-            pill.setTopInset(maxOf(bars, cutout))
-            return insets
-        }
-
-        override fun onConfigurationChanged(newConfig: Configuration) {
-            super.onConfigurationChanged(newConfig)
-            night = newConfig.uiMode and Configuration.UI_MODE_NIGHT_MASK
-            // Dark/light or a new wallpaper palette: take the colours again.
-            glow.reloadPalette(); marks.reloadPalette(); pill.reloadPalette()
-            requestLayout()
-        }
-    }
 
     /** The invisible window over the pill: turns taps into [UiAction]s. A long press opens Settings. */
     @SuppressLint("ViewConstructor")

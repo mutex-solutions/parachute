@@ -82,27 +82,38 @@ class Palette(context: Context) {
     private fun status(c: Int) = intArrayOf(c, mix(c, smoke[0], 0.5f), mix(c, Color.WHITE, 0.25f), smoke[2])
 
     /**
-     * Grey wallpapers give near-equal or colourless accents. A colour that repeats an earlier one or has almost no
-     * saturation is replaced by the first colour turned round the colour wheel, so the smoke never goes flat.
+     * Material You accents are often one hue in three tones, and grey wallpapers give colourless ones. Smoke in
+     * one hue looks flat, so a colour that sits within [MIN_HUE_GAP] degrees of an earlier one, repeats it, or
+     * has almost no saturation is replaced by the first colour turned round the colour wheel (+40, -40, +80
+     * degrees): still the phone's own colour family, with a cool and a warm note in it.
      */
     private fun dedupe(c: IntArray): IntArray {
         val out = c.copyOf()
         val hsv = FloatArray(3)
         Color.colorToHSV(out[0], hsv)
         if (hsv[1] < 0.12f) out[0] = if (dark) DUSK_DARK[0] else DUSK_LIGHT[0]
+        val base = FloatArray(3)
+        Color.colorToHSV(out[0], base)
         val turns = floatArrayOf(40f, -40f, 80f)
         var next = 0
         for (i in 1 until 4) {
             Color.colorToHSV(out[i], hsv)
-            val close = (0 until i).any { j -> channelGap(out[i], out[j]) <= 24 }
+            val close = (0 until i).any { j -> channelGap(out[i], out[j]) <= 24 || hueGap(out[i], out[j]) < MIN_HUE_GAP }
             if (close || hsv[1] < 0.12f) {
-                Color.colorToHSV(out[0], hsv)
-                hsv[0] = (hsv[0] + turns[next++ % turns.size] + 360f) % 360f
-                hsv[1] = maxOf(hsv[1], 0.45f)
+                hsv[0] = (base[0] + turns[next++ % turns.size] + 360f) % 360f
+                hsv[1] = maxOf(base[1], 0.45f)
+                hsv[2] = if (dark) maxOf(base[2], 0.85f) else base[2]
                 out[i] = Color.HSVToColor(hsv)
             }
         }
         return out
+    }
+
+    private fun hueGap(a: Int, b: Int): Float {
+        val x = FloatArray(3); val y = FloatArray(3)
+        Color.colorToHSV(a, x); Color.colorToHSV(b, y)
+        val d = abs(x[0] - y[0])
+        return minOf(d, 360f - d)
     }
 
     private fun channelGap(a: Int, b: Int) = maxOf(
@@ -110,6 +121,7 @@ class Palette(context: Context) {
     )
 
     companion object {
+        private const val MIN_HUE_GAP = 28f
         private val DUSK_DARK = intArrayOf(0xFF8E7BFF.toInt(), 0xFFFF79B0.toInt(), 0xFF53D6F0.toInt(), 0xFFFFB86B.toInt())
         private val DUSK_LIGHT = intArrayOf(0xFF5B46E0.toInt(), 0xFFD6408A.toInt(), 0xFF0E9BB8.toInt(), 0xFFD9822B.toInt())
 
