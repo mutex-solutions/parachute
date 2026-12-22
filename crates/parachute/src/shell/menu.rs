@@ -68,20 +68,27 @@ fn pick() -> Result<Option<Action>> {
     );
     let hint = |a: Action| match a {
         Action::Talk => toggle.as_str(),
-        Action::Stop if busy => "Esc",
-        Action::Stop => "nothing is running",
+        Action::Stop => "Esc",
         _ => "",
     };
     if on_path("omarchy-menu-select") {
         let mut cmd = Command::new("omarchy-menu-select");
-        cmd.arg("Parachute");
+        // The shell's menu shows the prompt as its filter field's hint and appends "…"
+        // to it. The title is a name, not an action: the line break puts that "…" on a
+        // second line, which the one-line field does not show.
+        cmd.arg("Parachute\n");
         // Omarchy's tools need this; a command started outside the session may lack it.
         if std::env::var_os("OMARCHY_PATH").is_none() {
             cmd.env("OMARCHY_PATH", "/usr/share/omarchy");
         }
         // With the assistant open, the first row closes it: say so.
         let open = super::state::ask_pill().is_some();
-        for (glyph, label, action) in ROWS {
+        // While it works, Stop is the first row: the menu opens with its first row
+        // selected, so Enter stops. (The menu has no way to preselect or dim a row.)
+        // With nothing running there is nothing to stop: the row is left out.
+        let mut rows: Vec<_> = ROWS.iter().filter(|r| busy || r.2 != Action::Stop).collect();
+        rows.sort_by_key(|r| r.2 != Action::Stop);
+        for (glyph, label, action) in rows {
             let label = match action {
                 Action::Talk if open => CLOSE_LABEL,
                 _ => label,

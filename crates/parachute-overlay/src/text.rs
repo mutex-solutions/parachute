@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 /// One rasterised piece of text: 8-bit coverage, `w` x `h` physical pixels.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct TextMask {
     pub w: u32,
     pub h: u32,

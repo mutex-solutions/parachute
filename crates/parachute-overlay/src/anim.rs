@@ -30,6 +30,8 @@ pub struct Anim {
     /// The outgoing content while it fades.
     pub prev: Option<(Content, Layout)>,
     swap_at: f64,
+    /// When the words of the row last changed: a row that scrolls starts from its beginning.
+    row_at: f64,
     phase: Phase,
     phase_at: f64,
     last: f64,
@@ -64,6 +66,7 @@ impl Anim {
             layout,
             prev: None,
             swap_at: -1.0,
+            row_at: 0.0,
             phase: Phase::Hidden,
             phase_at: 0.0,
             last: 0.0,
@@ -77,6 +80,9 @@ impl Anim {
     pub fn set_content(&mut self, content: Content, layout: Layout, now: f64) {
         // The words you said replace "Listening…" in place: same row, no second entrance.
         let in_place = self.content.phase == Phase::Listening && content.phase == Phase::Heard;
+        if content.title != self.content.title || content.detail != self.content.detail {
+            self.row_at = now;
+        }
         if content.phase != self.content.phase && !self.reduce_motion && !in_place {
             let old = std::mem::replace(&mut self.content, content);
             let old_layout = std::mem::replace(&mut self.layout, layout);
@@ -230,6 +236,16 @@ impl Anim {
         if self.smooth && matches!(m.phase, Phase::Listening | Phase::Heard | Phase::Working) {
             return Some(MORPH);
         }
+        // A row that scrolls moves a little more than a pixel a frame at 30 a second.
+        let scrolling = match self.layout.row {
+            crate::layout::Row::Detail { over } | crate::layout::Row::Title { over } => {
+                self.row_t(now) < crate::layout::marquee_time(over)
+            }
+            _ => false,
+        };
+        if scrolling && matches!(m.phase, Phase::Heard | Phase::Working) {
+            return Some(1.0 / 30.0);
+        }
         match m.phase {
             // Morphs run at 60 a second (above). Settled smoke is slow: these rates keep the
             // whole overlay under a tenth of one core (see `examples/bench.rs`).
@@ -262,6 +278,15 @@ impl Anim {
 
     pub fn radius(&self) -> f32 {
         self.radius.value
+    }
+
+    /// Seconds since the words of the row appeared; 0 when nothing may move.
+    pub fn row_t(&self, now: f64) -> f32 {
+        if self.reduce_motion {
+            0.0
+        } else {
+            (now - self.row_at).max(0.0) as f32
+        }
     }
 
     /// Opacity and vertical offset of the incoming content.

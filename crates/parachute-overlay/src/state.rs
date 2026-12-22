@@ -111,6 +111,10 @@ pub struct Model {
     pub persistent: bool,
     pub heard: String,
     pub task: String,
+    /// The request the pill is sized for: the same from the words heard to the last step.
+    pub fit: String,
+    /// `fit` is the request just heard, and its task has not ended yet.
+    fit_spoken: bool,
     pub step_index: u32,
     pub step_title: String,
     pub actions: u32,
@@ -155,6 +159,8 @@ impl Model {
             persistent: false,
             heard: String::new(),
             task: String::new(),
+            fit: String::new(),
+            fit_spoken: false,
             step_index: 0,
             step_title: String::new(),
             actions: 0,
@@ -213,7 +219,8 @@ impl Model {
         }
         self.hold_until = now
             + match phase {
-                Phase::Heard => HOLD_HEARD,
+                // A long request takes longer to read back.
+                Phase::Heard => HOLD_HEARD + (0.02 * self.heard.chars().count() as f64 - 1.0).clamp(0.0, 1.4),
                 // Long enough to read: 4 s and 40 ms a character, at most 10 s.
                 Phase::Done => (HOLD_DONE + 0.04 * self.result.chars().count() as f64).min(10.0),
                 Phase::Error => HOLD_ERROR,
@@ -305,6 +312,8 @@ impl Model {
             UiEvent::Level { level } => self.level = level.clamp(0.0, 1.0),
             UiEvent::Heard { text } => {
                 self.heard = text.clone();
+                self.fit = text.clone();
+                self.fit_spoken = true;
                 self.enter(Phase::Heard, now);
             }
             UiEvent::PlanCheck { id, tldr, timeout_ms } => {
@@ -323,6 +332,11 @@ impl Model {
             }
             UiEvent::Working { task } => {
                 self.task = task.clone();
+                // The task of a spoken request keeps the width the pill already has.
+                let spoken = self.fit_spoken && self.fit.chars().count() >= task.chars().count();
+                if !spoken {
+                    self.fit = task.clone();
+                }
                 self.status.clear();
                 self.status_at = now;
                 self.step_index = 0;
@@ -397,6 +411,7 @@ impl Model {
                 ok, summary, text, ..
             } => {
                 self.answer_ask(false, &mut out);
+                self.fit_spoken = false;
                 // The words for the person, when the sender has them; `summary` only says how it ended.
                 let shown = if text.trim().is_empty() { summary } else { text };
                 let stopped = self.stopping || summary == parachute_core::agent::STOPPED;
@@ -425,6 +440,7 @@ impl Model {
             }
             UiEvent::Error { message } => {
                 self.answer_ask(false, &mut out);
+                self.fit_spoken = false;
                 self.error = message.clone();
                 self.enter(Phase::Error, now);
             }

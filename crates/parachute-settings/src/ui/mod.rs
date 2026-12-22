@@ -373,13 +373,17 @@ fn build(
         .build();
     sidebar.append(&nav_scroll);
     let foot = gtk::Label::builder()
-        .label(format!(
-            "v{} · saved as you change\nused the next time it starts",
-            env!("CARGO_PKG_VERSION")
-        ))
+        // One short line under the icons' column that fits in a monospace font too; the
+        // version is this crate's (the workspace version), never a constant kept by hand.
+        .label(format!("v{} · autosaved", env!("CARGO_PKG_VERSION")))
+        .tooltip_text(
+            "Settings are saved as you change them. A running assistant uses them the next time it starts.",
+        )
         .xalign(0.0)
+        .ellipsize(gtk::pango::EllipsizeMode::End)
         .margin_start(22)
-        .margin_bottom(20)
+        .margin_end(12)
+        .margin_bottom(14)
         .margin_top(8)
         .build();
     foot.add_css_class("foot");
@@ -415,6 +419,25 @@ fn build(
         .content(&toasts)
         .build();
     window.add_css_class("parachute");
+    // The keyboard starts on the list of pages, not in the page's first field (which
+    // would open with its text selected).
+    {
+        let nav = nav.clone();
+        window.connect_map(move |window| {
+            let (nav, window) = (nav.clone(), window.clone());
+            // After GTK has picked its own first focus (a moment after the window shows).
+            glib::timeout_add_local_once(std::time::Duration::from_millis(200), move || {
+                let Some(row) = nav.selected_row() else { return };
+                let before = gtk::prelude::GtkWindowExt::focus(&window);
+                row.grab_focus();
+                // The field that had the focus keeps no selection behind.
+                let field = before.and_then(|w| w.ancestor(gtk::Editable::static_type()));
+                if let Some(field) = field.and_then(|w| w.downcast::<gtk::Editable>().ok()) {
+                    field.select_region(0, 0);
+                }
+            });
+        });
+    }
 
     // Esc and Ctrl+W close the window, like a dialog.
     let keys = gtk::EventControllerKey::new();
