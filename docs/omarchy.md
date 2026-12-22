@@ -25,9 +25,48 @@ timing: end of speech -> transcript 770 ms (endpoint 499 ms + stt 270 ms, early 
 
 `--json` prints the same as one JSON object.
 
+## Parachute as an app
+
+| Piece | Command | What you get |
+|---|---|---|
+| Bar item | `parachute setup bar` | Parachute's mark in the top bar, showing idle / listening / thinking / working / done / error. Left click opens Settings; right click opens a menu (Talk to Parachute, Stop, Settings…, Self-test, Help / Docs, Quit); middle click talks. On Omarchy 4 it is a shell plugin (`~/.config/omarchy/plugins/mutex-solutions.parachute` plus one entry in `~/.config/omarchy/shell.json`); with Waybar it is a `custom/parachute` module that runs `parachute bar --watch`. |
+| Key bindings | `parachute setup bindings` | Writes `~/.config/hypr/parachute.lua` from `[keys]` in the config and one marked block in `~/.config/hypr/bindings.lua` that loads it (`parachute.conf` and a `source =` line on a hyprlang config). |
+| Settings window | `parachute settings` | Every setting, a model test, the key bindings, the self-test. It edits the same files as `parachute config`. |
+| Menu | `parachute menu` | The same menu as the right click, drawn by Omarchy's own menu. `parachute menu talk|stop|settings|selftest|help|quit` runs one entry. |
+
+Each `setup` command shows the exact change as a diff, asks before it writes, keeps a
+backup of every file of yours it touches (`bindings.lua.bak.<time>`), and undoes itself
+with `--remove`. `--yes` skips the question, `--dry-run` only shows the diff, and
+`parachute setup status` says what is installed.
+
+The bar item reads Parachute's state from the running assistant
+(`$XDG_RUNTIME_DIR/parachute/ui.sock`, JSON lines; any object with a `"state"` field), and
+otherwise from `$XDG_RUNTIME_DIR/parachute/state.json`
+(`{"state":"working","detail":"Opening Chromium","pid":1234,"at":1798000000}`).
+For another bar, run `parachute bar --watch` (Waybar JSON; `--format json` adds the theme
+colours, `--format plain` prints the state word).
+
 ## Settings
 
-All from the environment.
+Settings live in two files that the Settings window, `parachute config` and you all edit:
+
+- `~/.config/parachute/config.toml`: everything that is not a secret.
+- `~/.config/parachute/secrets.toml`: API keys, mode 0600.
+
+```sh
+parachute config init                      # both files, every key documented in comments
+parachute config set model.name gpt-6.1-terra
+parachute config set secrets.api_key sk-...
+parachute config show                      # the values in use and where each comes from
+parachute config check                     # unknown keys, wrong types, loose permissions
+```
+
+[configure-with-an-agent.md](configure-with-an-agent.md) lists every key, and is written so
+that you can hand it to Claude Code or Codex and say "set up Parachute for me".
+
+Environment variables still override the files, so everything below keeps working. The
+older `~/.config/parachute/env` file is still read (lowest precedence);
+`parachute config migrate` moves it into the new files.
 
 | Variable | Meaning |
 |---|---|
@@ -52,32 +91,32 @@ delete, system-changing shell commands) are refused unless you add `--yes`.
 
 ## Key bindings
 
-Hyprland starts commands without your shell's environment, so put the settings in
-a small wrapper first. `~/.local/bin/parachute-listen`:
+`parachute setup bindings` writes them for you from `[keys]` in the config
+(`keys.toggle`, default `SUPER + ALT + P`: open or close the assistant; `keys.hold`,
+empty by default: hold to talk). Change a key in Settings or with
+`parachute config set keys.toggle "SUPER + CTRL + SPACE"` and run the command again. It
+warns when Hyprland already has a binding on the key.
 
-```sh
-#!/bin/sh
-# Keys and model settings for parachute listen (keep this file private: chmod 700).
-set -a
-. "$HOME/.config/parachute/env"   # PARACHUTE_API, PARACHUTE_MODEL, PARACHUTE_API_KEY, SPEECH_BASE_URL, ...
-set +a
-exec parachute listen "$@"
-```
+Hyprland starts commands without your shell's environment. That no longer matters: the
+settings come from the config files, and the bindings call `parachute` by its full path.
+(The wrapper script of older setups, `~/.local/bin/parachute-listen`, keeps working.)
+
+To write bindings by hand instead:
 
 ### Omarchy (Lua config)
 
 Omarchy's config is Lua (`~/.config/hypr/bindings.lua`). `o.bind_hold` is the
 helper Omarchy uses for push-to-talk dictation; it also runs the release when
 another key is let go first, or when the config reloads during the hold.
-Add this to your `bindings.lua` (Parachute does not edit it for you):
+Add this to your `bindings.lua`:
 
 ```lua
 -- Hold to talk to Parachute; let go to run what you said.
-o.bind_hold("SUPER + ALT + P", "Talk to Parachute (hold)", "parachute-listen --once --hold",
-  "Run what was said", "parachute-listen --stop")
+o.bind_hold("SUPER + ALT + P", "Talk to Parachute (hold)", "parachute listen --once --hold",
+  "Run what was said", "parachute listen --stop")
 
 -- Press once to talk; it stops by itself when you stop talking, or press again.
-o.bind("SUPER + SHIFT + ALT + P", "Talk to Parachute (toggle)", "parachute-listen --once")
+o.bind("SUPER + SHIFT + ALT + P", "Talk to Parachute (toggle)", "parachute listen --once")
 ```
 
 Keys already taken on Omarchy 4.6: `ALT + SPACE` and Right Alt (dictation),
@@ -88,10 +127,10 @@ Keys already taken on Omarchy 4.6: `ALT + SPACE` and Right Alt (dictation),
 
 ```ini
 # Hold to talk; `bindr` runs on release.
-bind  = SUPER ALT, P, exec, parachute-listen --once --hold
-bindr = SUPER ALT, P, exec, parachute-listen --stop
+bind  = SUPER ALT, P, exec, parachute listen --once --hold
+bindr = SUPER ALT, P, exec, parachute listen --stop
 # Toggle
-bind  = SUPER SHIFT ALT, P, exec, parachute-listen --once
+bind  = SUPER SHIFT ALT, P, exec, parachute listen --once
 ```
 
 Omarchy's helper notes that a plain release bind can be skipped when another key is

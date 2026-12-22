@@ -1,0 +1,37 @@
+# Parachute
+
+> Parachute is an open, voice-triggered screen agent written in Rust for Omarchy (Hyprland)
+> and Android. You say what you want; it reads the screen through the accessibility tree,
+> acts in your apps, checks the result and answers. It runs its own inference against any
+> OpenAI-compatible or Anthropic endpoint, including local models. Licence: Apache-2.0.
+
+Settings live in `~/.config/parachute/config.toml` (TOML, one table per section) and
+`~/.config/parachute/secrets.toml` (API keys only, mode 0600). Environment variables
+override the files. Write settings with `parachute config set section.key value`; verify
+with `parachute config check`, `parachute config show` and `parachute doctor`. Never put
+keys in `config.toml` and never print them.
+
+## Set up and configure
+
+- [Configure Parachute with an agent](docs/configure-with-an-agent.md): the full config schema (every key, type, default, valid values, environment variable, example), the secrets file, recipes, how to verify, and a copy-paste prompt. Read this first when asked to set up or change Parachute.
+- [Parachute on Omarchy](docs/omarchy.md): the assistant, the bar item, key bindings, the Settings window, `parachute listen`.
+- [README](README.md): what Parachute is, install, first run.
+
+## How it works
+
+- [How it works](docs/how-it-works.md): the program language, the runtime, the agent loop, done-checkers, policy.
+- [Contributing](CONTRIBUTING.md): where code goes, rules, checks to run.
+
+## Commands an agent may run
+
+- `parachute config path | show [--json] | get KEY | set KEY VALUE | unset KEY | check | init | migrate | schema [--markdown|--json]`: settings.
+- `parachute doctor`: check the installation (files, model endpoint, speech, accessibility, desktop).
+- `parachute demo`: self-test without any AI.
+- `parachute setup bar [--yes] [--remove] [--dry-run]`, `parachute setup bindings [...]`, `parachute setup status`: desktop integration; each shows a diff and keeps a backup.
+- `parachute settings`: open the Settings window.
+- `parachute run "task"`: do one task from the command line. `parachute tree`: print the active window as the model sees it.
+
+## Optional
+
+- [Security](SECURITY.md): reporting, what Parachute may and may not do without asking.
+- [NOTICE](NOTICE): third-party code and licences.

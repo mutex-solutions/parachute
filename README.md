@@ -116,6 +116,20 @@ parachute listen --audio command.wav           # the same, from a WAV file
 Building with voice needs the ALSA headers (`alsa-lib`; `libasound2-dev` on Debian and Ubuntu).
 Key bindings for Omarchy and plain Hyprland, and every setting, are in [docs/omarchy.md](docs/omarchy.md).
 
+## Settings and the desktop
+
+Settings live in `~/.config/parachute/config.toml` and `secrets.toml` (API keys, mode 0600); environment variables override them.
+
+```sh
+parachute config set model.name gpt-6.1-terra   # checked, comments kept
+parachute config show                           # the values in use and where they come from
+parachute settings                              # the Settings window
+parachute setup bar                             # the top-bar item (Omarchy shell plugin or Waybar)
+parachute setup bindings                        # the Hyprland keys from [keys]
+```
+
+Each `setup` command shows a diff, asks, keeps a backup and has `--remove`. To let a coding agent do it, tell it "set up Parachute for me" and point it at [docs/configure-with-an-agent.md](docs/configure-with-an-agent.md) (or [llms.txt](llms.txt)): the full config schema, written for agents.
+
 ## Use from other agents
 
 `parachute mcp` serves Parachute over MCP on stdio, so Claude Code, Codex or any MCP client can use it. Add it to Claude Code with:

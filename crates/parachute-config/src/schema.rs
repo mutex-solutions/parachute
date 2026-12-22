@@ -725,6 +725,14 @@ mod tests {
         }
     }
 
+    /// The agent guide carries the schema; it must not drift from the code.
+    /// Regenerate with `parachute config schema --markdown`.
+    #[test]
+    fn the_guide_has_the_current_schema() {
+        let guide = include_str!("../../../docs/configure-with-an-agent.md");
+        assert!(guide.contains(&markdown()), "docs/configure-with-an-agent.md: the key tables are stale");
+    }
+
     #[test]
     fn env_values() {
         assert_eq!(
