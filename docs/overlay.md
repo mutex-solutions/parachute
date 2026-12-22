@@ -25,16 +25,17 @@ never shows it.
 | State | What you see |
 |---|---|
 | listening | "Listening…"; the smoke follows your voice |
-| heard | your words in quotes |
-| plan check | the plan in a card, **Cancel** / **Start** |
-| thinking, working | what it is doing now (bold), the task, the step number, an `Esc` key cap, **Stop**. The pill keeps one width for the whole task, so Stop never moves. A clock appears only when a step stalls for 10 s |
-| approval | a countdown ring, the literal action in a box, buttons that say the action (`Don't delete` / `Delete`). No answer means no. The countdown pauses while the pointer is over the card |
-| done | a check mark and the result; it stays 4 s plus 40 ms a character |
+| heard | your words, in the same row |
+| plan check | the plan in a card, **Cancel** / **Start** across the row. With the voice session a spoken yes or no answers it too (`parachute run --plan`, `parachute listen --plan`) |
+| thinking, working | what it is doing now (bold, "Opening Files"), the task, the step number, an `Esc` key cap and a solid red **Stop**. The pill keeps one width (500) for the whole task and Stop is drawn on its own layer, so it never moves or fades. A clock appears only when a step stalls for 10 s |
+| approval | a countdown ring, a headline that names the thing ("Empty Trash?"), the literal action in a box, two equal buttons that say the action (`Don't delete` / `Delete`). No answer means no. The countdown pauses while the pointer is over the card |
+| done | a check mark and the result; it stays 4 s plus 40 ms a character. A long result opens as a card of up to six lines |
 | error | a short sentence in plain words |
-| idle | only the mark, with a green dot while the microphone is open |
+| idle | says "Still listening" once, then only the mark, with a green dot while the microphone is open |
 
 While the agent is in charge the screen edge glows on every monitor; during an
-approval the glow turns amber and stops moving. Every click, key and typed text
+approval the glow turns amber, pulls back and stops moving. Red is only ever
+Stop or an error; green is done; amber is waiting. The smoke never uses them. Every click, key and typed text
 leaves a short mark where it happened.
 
 ## Keys
