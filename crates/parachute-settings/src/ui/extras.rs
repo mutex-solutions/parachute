@@ -13,6 +13,7 @@ fn action_row(title: &str, subtitle: &str) -> adw::ActionRow {
         .subtitle(subtitle)
         .use_markup(false)
         .subtitle_lines(3)
+        .focusable(false)
         .build()
 }
 
@@ -131,7 +132,11 @@ fn bindings_file() -> std::path::PathBuf {
 fn bindings_status(row: &adw::ActionRow) {
     let file = bindings_file();
     if file.is_file() {
-        set_result(row, "result-ok", &format!("✓  Installed in {}", file.display()));
+        set_result(
+            row,
+            "result-ok",
+            &format!("✓  installed in {}", crate::form::short(&file)),
+        );
     } else {
         set_result(
             row,
@@ -351,7 +356,7 @@ pub fn about(ctx: &Rc<Ctx>, list: &gtk::ListBox) {
     }
 
     let paths = ctx.cfg.borrow().paths.clone();
-    let files = action_row("Settings file", &paths.config.display().to_string());
+    let files = action_row("Settings file", &crate::form::short(&paths.config));
     let open = button("Open");
     files.add_suffix(&open);
     list.append(&files);
@@ -366,7 +371,10 @@ pub fn about(ctx: &Rc<Ctx>, list: &gtk::ListBox) {
     }
     list.append(&action_row(
         "Keys file",
-        &format!("{} · mode 0600, never printed in full", paths.secrets.display()),
+        &format!(
+            "{} · mode 0600, never printed in full",
+            crate::form::short(&paths.secrets)
+        ),
     ));
     list.append(&action_row(
         "From a terminal",

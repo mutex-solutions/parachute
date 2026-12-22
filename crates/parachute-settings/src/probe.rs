@@ -140,10 +140,8 @@ pub fn read(stdout: &str, stderr: &str, model: &str) -> Outcome {
                     if body.contains(&format!("\"{model}\"")) {
                         text.push_str(&format!(" · {model} is served"));
                     } else {
-                        return Outcome {
-                            ok: false,
-                            text: format!("{text} · but {model} is not in the list"),
-                        };
+                        // Gateways often serve more than they list, so this is a note, not a failure.
+                        text.push_str(&format!(" · {model} is not in its list"));
                     }
                 }
             }
@@ -195,7 +193,10 @@ mod tests {
                 text: "Reachable in 142 ms · 2 models · b is served".into()
             }
         );
-        assert!(!read(body, "", "c").ok);
+        assert_eq!(
+            read(body, "", "c").text,
+            "Reachable in 142 ms · 2 models · c is not in its list"
+        );
         assert!(read("{}\n401 0.05", "", "").text.contains("refused the key"));
         let o = read(
             "\n000 0.000",

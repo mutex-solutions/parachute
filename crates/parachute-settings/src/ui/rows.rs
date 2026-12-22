@@ -18,6 +18,8 @@ fn base(row: &Row) -> adw::ActionRow {
         .tooltip_text(form::plain(row.key.help))
         .build();
     r.set_title_lines(1);
+    // Tab goes from control to control, not through the rows around them.
+    r.set_focusable(false);
     r
 }
 
@@ -25,20 +27,22 @@ fn base(row: &Row) -> adw::ActionRow {
 fn note_override(r: &adw::ActionRow, row: &Row, cfg: &Config) {
     let (value, source) = cfg.effective(row.key.path);
     let help = form::subtitle(row.key);
+    let help_full = form::plain(row.key.help);
     if source == Source::Env {
         let shown = if row.key.is_secret() {
             parachute_config::store::mask(&value)
         } else {
             value
         };
-        r.set_subtitle(&format!(
-            "{} · overridden by ${} = {shown}",
-            row.key.path,
-            row.key.env.unwrap_or("the environment")
-        ));
+        let env = row.key.env.unwrap_or("the environment");
+        r.set_subtitle(&format!("{} · set by ${env}", row.key.path));
+        r.set_tooltip_text(Some(&format!(
+            "{help_full}\n\nThe environment variable {env} = {shown} overrides the file."
+        )));
         r.add_css_class("overridden");
     } else {
         r.set_subtitle(&help);
+        r.set_tooltip_text(Some(&help_full));
         r.remove_css_class("overridden");
     }
 }

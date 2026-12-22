@@ -12,6 +12,9 @@ use parachute_config::{Config, Theme};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+/// Re-reads one row from the settings.
+type Refresher = Box<dyn Fn(&Config)>;
+
 /// What every row needs: the settings, the toast layer, and the list of functions that
 /// re-read a row from the settings after the file changed on disk.
 pub struct Ctx {
@@ -19,7 +22,7 @@ pub struct Ctx {
     pub theme: RefCell<Theme>,
     toasts: adw::ToastOverlay,
     last_toast: RefCell<Option<adw::Toast>>,
-    refreshers: RefCell<Vec<Box<dyn Fn(&Config)>>>,
+    refreshers: RefCell<Vec<Refresher>>,
     /// True while rows are being filled from the file: their change handlers must not save.
     loading: Cell<bool>,
     /// The stamp of the files as we last wrote or read them.
@@ -169,8 +172,12 @@ fn hypr_rounding(omarchy: bool) -> u32 {
         .unwrap_or(if omarchy { 0 } else { 10 })
 }
 
-/// The `parachute` command: the binary next to this one, else the one on PATH.
+/// The `parachute` command: `$PARACHUTE_BIN` when set (for tests), else the binary next to
+/// this one, else the one on PATH.
 pub fn parachute() -> std::process::Command {
+    if let Some(bin) = std::env::var_os("PARACHUTE_BIN").filter(|b| !b.is_empty()) {
+        return std::process::Command::new(bin);
+    }
     let sibling = std::env::current_exe()
         .ok()
         .and_then(|p| Some(p.parent()?.join("parachute")));
@@ -375,6 +382,18 @@ fn build(app: &adw::Application, open: Option<&str>) -> Result<adw::ApplicationW
                 glib::ControlFlow::Continue
             }
             None => glib::ControlFlow::Break,
+        });
+    }
+    // Start with the keyboard in the page, not in the sidebar.
+    {
+        let stack = stack.clone();
+        window.connect_map(move |_| {
+            let stack = stack.clone();
+            glib::timeout_add_local_once(std::time::Duration::from_millis(150), move || {
+                if let Some(page) = stack.visible_child() {
+                    page.child_focus(gtk::DirectionType::TabForward);
+                }
+            });
         });
     }
     // Keep the context alive as long as the window.

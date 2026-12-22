@@ -121,7 +121,7 @@ pub fn editor(ctx: &Rc<Ctx>) -> gtk::Widget {
     column.append(&add);
     column.append(&note);
     let file = gtk::Label::builder()
-        .label(paths.launch.display().to_string())
+        .label(crate::form::short(&paths.launch))
         .xalign(0.0)
         .wrap(true)
         .wrap_mode(gtk::pango::WrapMode::WordChar)

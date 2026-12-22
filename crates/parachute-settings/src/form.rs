@@ -331,7 +331,8 @@ pub fn subtitle(key: &Key) -> String {
         .unwrap_or("")
         .trim_end_matches('.')
         .to_string();
-    if !first.is_empty() && first.chars().count() <= 44 {
+    // Only when the whole line fits beside the control without wrapping.
+    if !first.is_empty() && path.chars().count() + first.chars().count() <= 41 {
         let mut hint = first;
         if let Some(c) = hint.get_mut(0..1) {
             c.make_ascii_lowercase();
@@ -340,6 +341,20 @@ pub fn subtitle(key: &Key) -> String {
     } else {
         path
     }
+}
+
+/// A path as people write it: the home directory as `~`.
+pub fn tilde(path: &std::path::Path, home: Option<&std::path::Path>) -> String {
+    match home.and_then(|h| path.strip_prefix(h).ok()) {
+        Some(rest) => format!("~/{}", rest.display()),
+        None => path.display().to_string(),
+    }
+}
+
+/// `tilde` with this user's home directory.
+pub fn short(path: &std::path::Path) -> String {
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    tilde(path, home.as_deref())
 }
 
 /// The "Also: parachute config set ..." line at the foot of a page.
@@ -424,14 +439,17 @@ mod tests {
         assert_eq!(placeholder(schema::key("secrets.api_key").unwrap()), "not set");
         assert_eq!(preset_summary("fast"), "waits 400 ms of silence (250 to 1000 ms)");
         assert_eq!(plain("`auto` picks"), "auto picks");
+        let home = std::path::Path::new("/home/me");
+        assert_eq!(
+            tilde(std::path::Path::new("/home/me/.config/x.toml"), Some(home)),
+            "~/.config/x.toml"
+        );
+        assert_eq!(tilde(std::path::Path::new("/etc/x"), Some(home)), "/etc/x");
         assert_eq!(
             subtitle(schema::key("secrets.api_key").unwrap()),
-            "secrets: api_key · the key for the model endpoint"
+            "secrets: api_key"
         );
-        assert_eq!(
-            subtitle(schema::key("model.provider").unwrap()),
-            "model.provider · which API the endpoint speaks"
-        );
+        assert_eq!(subtitle(schema::key("model.provider").unwrap()), "model.provider");
         let pages = pages();
         assert_eq!(
             cli_hint(&pages[0]).as_deref(),
