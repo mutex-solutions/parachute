@@ -324,6 +324,19 @@ pub fn doing(step: &str) -> String {
 /// A headline longer than this says one thing only.
 const HEADLINE_CHARS: usize = 32;
 
+/// The longest headline there is: it fits the narrowest busy pill beside the step and Stop.
+const HEADLINE_MAX: usize = 40;
+
+/// `s` in at most `max` characters, cut between two words.
+fn whole_words(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        return s.to_string();
+    }
+    let head: String = s.chars().take(max).collect();
+    let end = head.rfind(' ').unwrap_or(head.len());
+    format!("{}…", head[..end].trim_end_matches([' ', ',', ';', ':']))
+}
+
 /// The action itself: "the Files app and wait for its window" is "the Files app". What comes
 /// after "and", "then" or a comma is the next thing, or the check, and has its own moment. Of a
 /// clause that is still long, only what it acts on is said: "flights from Hanoi to Da Nang
@@ -340,7 +353,24 @@ fn first_clause(rest: &str) -> &str {
     if !long(rest) {
         return rest;
     }
-    let clause = &rest[..cut(rest, &[" and ", " while ", ", then ", " then ", ", ", "; "], 4)];
+    let clause = &rest[..cut(
+        rest,
+        &[
+            " and ",
+            " while ",
+            " since ",
+            " because ",
+            " so ",
+            " before ",
+            " after ",
+            " until ",
+            ", then ",
+            " then ",
+            ", ",
+            "; ",
+        ],
+        4,
+    )];
     if clause.chars().count() <= HEADLINE_CHARS {
         return clause;
     }
@@ -502,7 +532,7 @@ impl Content {
                         }
                         .into()
                     } else {
-                        shorten(&doing(&first_upper(&m.step_title)), 90)
+                        whole_words(&doing(&first_upper(&m.step_title)), HEADLINE_MAX)
                     };
                     // The request is shown whole: the pill is sized for it, and a longer row scrolls.
                     c.detail = shorten(&first_upper(&m.task), 160);
@@ -1163,7 +1193,7 @@ pub(crate) mod tests {
         // One pass, then it rests at the start for good.
         assert_eq!(marquee(over, marquee_time(over) + 0.01), 0.0);
         assert_eq!(marquee(over, 60.0), 0.0);
-        // A headline that alone is too long scrolls, and the detail is left out.
+        // A headline that alone is too long is cut between two words, so it never has to scroll.
         let m = model(&[
             UiEvent::Working { task: "t".into() },
             UiEvent::Step {
@@ -1171,8 +1201,17 @@ pub(crate) mod tests {
                 title: "type the whole of the first paragraph of the letter to the landlord again".into(),
             },
         ]);
-        let l = layout(&Content::of(&m, 1.0), &mut Mono);
-        assert!(matches!(l.row, Row::Title { over } if over > 40.0), "{:?}", l.row);
+        let c = Content::of(&m, 1.0);
+        assert!(
+            c.title.ends_with('…') && c.title.chars().count() <= HEADLINE_MAX + 1,
+            "{}",
+            c.title
+        );
+        assert!(
+            "Typing the whole of the first paragraph of the letter"
+                .starts_with(c.title.trim_end_matches('…'))
+        );
+        assert_eq!(layout(&c, &mut Mono).row, Row::Fits);
     }
 
     #[test]
