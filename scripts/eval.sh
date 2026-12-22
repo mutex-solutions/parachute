@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC1090,SC2034  # task files are sourced by name; CHROMIUM is used by the sourced omarchy tasks
 # parachute eval: run a set of everyday tasks and check each one independently.
 #
 # The agent's own "done" is NOT trusted here. After every task a check reads the real
@@ -79,7 +80,7 @@ if [ "$platform" = android ]; then
   before_task() { sh_ input keyevent KEYCODE_WAKEUP; sh_ input keyevent KEYCODE_HOME; sleep 1; }
   after_task() { :; }
   rec_start() { a shell screenrecord --bit-rate 4000000 --time-limit 180 /sdcard/eval.mp4 </dev/null & REC=$!; sleep 1; }
-  rec_stop() { sleep 1; sh_ pkill -INT screenrecord; wait $REC 2>/dev/null; sleep 1; a pull /sdcard/eval.mp4 "$1" >/dev/null 2>&1; sh_ rm -f /sdcard/eval.mp4; }
+  rec_stop() { sleep 1; sh_ pkill -INT screenrecord; wait "$REC" 2>/dev/null; sleep 1; a pull /sdcard/eval.mp4 "$1" >/dev/null 2>&1; sh_ rm -f /sdcard/eval.mp4; }
 else
   command -v hyprctl >/dev/null || die "omarchy tasks need Hyprland (hyprctl not found)"
   H=${EVAL_HOME:-${XDG_STATE_HOME:-$HOME/.local/state}/parachute-eval/home}
@@ -136,7 +137,7 @@ JSON
     [ -n "${EVAL_WORKSPACE:-}" ] && focus_ws "$ORIG_WS"
   }
   rec_start() { gpu-screen-recorder -w "${EVAL_MONITOR:-screen}" -f 30 -o "$out/rec.mp4" >/dev/null 2>&1 & REC=$!; sleep 1; }
-  rec_stop() { sleep 1; kill -INT $REC; wait $REC 2>/dev/null; mv "$out/rec.mp4" "$1" 2>/dev/null; }
+  rec_stop() { sleep 1; kill -INT "$REC"; wait "$REC" 2>/dev/null; mv "$out/rec.mp4" "$1" 2>/dev/null; }
 fi
 
 . "$TASKS_DIR/$platform.tasks"
