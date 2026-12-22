@@ -1,7 +1,7 @@
 package dev.parachute.android.assist
 
 import android.content.Context
-import dev.parachute.android.PhoneUseAccessibilityService
+import com.phoneuse.service.PhoneUseAccessibilityService
 import dev.parachute.android.SettingsStore
 import dev.parachute.android.Speaker
 import dev.parachute.android.ui.UiBus
