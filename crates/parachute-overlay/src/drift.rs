@@ -8,6 +8,8 @@ use crate::theme::Rgb;
 
 /// Grid pitch in logical pixels.
 pub const CELL: f32 = 4.0;
+/// The noise is sampled on every this-many-th cell.
+const NOISE_STEP: usize = 2;
 /// How far the halo reaches outside the pill, logical pixels.
 pub const MARGIN: f32 = 28.0;
 /// Halo and shadow never exceed this alpha, so Hyprland's `ignore_alpha = 0.3` leaves them unblurred.
@@ -132,6 +134,8 @@ pub struct Field {
     pub halo: Vec<[u8; 4]>,
     /// The lit rim colour.
     pub rim: Vec<[u8; 4]>,
+    /// Scratch: the warp noise on its coarser grid.
+    noise: Vec<[f32; 5]>,
 }
 
 fn px(c: Rgb, a: f32) -> [u8; 4] {
@@ -169,13 +173,39 @@ impl Field {
         let hh = 40.0; // pattern scale is tied to the collapsed pill height
         let band_at = p.bandp.fract();
         let warp = p.warp;
-        let pal = p.pal.map(|c| c.map(|v| v.max(0.0).powf(2.2)));
+        // Mixed in near-linear light (gamma 2: a square in, a root out).
+        let pal = p.pal.map(|c| c.map(|v| v.max(0.0) * v.max(0.0)));
         let light = if p.light { 1.0 } else { 0.0 };
         let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
         let expand = ((s.h - hh) / 30.0).clamp(0.0, 1.0);
         let floor = lerp(0.24, 0.07, expand);
         let crest_at = s.mark.0 + p.trav * (0.80 * s.w - s.mark.0);
         let crest_amp = p.trav_a * 1.1 * (std::f32::consts::PI * p.trav).sin();
+        // Low frequency: billows, not marble. Their shortest wave is some 40 u long, so the
+        // noise is worked out on every second cell each way and interpolated between.
+        let (ncols, nrows) = (cols / NOISE_STEP + 2, rows / NOISE_STEP + 2);
+        self.noise.clear();
+        for nr in 0..nrows {
+            let y = (nr * NOISE_STEP) as f32 * CELL - MARGIN;
+            for nc in 0..ncols {
+                let x = (nc * NOISE_STEP) as f32 * CELL - MARGIN;
+                let (ux, uy) = (x / hh * 0.18 - p.fl, y / hh * 0.29);
+                let qx = fbm(ux, uy + 0.21 * p.ph, 2);
+                let qy = fbm(ux + 5.2 - 0.17 * p.ph, uy + 1.3, 2);
+                let rx = fbm(
+                    ux + warp * qx + 1.7 + 0.150 * p.ph,
+                    uy + warp * qy + 9.2 + 0.150 * p.ph,
+                    2,
+                );
+                let ry = fbm(
+                    ux + warp * qx + 8.3 - 0.126 * p.ph,
+                    uy + warp * qy + 2.8 - 0.126 * p.ph,
+                    2,
+                );
+                let f = fbm_soft(ux + warp * rx, uy + warp * ry);
+                self.noise.push([qx, qy, rx, ry, f]);
+            }
+        }
         for row in 0..rows {
             let y = row as f32 * CELL - MARGIN;
             for col in 0..cols {
@@ -192,22 +222,20 @@ impl Field {
                     self.halo[i] = px([0.0; 3], shadow);
                     continue;
                 }
-                // Low frequency: billows, not marble.
-                let (ux, uy) = (x / hh * 0.18 - p.fl, y / hh * 0.29);
-                let qx = fbm(ux, uy + 0.21 * p.ph, 2);
-                let qy = fbm(ux + 5.2 - 0.17 * p.ph, uy + 1.3, 2);
-                let rx = fbm(
-                    ux + warp * qx + 1.7 + 0.150 * p.ph,
-                    uy + warp * qy + 9.2 + 0.150 * p.ph,
-                    2,
+                // The billows, from the coarse noise grid.
+                let (nc, nr) = (col / NOISE_STEP, row / NOISE_STEP);
+                let (tx, ty) = (
+                    (col % NOISE_STEP) as f32 / NOISE_STEP as f32,
+                    (row % NOISE_STEP) as f32 / NOISE_STEP as f32,
                 );
-                let ry = fbm(
-                    ux + warp * qx + 8.3 - 0.126 * p.ph,
-                    uy + warp * qy + 2.8 - 0.126 * p.ph,
-                    2,
-                );
-                let f = fbm_soft(ux + warp * rx, uy + warp * ry);
-                let d = (0.5 + 0.66 * f).clamp(0.0, 1.0);
+                let n0 = nr * ncols + nc;
+                let n = |k: usize| {
+                    let (a, b) = (self.noise[n0][k], self.noise[n0 + 1][k]);
+                    let (c, e) = (self.noise[n0 + ncols][k], self.noise[n0 + ncols + 1][k]);
+                    lerp(lerp(a, b, tx), lerp(c, e, tx), ty)
+                };
+                let (qx, qy, rx, ry) = (n(0), n(1), n(2), n(3));
+                let d = (0.5 + 0.66 * n(4)).clamp(0.0, 1.0);
 
                 // Colour, mixed in linear light: the accent leads, the second colour follows,
                 // the rest only touches the densest smoke.
@@ -217,7 +245,7 @@ impl Field {
                 let gain = lerp(1.0 + 0.40 * d, 1.0 - 0.08 * d, light);
                 let lum = (0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]) * gain;
                 let vib = lerp(1.16, 1.24, light);
-                let col_ = lin.map(|c| (lum + (c * gain - lum) * vib).max(0.0).powf(1.0 / 2.2));
+                let col_ = lin.map(|c| (lum + (c * gain - lum) * vib).max(0.0).sqrt());
 
                 let wisp = smoothstep(0.05, 0.95, d);
                 // Atmosphere: a soft volume around the mark, brightest just above the dome.
