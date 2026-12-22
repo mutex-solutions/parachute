@@ -1,5 +1,8 @@
 # Talk to Parachute on Omarchy
 
+New here? Start with [Getting started on Omarchy](getting-started-omarchy.md). This page is
+the reference for `parachute listen`, the desktop pieces and key bindings by hand.
+
 `parachute listen` records what you say, turns it into a task, does the task with
 the same agent loop as `parachute run`, says "On it." as soon as it understood
 you, and speaks the result at the end.
@@ -97,8 +100,9 @@ parachute config show                      # the values in use and where each co
 parachute config check                     # unknown keys, wrong types, loose permissions
 ```
 
-[configure-with-an-agent.md](configure-with-an-agent.md) lists every key, and is written so
-that you can hand it to Claude Code or Codex and say "set up Parachute for me".
+The [configuration reference](configuration.md) lists every key.
+[configure-with-an-agent.md](configure-with-an-agent.md) is written so that you can hand it
+to Claude Code or Codex and say "set up Parachute for me".
 
 Environment variables still override the files, so everything below keeps working. The
 older `~/.config/parachute/env` file is still read (lowest precedence);
