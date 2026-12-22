@@ -575,7 +575,8 @@ pub(crate) fn run_agent<P: parachute_core::agent::Platform + ?Sized>(
         task,
         &opts,
         &mut |l| {
-            eprintln!("{l}");
+            // Model text: an escape code here could still hide a question printed later.
+            eprintln!("{}", agent::risk::printable_lines(l));
             ui::progress(l);
         },
     );
@@ -699,10 +700,26 @@ fn android(cmd: Cmd, serial: Option<&str>) -> Result<()> {
 
 pub(crate) struct TtyApprover;
 
+/// The question as printed. Its text may come from a model or a web page, so no control
+/// character reaches the terminal: an escape code could redraw the question.
+fn approval_question(what: &str) -> String {
+    let what = parachute_core::agent::risk::printable(what);
+    format!("parachute wants to {what}. Allow? [y/N] ")
+}
+
+/// The plan and its question as printed, with the same care.
+fn plan_question(plan: &str) -> String {
+    use parachute_core::agent::{plan::QUESTION, risk::printable_lines};
+    format!(
+        "plan: {}\n{QUESTION} [yes / no / say what to change] ",
+        printable_lines(plan)
+    )
+}
+
 impl parachute_core::agent::policy::Approver for TtyApprover {
     fn approve(&mut self, what: &str) -> bool {
         use std::io::Write;
-        eprint!("parachute wants to {what}. Allow? [y/N] ");
+        eprint!("{}", approval_question(what));
         let _ = std::io::stderr().flush();
         let mut line = String::new();
         std::io::stdin().read_line(&mut line).is_ok() && line.trim().eq_ignore_ascii_case("y")
@@ -719,11 +736,7 @@ impl parachute_core::agent::plan::PlanApprover for TtyPlanApprover {
     ) -> parachute_core::agent::plan::PlanDecision {
         use parachute_core::agent::plan;
         use std::io::Write;
-        eprint!(
-            "plan: {}\n{} [yes / no / say what to change] ",
-            r.plan,
-            plan::QUESTION
-        );
+        eprint!("{}", plan_question(r.plan));
         let _ = std::io::stderr().flush();
         let mut line = String::new();
         if std::io::stdin().read_line(&mut line).is_err() {
@@ -745,7 +758,10 @@ impl parachute_core::agent::plan::PlanApprover for RefusePlans {
         &mut self,
         r: &parachute_core::agent::plan::PlanRequest,
     ) -> parachute_core::agent::plan::PlanDecision {
-        eprintln!("plan: {}\n(no terminal to ask at: not approved)", r.plan);
+        eprintln!(
+            "plan: {}\n(no terminal to ask at: not approved)",
+            parachute_core::agent::risk::printable_lines(r.plan)
+        );
         parachute_core::agent::plan::PlanDecision::Reject
     }
 }
@@ -783,6 +799,21 @@ fn verdict_line(ok: bool, summary: &str) -> String {
     match summary.trim() {
         "" => verdict.to_string(),
         text => format!("{verdict}: {text}"),
+    }
+}
+
+#[cfg(test)]
+mod question_tests {
+    use super::*;
+
+    #[test]
+    fn escape_codes_cannot_redraw_a_question_in_the_terminal() {
+        let bad = "run `rm -rf ~/Documents #\u{1b}[2K\rparachute wants to run `mkdir notes`";
+        for q in [approval_question(bad), plan_question(bad)] {
+            assert!(!q.contains(['\u{1b}', '\r']), "{q:?}");
+            assert!(q.contains("rm -rf ~/Documents #\\u{1b}[2K\\r"), "{q}");
+        }
+        assert!(plan_question("1. open\n2. type").contains("1. open\n2. type\n"));
     }
 }
 
