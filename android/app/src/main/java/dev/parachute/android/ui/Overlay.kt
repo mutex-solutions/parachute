@@ -67,11 +67,38 @@ object Overlay : UiBus.StateListener, OverlayHooks, Aura.Host {
         }
     }
 
+    /** True while the notification shade (or another large window of the system UI) covers the screen. */
+    private var shade = false
+
+    /**
+     * Whether Parachute keeps off the screen now: always on the lock screen; over the shade unless a task is running
+     * (then Stop, and a question about what the agent does there, must stay within reach).
+     */
+    private val away: Boolean
+        get() = locked || (shade && UiBus.current.let { it !is UiState.Working && it !is UiState.Approval })
+
+    /**
+     * Called by the accessibility service when the set of windows changed: when a large window of the system UI is
+     * up (the notification shade, quick settings), the waiting pill gets out of its way, so no button of the pill
+     * lies over a quick-settings tile.
+     */
+    fun onWindows(s: PhoneUseAccessibilityService, ws: List<android.view.accessibility.AccessibilityWindowInfo>) {
+        val screen = s.resources.displayMetrics.heightPixels
+        val r = Rect()
+        val up = runCatching {
+            ws.any { w ->
+                w.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_SYSTEM &&
+                    run { w.getBoundsInScreen(r); r.height() > screen / 2 } && w.root?.packageName?.toString() == "com.android.systemui"
+            }
+        }.getOrDefault(false)
+        main.post { if (up != shade) { shade = up; applyLock() } }
+    }
+
     private fun applyLock() {
         if (hiddenForShot) return
-        setShown(!locked)
+        setShown(!away)
         hiddenForShot = false
-        touches.forEach { setTouchable(it, !locked) }
+        touches.forEach { setTouchable(it, !away) }
     }
 
     /** Debug builds: draw the Android 11/12 effects on any phone. Takes effect the next time the pill opens. */
@@ -127,7 +154,7 @@ object Overlay : UiBus.StateListener, OverlayHooks, Aura.Host {
                 if (t != null) mark(null, Rect(t[0], t[1], t[2], t[3])) else marks?.release()
                 setDrop(if (t != null) clearOf(p, Rect(t[0], t[1], t[2], t[3])) else 0)
                 placeTouch()
-                if (locked) applyLock()
+                if (locked || shade) applyLock()
             }
         }
     }
@@ -323,7 +350,7 @@ object Overlay : UiBus.StateListener, OverlayHooks, Aura.Host {
                 pill?.ghost = false
                 pill?.stopAway = false
                 unwindow(spare); spare = null
-                touches.forEach { setTouchable(it, !locked) }
+                touches.forEach { setTouchable(it, !away) }
             }
         }
     }
@@ -353,7 +380,7 @@ object Overlay : UiBus.StateListener, OverlayHooks, Aura.Host {
             delay(50)
             return block()
         } finally {
-            withContext(NonCancellable + Dispatchers.Main.immediate) { setShown(!locked); hiddenForShot = false }
+            withContext(NonCancellable + Dispatchers.Main.immediate) { setShown(!away); hiddenForShot = false }
         }
     }
 

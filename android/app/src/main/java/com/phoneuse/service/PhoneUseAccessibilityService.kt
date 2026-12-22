@@ -40,6 +40,7 @@ class PhoneUseAccessibilityService : AccessibilityService() {
     /** Keyboard, overlays and small system bars never count as "the screen changed". */
     private fun refreshIgnoredWindows() {
         val ws = try { windows } catch (_: RuntimeException) { return }
+        dev.parachute.android.ui.Overlay.onWindows(this, ws)
         val m = resources.displayMetrics
         val screenArea = m.widthPixels.toLong() * m.heightPixels
         val r = Rect()
