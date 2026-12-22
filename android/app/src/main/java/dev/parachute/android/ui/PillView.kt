@@ -314,7 +314,7 @@ internal class PillView(context: Context) : ViewGroup(context) {
                 }
                 row(
                     Kind.WORKING, state, state.step.trim().ifEmpty { "Working…" }, sub.ifEmpty { null }, Glyph.WORK, Control.STOP,
-                    UiAction.Stop, null, busy, busy, 1, DriftPreset.WORK,
+                    UiAction.Stop, null, busy, busy, 2, DriftPreset.WORK,
                 )
             }
             is UiState.Done -> {
@@ -490,7 +490,7 @@ internal class PillView(context: Context) : ViewGroup(context) {
         drift.pill.set(rect)
         drift.radius = r
         drift.markX = rect.left + MARK_CX_DP * dp * scale
-        drift.markY = rect.top + min(s.headerH * scale, h) / 2f
+        drift.markY = rect.top + min(min(s.headerH, 56 * dp) * scale, h) / 2f
         drift.pillAlpha = opacity
         // The quiet zone: from the text's left edge to the control, as tall as the text block (cards: the whole body).
         val quietTop = if (s.body != null) rect.top + 6 * dp else rect.top + (h - min(h - 16 * dp, s.textH + 6 * dp)) / 2f
@@ -559,7 +559,7 @@ internal class PillView(context: Context) : ViewGroup(context) {
         val left = rect.left
         val right = rect.right
         val top = rect.top + rise
-        val rowMid = top + min(s.headerH, max(rect.height(), H_DP * dp * 0.6f)) / 2f
+        val rowMid = top + min(min(s.headerH, 56 * dp), max(rect.height(), H_DP * dp * 0.6f)) / 2f
         drawGlyph(canvas, s, left + MARK_CX_DP * dp, rowMid, alpha, now)
 
         // Text block of the header row.

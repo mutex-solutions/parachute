@@ -99,7 +99,7 @@ object TaskRunner {
     private fun follow(line: String) {
         val t = line.trim()
         when {
-            t.startsWith("segment ") -> step = t.substringAfter(": ", t).replace(Regex("\\s*\\(\\d+ ms model\\)$"), "")
+            t.startsWith("segment ") -> step = t.substringAfter(": ", t).replace(Regex("\\s*\\(\\d+ ms model[^)]*\\)$"), "")
             t.startsWith("-> ") -> if (t.contains("FAILED")) step = "Trying another way…" else return
             t.startsWith("check") -> step = "Checking the result…"
             line.startsWith("  ") && t.contains(" ok") -> stepsDone += 1
