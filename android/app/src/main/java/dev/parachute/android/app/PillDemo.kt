@@ -2,7 +2,6 @@ package dev.parachute.android.app
 
 import android.app.Activity
 import android.os.SystemClock
-import android.widget.Toast
 import com.phoneuse.service.PhoneUseAccessibilityService
 import dev.parachute.android.AndroidHost
 import dev.parachute.android.Core
@@ -50,7 +49,7 @@ object PillDemo {
     fun play(activity: Activity) {
         if (running) return
         if (PhoneUseAccessibilityService.instance == null) {
-            Toast.makeText(activity, "Turn on Accessibility first: it draws the pill.", Toast.LENGTH_LONG).show()
+            dev.parachute.android.PermissionActivity.show(activity, dev.parachute.android.PermissionActivity.ACCESSIBILITY)
             return
         }
         running = true

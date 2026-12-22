@@ -9,7 +9,7 @@
 //! |---|---|
 //! | [`Mode::Request`] | It is the next request: sent to the session. |
 //! | [`Mode::Reply`] | It is the answer to a question (a plan check): sent to the session. |
-//! | [`Mode::Work`] | A stop word ("stop", "cancel") sets the cancel flag. Speech that starts within the merge window after the request is a continuation of it ("… and turn on dark mode"): the run is cancelled and the session runs the joined request. Anything else is ignored. |
+//! | [`Mode::Work`] | A stop word ("stop", "wait, stop", "stop the task") sets the cancel flag. Speech that starts within the merge window after the request is a continuation of it ("… and turn on dark mode"): the run is cancelled and the session runs the joined request. Anything else is ignored. |
 //!
 //! In every mode a recording that holds only Parachute's own voice is dropped.
 //! The mode is read when an utterance ends, so a request begun while the answer
@@ -17,7 +17,7 @@
 
 use crate::hear::{Ended, HearOptions, Heard, hear};
 use crate::stt::Stt;
-use crate::utterance::is_stop;
+use crate::utterance::stops_work;
 use anyhow::Result;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
@@ -189,9 +189,10 @@ impl Shared {
             return;
         }
         let merge = self.merge_until.lock().ok().and_then(|m| *m);
-        let verdict = if is_stop(&h.text) {
+        let may_go_on = h.speech_start.zip(merge).is_some_and(|(s, until)| s <= until);
+        let verdict = if stops_work(&h.text, may_go_on) {
             Some(WorkVerdict::Stopped)
-        } else if h.speech_start.zip(merge).is_some_and(|(s, until)| s <= until) {
+        } else if may_go_on {
             Some(WorkVerdict::Continuation(h.text.clone()))
         } else {
             None

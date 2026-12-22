@@ -136,7 +136,9 @@ impl Scene {
     pub fn input_rect(&self) -> Rect {
         let (c, l) = (&self.anim.content, &self.anim.layout);
         let d = layout::Drawn::centred(l.w, l.h, 0.0);
-        if c.phase.expanded() {
+        // So does a long result: resting the pointer on it keeps it open.
+        let read = c.card && matches!(c.phase, crate::state::Phase::Done | crate::state::Phase::Error);
+        if c.phase.expanded() || read {
             d.rect()
         } else if c.end != layout::End::None {
             Rect::new(d.x + d.w - 38.0, d.y, 38.0, layout::H)

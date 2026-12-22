@@ -73,6 +73,12 @@ object Kit {
     /** A section label: 13 sp medium in the accent, sentence case. */
     fun label(c: Context, s: CharSequence) = text(c, s, 14f, R.color.primary, medium = true)
 
+    /** The label above a group, in line with the screen's title; TalkBack jumps from one to the next. [first]: right under the title. */
+    fun section(parent: LinearLayout, s: CharSequence, first: Boolean = false) {
+        val c = parent.context
+        parent.addView(label(c, s).apply { isAccessibilityHeading = true }, lp(top = dp(c, if (first) 0 else 24), start = dp(c, 8), end = dp(c, 8), bottom = dp(c, 8)))
+    }
+
     /** Supporting text: 14 sp in on_surface at 86 %. */
     fun soft(c: Context, s: CharSequence, sizeSp: Float = 14f) = text(c, s, sizeSp).apply { setTextColor(alpha(col(c, R.color.on_surface), 0.86f)) }
 
@@ -115,6 +121,14 @@ object Kit {
         setOnClickListener { onClick() }
     }
 
+    /** [s] with an icon in front, in the text itself, so icon and label are centred together. */
+    private fun withIcon(c: Context, icon: Int, color: Int, s: String, sizeDp: Int): CharSequence {
+        val d = c.getDrawable(icon)?.mutate() ?: return s
+        d.setTint(color)
+        d.setBounds(0, 0, dp(c, sizeDp), dp(c, sizeDp))
+        return android.text.SpannableString("\u00A0\u2002$s").apply { setSpan(android.text.style.ImageSpan(d, android.text.style.ImageSpan.ALIGN_CENTER), 0, 1, 0) }
+    }
+
     private fun button(c: Context, s: String, bg: Int, fg: Int, icon: Int?, onClick: () -> Unit) = TextView(c).apply {
         text = s
         textSize = 15f
@@ -126,12 +140,7 @@ object Kit {
         minHeight = dp(c, 52)
         setPadding(dp(c, 24), 0, dp(c, 24), 0)
         background = pressable(c, bg, 26, fg)
-        if (icon != null) c.getDrawable(icon)?.mutate()?.let { d ->
-            // The icon sits in the text, so icon and label are centred together.
-            d.setTint(fg)
-            d.setBounds(0, 0, dp(c, 20), dp(c, 20))
-            text = android.text.SpannableString("\u00A0\u2002$s").apply { setSpan(android.text.style.ImageSpan(d, android.text.style.ImageSpan.ALIGN_CENTER), 0, 1, 0) }
-        }
+        if (icon != null) text = withIcon(c, icon, fg, s, 20)
         isClickable = true
         isFocusable = true
         setOnClickListener { onClick() }
@@ -146,8 +155,8 @@ object Kit {
      * a screen has one loud button at a time.
      */
     fun smallButton(c: Context, s: String, primary: Boolean = true, onClick: () -> Unit): TextView {
-        val bg = col(c, if (primary) R.color.primary else R.color.surface_high)
-        val fg = col(c, if (primary) R.color.on_primary else R.color.on_surface)
+        val bg = col(c, if (primary) R.color.primary else R.color.tonal)
+        val fg = col(c, if (primary) R.color.on_primary else R.color.on_tonal)
         return button(c, s, bg, fg, null, onClick).apply {
             // 40 dp to the eye, 48 dp to the finger.
             minHeight = dp(c, 48)
@@ -196,7 +205,13 @@ object Kit {
     fun textButton(c: Context, s: String, onClick: () -> Unit) = button(c, s, 0, col(c, R.color.primary), null, onClick)
 
     /** Greys a button out without changing its size. */
-    fun enable(v: View, on: Boolean) { v.isEnabled = on; v.alpha = if (on) 1f else 0.38f }
+    fun enable(v: View, on: Boolean) {
+        // The page's entrance ([enter]) may still be fading the button in: it would undo the grey.
+        v.animate().cancel()
+        v.translationY = 0f
+        v.isEnabled = on
+        v.alpha = if (on) 1f else 0.38f
+    }
 
     /** A Material outlined text field: the label sits inside the outline, above the value. */
     fun field(parent: LinearLayout, labelText: String, value: String, hint: String, secret: Boolean = false, helper: String? = null, trailing: View? = null): EditText {
@@ -207,7 +222,7 @@ object Kit {
             isSingleLine = true
             textSize = 16f
             setTextColor(col(c, R.color.on_surface))
-            setHintTextColor(alpha(col(c, R.color.on_surface), 0.45f))
+            setHintTextColor(col(c, R.color.on_surface_variant))
             inputType = if (secret) InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
             else InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
             typeface = Typeface.DEFAULT // A password field would otherwise show its hint in monospace.
@@ -254,11 +269,11 @@ object Kit {
     }
 
     /**
-     * One row of a [group], at least 64 dp: a 24 dp line icon in the accent, a 16 sp title, a 14 sp line under it
+     * One row of a [group], at least 70 dp: a 24 dp line icon in the accent, a 16 sp title, a 14 sp line under it
      * and something at the right end (a switch, a button, a mark).
      */
     fun line(c: Context, icon: Int?, titleText: CharSequence, sub: CharSequence? = null, trailing: View? = null, iconTint: Int = R.color.primary, onClick: (() -> Unit)? = null) = row(c) {
-        minimumHeight = dp(c, 64)
+        minimumHeight = dp(c, 70)
         setPadding(dp(c, 16), dp(c, 11), dp(c, 16), dp(c, 11))
         background = if (onClick != null) RippleDrawable(ColorStateList.valueOf(alpha(col(c, R.color.on_surface), 0.12f)), android.graphics.drawable.ColorDrawable(col(c, R.color.surface)), null)
         else android.graphics.drawable.ColorDrawable(col(c, R.color.surface))
@@ -274,37 +289,69 @@ object Kit {
     /** Title, an optional line under it, and a switch. The whole row toggles. */
     fun switchRow(c: Context, titleText: String, sub: String?, checked: Boolean, icon: Int? = null, onChange: (Boolean) -> Unit): LinearLayout {
         val sw = Toggle(c).apply { isChecked = checked; this.onChange = onChange }
-        return line(c, icon, titleText, sub, sw) { sw.performClick() }
+        // To TalkBack and the keyboard the row is one switch, not a button with an unnamed one inside.
+        sw.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        sw.isFocusable = false
+        return line(c, icon, titleText, sub, sw) { sw.performClick() }.apply {
+            accessibilityDelegate = object : View.AccessibilityDelegate() {
+                override fun onInitializeAccessibilityNodeInfo(host: View, info: android.view.accessibility.AccessibilityNodeInfo) {
+                    super.onInitializeAccessibilityNodeInfo(host, info)
+                    info.className = "android.widget.Switch"
+                    info.isCheckable = true
+                    @Suppress("DEPRECATION")
+                    info.isChecked = sw.isChecked
+                }
+            }
+        }
     }
 
-    /** A row that leads somewhere. */
-    fun navRow(c: Context, drawable: Int, titleText: String, sub: String, onClick: () -> Unit) = line(c, drawable, titleText, sub, onClick = onClick)
+    /** A row that leads somewhere: the arrow at its end tells it from a row that is only read. */
+    fun navRow(c: Context, drawable: Int, titleText: String, sub: String, onClick: () -> Unit) =
+        line(c, drawable, titleText, sub, chevron(c), onClick = onClick).apply { setPadding(paddingLeft, paddingTop, dp(c, 12), paddingBottom) }
+
+    fun chevron(c: Context): View = icon(c, R.drawable.ic_chevron, R.color.on_surface_variant, 20)
+
+    /** Something to know, not to tap: like [line], but on the page itself and not on a card. */
+    fun fact(c: Context, drawable: Int, titleText: String, sub: String) =
+        line(c, drawable, titleText, sub, iconTint = R.color.on_surface_variant).apply { background = null; minimumHeight = 0; setPadding(dp(c, 16), dp(c, 6), dp(c, 16), dp(c, 6)) }
 
     /** A row of choices where one is picked (Material's outlined segmented button). */
     fun segmented(c: Context, options: List<Pair<String, String>>, selected: String, onSelect: (String) -> Unit): LinearLayout {
         val cells = ArrayList<Pair<String, TextView>>()
         fun paint(now: String) = cells.forEach { (id, v) ->
             val on = id == now
-            v.setBackgroundColor(if (on) col(c, R.color.primary_container) else 0)
-            v.setTextColor(col(c, if (on) R.color.on_primary_container else R.color.on_surface))
+            val ink = col(c, if (on) R.color.on_tonal else R.color.on_surface)
+            v.setBackgroundColor(if (on) col(c, R.color.tonal) else 0)
+            v.setTextColor(ink)
+            // The mark says it without colour.
+            val name = options.first { it.first == id }.second
+            v.text = if (on) withIcon(c, R.drawable.ic_check, ink, name, 18) else name
+            v.contentDescription = name
+            v.isSelected = on
         }
         return row(c) {
-            background = round(0, dp(c, 20).toFloat(), dp(c, 1), col(c, R.color.outline))
+            background = round(0, dp(c, 24).toFloat(), dp(c, 1), col(c, R.color.outline))
             clipToOutline = true
             showDividers = LinearLayout.SHOW_DIVIDER_MIDDLE
             dividerDrawable = GradientDrawable().apply { setSize(dp(c, 1), 1); setColor(col(c, R.color.outline)) }
             for ((id, name) in options) {
                 val v = text(c, name, 14f, medium = true).apply {
+                    setLineSpacing(0f, 1f) // Extra line space would push the words below the middle.
                     gravity = Gravity.CENTER
                     isSingleLine = true
                     setOnClickListener { paint(id); onSelect(id) }
                 }
                 cells.add(id to v)
-                addView(v, lp(0, dp(c, 40), 1f))
+                addView(v, lp(0, dp(c, 48), 1f))
             }
             paint(selected)
+            tag = { id: String -> paint(id) }
         }
     }
+
+    /** Marks another choice of a [segmented] row, or none ([id] is empty). */
+    @Suppress("UNCHECKED_CAST")
+    fun pick(segmented: View, id: String) { (segmented.tag as? (String) -> Unit)?.invoke(id) }
 
     /** An icon in a tinted circle. */
     fun badge(c: Context, drawable: Int, sizeDp: Int = 40, bgId: Int = R.color.primary_container, fgId: Int = R.color.on_primary_container) = FrameLayout(c).apply {
@@ -337,21 +384,29 @@ object Kit {
      */
     fun screen(a: Activity, titleText: String?, back: Boolean = true, leading: (LinearLayout.() -> Unit)? = null, actions: (LinearLayout.() -> Unit)? = null): LinearLayout {
         a.window.setDecorFitsSystemWindows(false)
-        val content = column(a) { setPadding(dp(a, 16), 0, dp(a, 16), dp(a, 24)) }
+        // On a wide screen (a phone on its side, a tablet) the lines stay readable: 640 dp at most.
+        val side = dp(a, maxOf(0, (a.resources.configuration.screenWidthDp - 640) / 2))
+        val content = column(a) { setPadding(dp(a, 16) + side, 0, dp(a, 16) + side, dp(a, 24)) }
+        val small = if (titleText == null) null else text(a, titleText, 20f).apply {
+            isSingleLine = true
+            ellipsize = TextUtils.TruncateAt.END
+            alpha = 0f
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
         val bar = row(a) {
             minimumHeight = dp(a, 56)
-            setPadding(dp(a, 4), 0, dp(a, 4), 0)
+            setPadding(dp(a, 4) + side, 0, dp(a, 4) + side, 0)
             if (back) addView(iconButton(a, R.drawable.ic_back, "Back") { a.finishAfterTransition() })
             leading?.invoke(this)
-            addView(View(a), lp(0, 1, 1f))
+            if (small != null) addView(small, lp(0, WRAP, 1f, start = dp(a, 8), end = dp(a, 8))) else addView(View(a), lp(0, 1, 1f))
             actions?.invoke(this)
         }
+        val large = titleText?.let { display(a, it).apply { isAccessibilityHeading = true } }
         val column = column(a) {
-            // The pill sits at the top of the screen over every app, this one too. A screen with a back arrow moves
-            // its bar below the pill while the pill is shown, so the arrow can always be reached.
-            if (back) addView(pillSpace(a))
-            addView(bar)
-            if (titleText != null) addView(display(a, titleText), lp(top = dp(a, 4), start = dp(a, 24), end = dp(a, 24), bottom = dp(a, 16)))
+            if (large == null) {
+                if (back) addView(pillSpace(a))
+                addView(bar)
+            } else addView(large, lp(top = dp(a, 4), start = dp(a, 24) + side, end = dp(a, 24) + side, bottom = dp(a, 16)))
             addView(content)
         }
         val scroll = ScrollView(a).apply {
@@ -361,14 +416,31 @@ object Kit {
             defaultFocusHighlightEnabled = false
             addView(column)
         }
-        scroll.setOnApplyWindowInsetsListener { v, insets ->
+        // A titled page keeps its bar: the arrow stays in reach, and the title moves into it when the large one has
+        // scrolled away. The pill sits at the top of the screen over every app, this one too: while it is shown the
+        // bar stands below it.
+        val top = if (large == null) scroll else column(a) {
+            addView(pillSpace(a))
+            addView(bar)
+            addView(scroll, lp(MATCH, 0, 1f))
+        }
+        if (large != null && small != null) scroll.setOnScrollChangeListener { _, _, y, _, _ ->
+            val gone = y > large.bottom - dp(a, 8)
+            if (gone != (small.tag == true)) {
+                small.tag = gone
+                if (reduceMotion(a)) small.alpha = if (gone) 1f else 0f else small.animate().alpha(if (gone) 1f else 0f).setDuration(120).start()
+                top.setBackgroundColor(if (gone) col(a, R.color.surface) else 0)
+                scroll.setBackgroundColor(if (gone) col(a, R.color.bg) else 0)
+            }
+        }
+        top.setOnApplyWindowInsetsListener { v, insets ->
             val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout() or WindowInsets.Type.ime())
             // Edge to edge at the bottom: the list scrolls under the gesture bar and ends 24 dp above it.
             v.setPadding(bars.left, bars.top, bars.right, 0)
             column.setPadding(column.paddingLeft, column.paddingTop, column.paddingRight, bars.bottom + dp(a, 24))
             insets
         }
-        a.setContentView(scroll)
+        a.setContentView(top)
         return content
     }
 
@@ -378,10 +450,18 @@ object Kit {
         for (i in 0 until parent.childCount) {
             val v = parent.getChildAt(i)
             v.alpha = 0f
-            v.translationY = dp(parent.context, 16).toFloat()
-            v.animate().alpha(1f).translationY(0f).setStartDelay(40L * i).setDuration(320).setInterpolator(android.view.animation.DecelerateInterpolator(1.6f)).start()
+            v.translationY = dp(parent.context, 12).toFloat()
+            v.animate().alpha(1f).translationY(0f).setStartDelay(15L * minOf(i, 6)).setDuration(200).setInterpolator(android.view.animation.DecelerateInterpolator(1.6f)).start()
         }
     }
+
+    /** Fades between two layouts of [parent] (a row opens or closes). Call it before the change. */
+    fun morph(parent: ViewGroup) {
+        if (!reduceMotion(parent.context)) android.transition.TransitionManager.beginDelayedTransition(parent, android.transition.AutoTransition().setDuration(180).setOrdering(android.transition.TransitionSet.ORDERING_TOGETHER))
+    }
+
+    /** The scroller of the screen [content] belongs to ([screen]). */
+    fun scroller(content: View): ScrollView? = generateSequence(content.parent) { it.parent }.filterIsInstance<ScrollView>().firstOrNull()
 
     /**
      * A run's result as one line for a list: [text] is the core's sentence for the person (`Outcome::user_text`),

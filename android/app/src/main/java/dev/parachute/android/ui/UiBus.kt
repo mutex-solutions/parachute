@@ -18,8 +18,8 @@ sealed class UiState {
     data class Listening(val level: Float, val partial: String) : UiState()
     /** The request as understood, before the agent starts. */
     data class Heard(val text: String) : UiState()
-    /** Plan-check mode: the short plan, waiting for yes/no (spoken or tapped). */
-    data class Plan(val summary: String) : UiState()
+    /** Plan-check mode: the short plan, waiting for yes/no (spoken or tapped) until [deadlineAt] (uptime ms; 0: no limit). */
+    data class Plan(val summary: String, val deadlineAt: Long = 0L) : UiState()
     /** The agent is in charge: [title] of the task, current [step], steps done, start time (uptime ms). Glow on. */
     data class Working(val title: String, val step: String, val stepsDone: Int, val startedAt: Long) : UiState()
     /**

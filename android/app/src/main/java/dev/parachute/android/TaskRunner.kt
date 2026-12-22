@@ -56,7 +56,7 @@ object TaskRunner {
 
     /** How long a risky step waits for the user's answer on the pill. No answer means no. */
     private const val APPROVAL_MS = 20_000L
-    private const val MAX_STEP = 30
+    private const val MAX_STEP = 36
 
     /** "Delete" -> "deleted", for saying what did not happen to the thing when a risky step is refused. */
     private val PAST = mapOf(
@@ -65,6 +65,13 @@ object TaskRunner {
         "post" to "posted", "publish" to "published", "submit" to "submitted", "share" to "shared", "call" to "called",
         "book" to "booked", "install" to "installed", "discard" to "discarded", "archive" to "archived",
         "block" to "blocked", "cancel" to "cancelled", "sign out" to "signed out", "log out" to "logged out",
+    )
+
+    /** The first words of [phrase], once they are done. */
+    private val DONE_VERBS = mapOf(
+        "Opening" to "Opened", "Tapping" to "Tapped", "Holding" to "Held", "Typing" to "Typed", "Selecting" to "Selected",
+        "Scrolling" to "Scrolled", "Confirming" to "Confirmed", "Looking" to "Looked", "Going" to "Went",
+        "Pressing" to "Pressed", "Trying" to "Tried", "Checking" to "Checked",
     )
 
     /** What the pill shows while the task runs. */
@@ -117,7 +124,12 @@ object TaskRunner {
             // The model's own sentence for its segment is an order to itself: never shown, never said.
             t.startsWith("segment ") || t.startsWith("plan ") -> return
             // Live lines: what the core is doing this moment (a model call, a step, a wait), before it is done.
-            t.startsWith("status: ") -> step = t.removePrefix("status: ").trim()
+            t.startsWith("status: ") -> step = when (val now = t.removePrefix("status: ").trim()) {
+                // Before the first action nothing is being done yet: no step, so the edge glow stays off.
+                "Thinking", "Planning the next step" -> if (step.isBlank()) "" else "Planning…"
+                // One word for one thing: on a phone it taps.
+                else -> if (now.startsWith("Clicking ")) "Tapping “${now.removePrefix("Clicking ")}”" else now
+            }
             t.startsWith("-> ") -> if (t.contains("FAILED")) step = "Trying another way" else return
             t.startsWith("check") -> step = "Checking the result"
             line.startsWith("  ") && t.contains(" ok") -> { stepsDone += 1; phrase(t.substringBefore(" ok"))?.let { step = it } }
@@ -127,7 +139,7 @@ object TaskRunner {
     }
 
     /** "click #35 text \"Display & touch\"" -> Tapping “Display & touch”. Null for steps with nothing to say. */
-    private fun phrase(did: String): String? {
+    private fun phrase(did: String, max: Int = MAX_STEP): String? {
         val verb = did.substringBefore(' ')
         val rest = did.substringAfter(' ', "").trim()
         val named = Regex("\"([^\"]+)\"").find(rest)?.groupValues?.get(1)?.trim()
@@ -152,13 +164,35 @@ object TaskRunner {
             }
             else -> return null
         }
-        return if (text.length <= MAX_STEP) text else text.take(MAX_STEP - 1).trimEnd() + "…" + (if (text.endsWith("”")) "”" else "")
+        return if (text.length <= max) text else text.take(max - 1).trimEnd() + "…" + (if (text.endsWith("”")) "”" else "")
     }
 
     val running: Boolean get() = runningId != 0L
 
     /** The lines of the current or last run. */
     fun lines(): List<String> = synchronized(log) { ArrayList(log) }
+
+    /** What the last run did, one plain phrase per step ("Opened Settings", "Scrolled down · 3 times"). */
+    fun steps(): List<String> {
+        val did = lines().mapNotNull { line ->
+            val t = line.trim()
+            when {
+                t.startsWith("-> ") && t.contains("FAILED") -> "Trying another way"
+                t.startsWith("check") -> "Checking the result"
+                line.startsWith("  ") && t.contains(" ok") -> phrase(t.substringBefore(" ok"), max = 80)
+                else -> null
+            }
+        }
+        val counted = ArrayList<Pair<String, Int>>()
+        for (doing in did) {
+            // It is over: "Opening Settings" reads as "Opened Settings".
+            val verb = doing.substringBefore(' ')
+            val d = (DONE_VERBS[verb] ?: verb) + doing.removePrefix(verb)
+            val last = counted.lastOrNull()
+            if (last?.first == d) counted[counted.size - 1] = d to last.second + 1 else counted.add(d to 1)
+        }
+        return counted.map { (what, n) -> if (n == 1) what else "$what · $n times" }
+    }
 
     fun addListener(l: Listener) { listeners.add(l) }
     fun removeListener(l: Listener) { listeners.remove(l) }
@@ -205,6 +239,12 @@ object TaskRunner {
         if (problem != null) {
             line(problem)
             if (UiBus.current !is UiState.Hidden) UiBus.publish(UiState.Error(problem))
+            // A request that could not start is still a request: Home lists it, with the reason and "Run again".
+            if (task.isNotBlank()) {
+                val result = JSONObject().put("task", task).put("ok", false).put("stopped", false).put("summary", "").put("text", problem).put("at", System.currentTimeMillis())
+                runCatching { History.add(app, result) }
+                each { it.onResult(result) }
+            }
             return false
         }
         val id = nextId++
@@ -272,7 +312,7 @@ object TaskRunner {
         val spoken = problem?.let { "I could not finish. ${it.line}" } ?: words.spoken
         line(if (ok) "DONE: $text" else if (stopped) "STOPPED" else "NOT DONE: $text")
         if (!ok && !stopped && raw.trim() != text) line("why: ${raw.take(300)}")
-        AgentService.finish(app, spoken)
+        AgentService.finish(app, if (ok) "Done" else if (stopped) "Stopped" else "Not done", if (stopped) title else text)
         runningId = 0L
         // Closed by the user: nothing more is shown, and nothing is said.
         val closed = stopped && UiBus.current is UiState.Hidden

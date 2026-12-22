@@ -28,7 +28,7 @@ class RefusingSpeech : ShadowTextToSpeech() {
 /** When the audio track is let go. */
 @Implements(AudioTrack::class)
 class TimedTrack : ShadowAudioTrack() {
-    @Implementation protected fun native_release() { released = System.nanoTime(); done.countDown() }
+    @Implementation protected fun native_release() { released = android.os.SystemClock.uptimeMillis(); done.countDown() }
     companion object { @Volatile var released = 0L; @Volatile var done = CountDownLatch(1) }
 }
 
@@ -82,9 +82,14 @@ class SpeakerTest : AppTest() {
         }
         TimedTrack.done = CountDownLatch(1)
         var first = 0L
-        Speaker.say(app, "Done.", AppSettings(key = "k", model = "m", elevenKey = "e")) { first = System.nanoTime() }
-        assertTrue(TimedTrack.done.await(10, TimeUnit.SECONDS))
-        val ms = (TimedTrack.released - first) / 1_000_000
+        Speaker.say(app, "Done.", AppSettings(key = "k", model = "m", elevenKey = "e")) { first = android.os.SystemClock.uptimeMillis() }
+        // The phone's clock stands still in these tests: move it while the stream plays.
+        val until = System.nanoTime() + 20_000_000_000
+        while (!TimedTrack.done.await(10, TimeUnit.MILLISECONDS) && System.nanoTime() < until) {
+            if (first > 0) org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(10))
+        }
+        assertEquals("the track was not let go", 0, TimedTrack.done.count)
+        val ms = TimedTrack.released - first
         assertTrue("let go after $ms ms, with 400 ms to play", ms >= 390)
     }
 }

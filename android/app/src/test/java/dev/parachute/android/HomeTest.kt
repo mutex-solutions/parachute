@@ -95,7 +95,7 @@ class HomeTest : AppTest() {
         Core.version = { if (Thread.currentThread().name == "parachute-selftest") { inside.countDown(); go.await(10, TimeUnit.SECONDS) }; "parachute-android test" }
         val c = Robolectric.buildActivity(SelfTestActivity::class.java).setup()
         val a = c.get()
-        a.javaClass.declaredMethods.first { it.name == "run" }.apply { isAccessible = true }.invoke(a)
+        a.javaClass.getDeclaredMethod("run", List::class.java).apply { isAccessible = true }.invoke(a, (0..7).toList())
         assertTrue(inside.await(5, TimeUnit.SECONDS))
         while (shadowOf(app).nextStartedActivity != null) Unit
         c.pause().stop().destroy()

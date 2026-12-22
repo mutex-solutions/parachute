@@ -44,7 +44,7 @@ object PlanCheck {
             reply = null
         }
         val before = UiBus.current
-        UiBus.publish(UiState.Plan(summary))
+        UiBus.publish(UiState.Plan(summary, android.os.SystemClock.uptimeMillis() + WAIT_S * 1000))
         say?.invoke()
         // A spoken answer counts too: the session opens the microphone while the plan waits.
         AssistantService.live?.listenForAnswer()
