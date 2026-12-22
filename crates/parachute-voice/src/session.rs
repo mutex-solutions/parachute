@@ -9,7 +9,7 @@
 //! |---|---|
 //! | [`Mode::Request`] | It is the next request: sent to the session. |
 //! | [`Mode::Reply`] | It is the answer to a question (a plan check): sent to the session. |
-//! | [`Mode::Work`] | A stop word ("stop", "cancel") sets the cancel flag. Speech that starts within the merge window after the request is a continuation of it ("… and turn on dark mode"): the run is cancelled and the session runs the joined request. Anything else is ignored. |
+//! | [`Mode::Work`] | A stop word ("stop", "wait, stop", "stop the task") sets the cancel flag. Speech that starts within the merge window after the request is a continuation of it ("… and turn on dark mode"): the run is cancelled and the session runs the joined request. Anything else is ignored. |
 //!
 //! In every mode a recording that holds only Parachute's own voice is dropped.
 //! The mode is read when an utterance ends, not when its transcript arrives, so what
@@ -19,7 +19,7 @@
 
 use crate::hear::{Ended, HearOptions, Heard, Steer, record};
 use crate::stt::Stt;
-use crate::utterance::is_stop;
+use crate::utterance::stops_work;
 use anyhow::{Result, anyhow};
 use std::cell::Cell;
 use std::collections::VecDeque;
@@ -318,8 +318,8 @@ impl Desk {
         };
         // A stop does not wait for what was said before it.
         if let Ok(h) = &result
-            && is_stop(&h.text)
             && self.shared.during_work(&line[at])
+            && self.shared.meaning(h).0
         {
             self.shared.at_work(h, &self.cancel);
             line.remove(at);
@@ -390,15 +390,22 @@ impl Shared {
         }
     }
 
+    /// What was said during work: (asks to stop, goes on with the request).
+    fn meaning(&self, h: &Heard) -> (bool, bool) {
+        let merge = *lock(&self.merge_until);
+        let may_go_on = h.speech_start.zip(merge).is_some_and(|(s, until)| s <= until);
+        (
+            stops_work(&h.text, may_go_on),
+            // Said wholly under "On it.": more likely those words, misheard.
+            may_go_on && !h.over_own_voice,
+        )
+    }
+
     fn at_work(&self, h: &Heard, cancel: &AtomicBool) {
         if h.text.is_empty() {
             return;
         }
-        let merge = *lock(&self.merge_until);
-        let stop = is_stop(&h.text);
-        let continues = h.speech_start.zip(merge).is_some_and(|(s, until)| s <= until)
-            // Said wholly under "On it.": more likely those words, misheard.
-            && !h.over_own_voice;
+        let (stop, continues) = self.meaning(h);
         if !stop && !continues {
             self.ignore(h);
             return;

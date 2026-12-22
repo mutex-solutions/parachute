@@ -31,6 +31,9 @@ const STOPPED: &str = "Okay.";
 const STOPPED_WORK: &str = "Okay, stopped.";
 const MISSED: &str = "Sorry, I didn't catch that.";
 const YES_OR_NO: &str = "Sorry, yes or no?";
+/// The speech server failed: the user was heard, so "I didn't catch that" would be wrong.
+const STT_DOWN: &str = "I can't reach the speech server.";
+const STT_REFUSED: &str = "The speech server refused my key. Check the voice settings.";
 const NOT_DOING: &str = "Okay, I won't.";
 /// How long a plan waits for its answer.
 const PLAN_ANSWER: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 30 });
@@ -172,6 +175,10 @@ impl PlanApprover for VoicePlan<'_> {
             PlanDecision::Reject => (self.say)(NOT_DOING, true),
             PlanDecision::Change(_) => {}
         }
+        // The pill still shows the plan, and its countdown would end the work on screen.
+        if decision != PlanDecision::Reject {
+            crate::ui::emit(parachute_core::ui_event::UiEvent::Working { task: r.task.into() });
+        }
         // Back to work: the planner call, or the next plan.
         self.ctl.set(Phase::Working);
         self.ear.set_mode(Mode::Work);
@@ -231,7 +238,16 @@ pub fn run(a: ListenArgs) -> Result<i32> {
     // Fill the phrase cache in the background on first use.
     if let Some(ack) = ack.clone() {
         std::thread::spawn(move || {
-            for p in [ACK, STOPPED, STOPPED_WORK, MISSED, YES_OR_NO, NOT_DOING] {
+            for p in [
+                ACK,
+                STOPPED,
+                STOPPED_WORK,
+                MISSED,
+                YES_OR_NO,
+                NOT_DOING,
+                STT_DOWN,
+                STT_REFUSED,
+            ] {
                 let _ = ack.speak(p, &mut |_, _| true);
             }
         });
@@ -302,7 +318,11 @@ pub fn run(a: ListenArgs) -> Result<i32> {
             Some(Ok(h)) => h,
             Some(Err(e)) => {
                 eprintln!("parachute listen: could not transcribe: {e:#}");
-                say(MISSED, true);
+                let words = stt_failed(&format!("{e:#}"));
+                crate::ui::emit(parachute_core::ui_event::UiEvent::Error {
+                    message: words.into(),
+                });
+                say(words, true);
                 if single {
                     code = 1;
                     break;
@@ -396,7 +416,7 @@ pub fn run(a: ListenArgs) -> Result<i32> {
                                 "parachute listen: could not transcribe what was said during the work: {why}"
                             );
                             if !missed_said.swap(true, Ordering::SeqCst) {
-                                say(MISSED, true);
+                                say(stt_failed(&why), true);
                             }
                         }
                         std::thread::sleep(Duration::from_millis(30));
@@ -545,6 +565,15 @@ fn warm_local(stt: &Arc<dyn stt::Stt>, voice: Option<&Arc<dyn Tts>>) {
         std::thread::spawn(move || {
             let _ = v.speak("Ready.", &mut |_, _| false);
         });
+    }
+}
+
+/// What to show and say when speech-to-text failed with `error`.
+fn stt_failed(error: &str) -> &'static str {
+    if error.contains("HTTP 401") || error.contains("HTTP 403") {
+        STT_REFUSED
+    } else {
+        STT_DOWN
     }
 }
 
@@ -775,6 +804,16 @@ mod tests {
         assert_eq!(
             words(End::Failed, "three failed segments in a row").as_deref(),
             Some("Sorry. I got stuck: the app did not react the way I expected.")
+        );
+    }
+
+    #[test]
+    fn a_failed_speech_server_is_not_a_request_nobody_heard() {
+        assert_eq!(stt_failed("transcribe: Connection Failed: refused"), STT_DOWN);
+        assert_eq!(stt_failed("HTTP 500: the speech server has a problem"), STT_DOWN);
+        assert_eq!(
+            stt_failed("HTTP 401: the speech server refused the key"),
+            STT_REFUSED
         );
     }
 

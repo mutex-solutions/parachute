@@ -504,12 +504,11 @@ pub(crate) fn run_agent<P: parachute_core::agent::Platform + ?Sized>(
             None => None,
         },
     };
-    // In a session the user can stop the work: no call may outlast the stop.
+    // The user can stop the work, by voice or in the pill: no call may outlast the stop.
+    let run_over = ui::Over::default();
+    let cancel = ui::cancel_flag(extras.cancel.clone(), &run_over.0);
     let stoppable = |m: Box<dyn Model + Send + Sync>| -> Box<dyn Model> {
-        match &extras.cancel {
-            Some(c) => Box::new(stoppable::Stoppable::new(m, c.clone())),
-            None => m,
-        }
+        Box::new(stoppable::Stoppable::new(m, cancel.clone()))
     };
     let check_model = check_model.map(&stoppable);
     let planner = stoppable(Box::new(HttpModel::from_env(Some(&model.model))?));
@@ -527,8 +526,6 @@ pub(crate) fn run_agent<P: parachute_core::agent::Platform + ?Sized>(
     ui::emit(parachute_core::ui_event::UiEvent::Working {
         task: task.to_string(),
     });
-    let run_over = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let cancel = ui::cancel_flag(extras.cancel.clone(), &run_over);
     let opts = Options {
         mode: if mode == "step" {
             Mode::Step
@@ -537,7 +534,7 @@ pub(crate) fn run_agent<P: parachute_core::agent::Platform + ?Sized>(
         },
         max_turns,
         verbose,
-        cancel,
+        cancel: Some(cancel.clone()),
         // PARACHUTE_STREAM=0 waits for each whole reply before running its steps.
         stream: std::env::var("PARACHUTE_STREAM").map_or(true, |v| v.trim() != "0"),
         // PARACHUTE_TARGET_MAPS=0 hides the maps of apps the task names.
@@ -583,7 +580,7 @@ pub(crate) fn run_agent<P: parachute_core::agent::Platform + ?Sized>(
             ui::progress(l);
         },
     );
-    run_over.store(true, std::sync::atomic::Ordering::SeqCst);
+    drop(run_over);
     ui::emit(parachute_core::ui_event::UiEvent::Done {
         ok: out.ok,
         summary: out.summary.clone(),

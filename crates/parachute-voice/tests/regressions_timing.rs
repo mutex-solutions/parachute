@@ -689,7 +689,7 @@ fn a30_stop_said_during_a_slow_transcription_is_heard_in_time() {
     a.extend(speech(480));
     a.extend(tone(6000, 0.0));
     let cancel = Arc::new(AtomicBool::new(false));
-    let stt = Arc::new(Queue(Mutex::new(vec![("hello mum", 6000), ("Stop.", 50)])));
+    let stt = Arc::new(Queue(Mutex::new(vec![("hello mum", 6000), ("Wait, stop.", 50)])));
     let e = Ear::spawn(
         pace(a, true),
         stt,
