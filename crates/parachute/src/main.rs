@@ -4,8 +4,12 @@ use parachute_core::{Backend, view};
 use parachute_linux::LinuxBackend;
 use std::time::Instant;
 
+mod demo;
+mod doctor;
+mod envfile;
 mod listen;
 mod mcp;
+mod report;
 mod ui;
 
 #[derive(Parser)]
@@ -152,6 +156,24 @@ enum Cmd {
         #[arg(long)]
         key: bool,
     },
+    /// Check this desktop: accessibility, keyboard, tmux, browser, microphone, model and
+    /// speech settings. Calls no model. Exits non-zero when a check fails
+    Doctor {
+        /// Print the checks as JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Run fixed programs with no model, to prove that reading and acting work here.
+    /// It only touches windows it opens itself
+    #[command(alias = "selftest")]
+    Demo {
+        /// Print the steps as JSON
+        #[arg(long)]
+        json: bool,
+        /// Leave a step out (repeat for more)
+        #[arg(long, value_enum)]
+        skip: Vec<demo::Step>,
+    },
     /// Serve Parachute's tools to other agents over MCP (stdio)
     Mcp {
         /// Approve risky actions (buy, send, delete...) without asking; otherwise they are refused
@@ -161,6 +183,8 @@ enum Cmd {
 }
 
 fn main() -> Result<()> {
+    // Settings from ~/.config/parachute/env, unless the environment already has them.
+    envfile::load();
     let cli = Cli::parse();
     match &cli.cmd {
         Cmd::Overlay {
@@ -171,6 +195,11 @@ fn main() -> Result<()> {
         } => return ui::overlay(*demo, *open, *assistant, shots.clone()),
         Cmd::Assistant { action } => std::process::exit(ui::assistant(action)?),
         Cmd::Stop { key } => std::process::exit(ui::stop(*key)),
+        Cmd::Doctor { .. } | Cmd::Demo { .. } if cli.platform == Target::Android => {
+            anyhow::bail!("doctor and demo check the Linux desktop; the Android app has its own self-test");
+        }
+        Cmd::Doctor { json } => std::process::exit(doctor::run(*json)),
+        Cmd::Demo { json, skip } => std::process::exit(demo::run(*json, skip)),
         _ => {}
     }
     if let Cmd::Mcp { yes } = cli.cmd {
@@ -308,7 +337,9 @@ fn main() -> Result<()> {
         | Cmd::Listen { .. }
         | Cmd::Overlay { .. }
         | Cmd::Assistant { .. }
-        | Cmd::Stop { .. } => {
+        | Cmd::Stop { .. }
+        | Cmd::Doctor { .. }
+        | Cmd::Demo { .. } => {
             unreachable!("handled above")
         }
     }
@@ -542,7 +573,9 @@ fn android(cmd: Cmd, serial: Option<&str>) -> Result<()> {
         | Cmd::Listen { .. }
         | Cmd::Overlay { .. }
         | Cmd::Assistant { .. }
-        | Cmd::Stop { .. } => {
+        | Cmd::Stop { .. }
+        | Cmd::Doctor { .. }
+        | Cmd::Demo { .. } => {
             unreachable!("handled in main")
         }
     }

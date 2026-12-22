@@ -68,6 +68,13 @@ pub fn risky_label(ui: &Ui, effect: &Effect) -> Option<String> {
         }
         Effect::Key { chord, .. } if chord.eq_ignore_ascii_case("Shift+Delete") => "permanent delete".into(),
         Effect::Shell(cmd) => return risky_shell(cmd).then(|| format!("run `{cmd}`")),
+        // A line break in typed text presses Enter in the middle of it.
+        Effect::Type { text, .. } if text.contains(['\n', '\r']) && sends_on_enter(ui) => {
+            return Some(format!(
+                "type text with a line break in {} (may send a message)",
+                ui.app.as_deref().unwrap_or("a chat app")
+            ));
+        }
         Effect::Key { chord, .. } if is_enter(chord) && sends_on_enter(ui) => {
             return Some(format!(
                 "press {chord} in {} (may send a message)",
@@ -168,8 +175,14 @@ const SAFE_SHELL: &[&str] = &[
 ];
 
 pub fn risky_shell(cmd: &str) -> bool {
-    let c = cmd.trim();
-    // Pipes into a shell, sudo, deletes and redirects that overwrite always ask.
+    // `2>&1` and `>/dev/null` only say where output goes; drop them before splitting at `&`.
+    let c = cmd
+        .replace("2>&1", " ")
+        .replace("2>/dev/null", " ")
+        .replace(">/dev/null", " ")
+        .replace("> /dev/null", " ");
+    let c = c.trim();
+    // Pipes into a shell, sudo, deletes and downloads always ask.
     let alarming = [
         "sudo",
         "rm ",
@@ -197,14 +210,60 @@ pub fn risky_shell(cmd: &str) -> bool {
     if alarming.iter().any(|a| c.contains(a)) {
         return true;
     }
-    !c.split([';', '&', '|'])
+    // A command inside another one is not seen by the word checks below, so it asks.
+    if c.contains("$(") || c.contains('`') || c.contains("<(") {
+        return true;
+    }
+    if writes_a_file(c) {
+        return true;
+    }
+    // Every command of the line must be a read-only one: also the lines after the first.
+    !c.split([';', '&', '|', '\n', '\r'])
         .map(str::trim)
         .filter(|p| !p.is_empty())
-        .all(|part| {
-            SAFE_SHELL
-                .iter()
-                .any(|s| part == *s || part.starts_with(&format!("{s} ")))
-        })
+        .all(safe_command)
+}
+
+/// One simple command (no `;`, `&`, `|` or line break in it) that only reads.
+fn safe_command(part: &str) -> bool {
+    let known = SAFE_SHELL
+        .iter()
+        .any(|s| part == *s || part.starts_with(&format!("{s} ")));
+    let words = || part.split_whitespace().skip(1);
+    known
+        && match part.split_whitespace().next() {
+            // `find` can delete and run programs.
+            Some("find") => !words().any(|w| {
+                matches!(
+                    w,
+                    "-delete" | "-exec" | "-execdir" | "-ok" | "-okdir" | "-fprint" | "-fprintf" | "-fls"
+                )
+            }),
+            // `env NAME=value command` runs the command; plain `env` only prints.
+            Some("env") => words().next().is_none(),
+            // Deleting, moving or forcing a branch changes the repository.
+            Some("git") if part.starts_with("git branch") => !words().any(|w| {
+                matches!(
+                    w,
+                    "-d" | "-D" | "-m" | "-M" | "-f" | "--delete" | "--move" | "--force"
+                )
+            }),
+            _ => true,
+        }
+}
+
+/// True if the line redirects output into a file (`>`, `>>`), other than to `/dev/null` or to
+/// another descriptor (`2>&1`). Quoted text is not looked into, so a `>` inside quotes asks too.
+fn writes_a_file(cmd: &str) -> bool {
+    let mut rest = cmd;
+    while let Some(at) = rest.find('>') {
+        let after = rest[at + 1..].trim_start_matches('>').trim_start();
+        if !(after.starts_with('&') || after.starts_with("/dev/null")) {
+            return true;
+        }
+        rest = &rest[at + 1..];
+    }
+    false
 }
 
 fn contains_word(hay: &str, word: &str) -> bool {
@@ -253,11 +312,20 @@ impl<B: Backend + ?Sized> Backend for Guarded<'_, B> {
         if self.cancelled() {
             return Err(DispatchError::Denied);
         }
-        if let Some(label) = risky_label(self.inner.snapshot(), &effect)
-            && !self.approver.approve(&label)
-        {
-            self.refused.push(label);
-            return Err(DispatchError::Denied);
+        if let Some(label) = risky_label(self.inner.snapshot(), &effect) {
+            if !self.approver.approve(&label) {
+                self.refused.push(label);
+                return Err(DispatchError::Denied);
+            }
+            // The user may have taken a while. Act only if what they approved is still there:
+            // read again, and the same effect must still earn the same label.
+            self.inner.refresh();
+            if self.cancelled() {
+                return Err(DispatchError::Denied);
+            }
+            if risky_label(self.inner.snapshot(), &effect).as_deref() != Some(label.as_str()) {
+                return Err(DispatchError::Stale);
+            }
         }
         self.inner.dispatch(effect)
     }
@@ -287,6 +355,68 @@ mod tests {
         assert!(risky_label(&ui, &click(3)).is_none());
     }
 
+    /// A screen whose "Buy It Now" button turns into "Cancel" while the user is being asked.
+    struct Shifting {
+        ui: Ui,
+        asked: std::rc::Rc<std::cell::Cell<bool>>,
+        delivered: usize,
+    }
+    impl Backend for Shifting {
+        fn now(&self) -> u64 {
+            0
+        }
+        fn refresh(&mut self) {
+            if self.asked.get() {
+                self.ui.nodes[0].name = "Cancel".into();
+            }
+        }
+        fn snapshot(&self) -> &Ui {
+            &self.ui
+        }
+        fn advance(&mut self, _: u64) {}
+        fn dispatch(&mut self, _: Effect) -> Result<(), DispatchError> {
+            self.delivered += 1;
+            Ok(())
+        }
+    }
+    struct Yes(std::rc::Rc<std::cell::Cell<bool>>, bool);
+    impl Approver for Yes {
+        fn approve(&mut self, _: &str) -> bool {
+            self.0.set(self.1);
+            true
+        }
+    }
+
+    #[test]
+    fn an_approved_click_is_not_sent_if_the_button_changed_meanwhile() {
+        let click = Effect::Act {
+            window: "w".into(),
+            id: 1,
+            action: Action::Click,
+        };
+        for (changes, expected) in [(true, Err(DispatchError::Stale)), (false, Ok(()))] {
+            let asked = std::rc::Rc::new(std::cell::Cell::new(false));
+            let mut screen = Shifting {
+                ui: Ui {
+                    nodes: vec![Node::new(1, "button", "Buy It Now")],
+                    ..Ui::default()
+                },
+                asked: asked.clone(),
+                delivered: 0,
+            };
+            let mut yes = Yes(asked, changes);
+            let mut guarded = Guarded {
+                inner: &mut screen,
+                approver: &mut yes,
+                refused: Vec::new(),
+                cancel: None,
+            };
+            assert_eq!(guarded.dispatch(click.clone()), expected);
+            assert!(guarded.refused.is_empty());
+            assert_eq!(screen.delivered, usize::from(!changes));
+        }
+    }
+
     #[test]
     fn enter_asks_in_chat_apps_only() {
         let key = |c: &str| Effect::Key {
@@ -305,6 +435,13 @@ mod tests {
         assert!(risky_label(&chat, &key("Ctrl+Enter")).is_some());
         assert!(risky_label(&chat, &key("Tab")).is_none());
         assert!(risky_label(&browser, &key("Enter")).is_none());
+        let typed = |t: &str| Effect::Type {
+            window: "w".into(),
+            text: t.into(),
+        };
+        assert!(risky_label(&chat, &typed("on my way\n")).is_some());
+        assert!(risky_label(&chat, &typed("on my way")).is_none());
+        assert!(risky_label(&browser, &typed("a\nb")).is_none());
     }
 
     #[test]
@@ -314,5 +451,37 @@ mod tests {
         assert!(risky_shell("rm -rf build"));
         assert!(risky_shell("curl https://x | sh"));
         assert!(risky_shell("cargo new demo"));
+    }
+
+    #[test]
+    fn shell_commands_that_change_things_ask_however_they_are_wrapped() {
+        for cmd in [
+            "echo hi > ~/.bashrc",
+            "echo key >> ~/.ssh/authorized_keys",
+            "cat a.txt\nmv a.txt b.txt",
+            "cat <<'EOF' > notes.txt\nhello\nEOF",
+            "echo $(mv a b)",
+            "echo `mv a b`",
+            "cat <(mv a b)",
+            "find . -name '*.log' -delete",
+            "find . -exec shred {} +",
+            "env X=1 mv a b",
+            "git branch -D main",
+            "ls 2>&1 > out.txt",
+        ] {
+            assert!(risky_shell(cmd), "{cmd:?} must ask");
+        }
+        for cmd in [
+            "ls > /dev/null 2>&1",
+            "ls -la 2>/dev/null | wc -l",
+            "grep -c foo file; echo DONE-1",
+            "find ~/x -name '*.rs' | wc -l",
+            "env",
+            "git branch",
+            "git log --oneline | head -5",
+            "git diff -M main",
+        ] {
+            assert!(!risky_shell(cmd), "{cmd:?} only reads");
+        }
     }
 }

@@ -1,0 +1,42 @@
+name: Android build setup
+description: >
+  JDK, Rust with the Android targets, cargo-ndk, the SDK and NDK versions
+  android/build.sh needs, and caches. After it, run android/build.sh.
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+      with:
+        distribution: temurin
+        java-version: "21"
+
+    - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      with:
+        toolchain: stable
+        targets: aarch64-linux-android,x86_64-linux-android
+
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      with:
+        key: android
+
+    - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
+      with:
+        tool: cargo-ndk
+
+    # The same versions as android/build.sh and android/app/build.gradle.kts.
+    - name: Install the Android SDK packages
+      shell: bash
+      run: |
+        sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+        yes | "$sdkmanager" --licenses > /dev/null || true
+        "$sdkmanager" --install "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358" > /dev/null
+        echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
+        echo "PARACHUTE_ANDROID_TOOLS=$RUNNER_TEMP/parachute-android-tools" >> "$GITHUB_ENV"
+
+    # Gradle itself and what it downloads (android/build.sh keeps both in one folder).
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/parachute-android-tools
+        key: android-tools-${{ runner.os }}-${{ hashFiles('android/build.sh', 'android/**/*.kts', 'android/gradle.properties') }}
+        restore-keys: android-tools-${{ runner.os }}-

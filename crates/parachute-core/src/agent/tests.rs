@@ -319,3 +319,133 @@ fn an_early_check_keeps_the_answer_of_a_done_reply() {
     assert!(out.ok);
     assert_eq!(out.summary, "There are 35 files.");
 }
+
+#[test]
+fn the_outcome_says_why_the_run_ended() {
+    let end = |reply: String, risky_ok: bool| run(reply, None, true, risky_ok).0.end;
+    assert_eq!(end(reply(KEY), true), End::Done);
+    let send = r#"{"act":{"window":"w","target":{"role":"button","name":"Send"},"action":"click"}}"#;
+    assert_eq!(end(reply(send), false), End::Refused);
+    assert_eq!(end(r#"{"fail":"needs your password"}"#.into(), true), End::GaveUp);
+    // The offline checker never confirms, so a bare "done" stays unverified and is not ok.
+    let (out, _, _) = run(r#"{"done":"all set"}"#.into(), None, true, true);
+    assert_eq!((out.end, out.ok), (End::Unverified, false));
+    let missing = r#"{"act":{"window":"w","target":{"role":"button","name":"Nope"},"action":"click"}}"#;
+    assert_eq!(
+        end(reply(missing), true),
+        End::OutOfTurns,
+        "one turn, and it failed"
+    );
+
+    let effects = Rc::new(Cell::new(0));
+    let model = Scripted {
+        reply: reply(KEY),
+        later: RefCell::new(Vec::new()),
+        cut: None,
+        effects: effects.clone(),
+        seen: RefCell::new(Vec::new()),
+    };
+    let opts = Options {
+        cancel: Some(Arc::new(AtomicBool::new(true))),
+        ..Options::default()
+    };
+    let out = run_task(
+        &mut Phone::new(effects.clone()),
+        &model,
+        &mut Offline,
+        &mut AllowAll,
+        "t",
+        &opts,
+        &mut |_| (),
+    );
+    assert_eq!((out.end, effects.get()), (End::Stopped, 0));
+    assert_eq!(
+        serde_json::to_value(&out).unwrap()["end"],
+        "stopped",
+        "front ends read it as snake_case"
+    );
+}
+
+#[test]
+fn verbose_runs_log_the_planner_reply() {
+    let effects = Rc::new(Cell::new(0));
+    let model = Scripted {
+        reply: reply(KEY),
+        later: RefCell::new(Vec::new()),
+        cut: None,
+        effects: effects.clone(),
+        seen: RefCell::new(Vec::new()),
+    };
+    let opts = Options {
+        max_turns: 1,
+        verbose: true,
+        ..Options::default()
+    };
+    let mut lines = Vec::new();
+    run_task(
+        &mut Phone::new(effects),
+        &model,
+        &mut Offline,
+        &mut AllowAll,
+        "t",
+        &opts,
+        &mut |l| lines.push(l.to_string()),
+    );
+    let logged = lines.iter().find(|l| l.starts_with("--- turn 1 reply ---"));
+    assert!(logged.is_some_and(|l| l.contains(KEY)), "{lines:?}");
+}
+
+#[test]
+fn only_a_goal_that_needs_a_file_skips_the_checker() {
+    let needs = |goal: &str| requires_file(&crate::Predicate::parse(goal).unwrap());
+    assert!(needs(r#"{"file":"~/notes.txt"}"#));
+    assert!(needs(r#"{"all":[{"window":"w"},{"file":"~/notes.txt"}]}"#));
+    assert!(!needs(r#"{"exists":{"role":"button","name":"file"}}"#));
+    assert!(!needs(r#"{"any":[{"file":"~/notes.txt"},{"window":"w"}]}"#));
+    assert!(!needs(r#"{"not":{"file":"~/notes.txt"}}"#));
+}
+
+#[test]
+fn a_plan_that_goes_in_circles_ends_the_run_early() {
+    let effects = Rc::new(Cell::new(0));
+    let model = Scripted {
+        reply: reply(KEY).replace(r#""finishes_task":true"#, r#""finishes_task":false"#),
+        later: RefCell::new(Vec::new()),
+        cut: None,
+        effects: effects.clone(),
+        seen: RefCell::new(Vec::new()),
+    };
+    let out = run_task(
+        &mut Phone::new(effects.clone()),
+        &model,
+        &mut Offline,
+        &mut AllowAll,
+        "t",
+        &Options::default(),
+        &mut |_| (),
+    );
+    // One first run, then three repeats on a screen that never changed: not all 12 turns.
+    assert_eq!((out.end, out.model_calls), (End::Failed, 4), "{}", out.summary);
+    assert!(out.summary.contains("no progress"), "{}", out.summary);
+}
+
+#[test]
+fn what_the_person_hears_is_a_plain_sentence() {
+    let send = r#"{"act":{"window":"w","target":{"role":"button","name":"Send"},"action":"click"}}"#;
+    let (out, _, _) = run(reply(send), None, true, false);
+    assert_eq!(out.user_text(), "I stopped before a step that needs your OK.");
+    let mut out = run(r#"{"done":"all set"}"#.into(), None, true, true).0;
+    assert!(
+        out.user_text().starts_with("I think this is done"),
+        "{}",
+        out.user_text()
+    );
+    out.end = End::ModelError;
+    out.summary = "model error: model call failed: HTTP 401: {..}".into();
+    assert_eq!(
+        out.user_text(),
+        "The model refused my key. Check the model settings."
+    );
+    let (out, _, _) = run(reply(KEY), None, true, true);
+    assert_eq!(out.user_text(), out.summary);
+}

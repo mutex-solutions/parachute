@@ -1,6 +1,13 @@
 #!/bin/sh
 # Builds the Parachute Android app from a terminal: the Rust core as a .so, then the APK. No Android Studio.
 #
+#   android/build.sh            debug APK (has the adb test receiver)
+#   android/build.sh release    release APK, signed with the keystore named by ANDROID_KEYSTORE_FILE
+#                               (+ ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD);
+#                               without them it is signed with the debug key. See docs/releasing.md.
+#
+# The version is the workspace version in Cargo.toml; PARACHUTE_VERSION overrides it (CI: the tag).
+#
 # Needs: JDK 17+, rustup targets aarch64-linux-android and x86_64-linux-android, cargo-ndk,
 # and an Android SDK ($ANDROID_HOME, default ~/Android/Sdk) with platforms/android-36,
 # build-tools/36.0.0 and ndk/28.2.13676358.
@@ -8,7 +15,13 @@
 # Gradle itself and everything Gradle downloads go to $PARACHUTE_ANDROID_TOOLS
 # (default android/.tools, ignored by git), never to ~/.gradle or ~/.android.
 set -eu
-HERE="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+VARIANT="${1:-debug}"
+case "$VARIANT" in
+  debug) TASK=assembleDebug ;;
+  release) TASK=assembleRelease ;;
+  *) echo "usage: android/build.sh [debug|release]" >&2; exit 2 ;;
+esac
+HERE="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
 ROOT="$(dirname "$HERE")"
 T="${PARACHUTE_ANDROID_TOOLS:-$HERE/.tools}"
 export ANDROID_HOME="${ANDROID_HOME:-$HOME/Android/Sdk}"
@@ -16,7 +29,11 @@ export ANDROID_NDK_HOME="${ANDROID_NDK_HOME:-$ANDROID_HOME/ndk/28.2.13676358}"
 export GRADLE_USER_HOME="$T/gradle-home" ANDROID_USER_HOME="$T/android-home"
 GRADLE_VERSION=9.9.4
 GRADLE_SHA256=b2e9488498a2495d12f499d55c9a16fc48b1961ef051d384e13276e333de9f9b
-APK="$HERE/app/build/outputs/apk/debug/app-debug.apk"
+APK="$HERE/app/build/outputs/apk/$VARIANT/app-$VARIANT.apk"
+
+for need in "$ANDROID_HOME/platforms/android-36" "$ANDROID_HOME/build-tools/36.0.0" "$ANDROID_NDK_HOME"; do
+  [ -d "$need" ] || { echo "android/build.sh: missing $need (install it with sdkmanager)" >&2; exit 1; }
+done
 
 mkdir -p "$T"
 if [ ! -x "$T/gradle-$GRADLE_VERSION/bin/gradle" ]; then
@@ -31,11 +48,19 @@ echo "sdk.dir=$ANDROID_HOME" > "$HERE/local.properties"
   -o "$HERE/app/src/main/jniLibs" build --release --locked -p parachute-android)
 
 # 2. Kotlin app + the .so files -> the APK
-(cd "$HERE" && "$T/gradle-$GRADLE_VERSION/bin/gradle" --no-daemon -q assembleDebug)
+(cd "$HERE" && "$T/gradle-$GRADLE_VERSION/bin/gradle" --no-daemon -q "$TASK")
 
 # 3. Checks: 16 KB alignment and signature
 BT="$ANDROID_HOME/build-tools/36.0.0"
 "$BT/zipalign" -c -P 16 4 "$APK"
 "$BT/apksigner" verify "$APK"
 echo "OK: $APK"
+"$BT/aapt2" dump badging "$APK" | sed -n "s/^package: name='\([^']*\)' versionCode='\([^']*\)' versionName='\([^']*\)'.*/    \1 \3 (code \2)/p"
+if [ "$VARIANT" = release ]; then
+  if [ -n "${ANDROID_KEYSTORE_FILE:-}" ]; then
+    echo "    signed with $ANDROID_KEYSTORE_FILE"
+  else
+    echo "    signed with the DEBUG key (ANDROID_KEYSTORE_FILE is not set): fine for testing, not for users"
+  fi
+fi
 echo "Install:  adb install -r $APK"
