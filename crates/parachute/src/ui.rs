@@ -84,13 +84,16 @@ fn bar_status(ev: &UiEvent) -> Option<crate::shell::state::Status> {
         UiEvent::Working { task } => (State::Thinking, task.clone()),
         UiEvent::Step { title, .. } => (State::Working, title.clone()),
         UiEvent::Checking => (State::Working, "Checking the result".into()),
-        UiEvent::Done {
-            ok: true, summary, ..
-        } => (State::Done, summary.clone()),
         UiEvent::Done { summary, .. } if summary == parachute_core::agent::STOPPED => {
             (State::Idle, String::new())
         }
-        UiEvent::Done { summary, .. } => (State::Error, summary.clone()),
+        // The words for the person; the summary is the log's.
+        UiEvent::Done {
+            ok, summary, text, ..
+        } => (
+            if *ok { State::Done } else { State::Error },
+            if text.trim().is_empty() { summary } else { text }.clone(),
+        ),
         UiEvent::Error { message } => (State::Error, message.clone()),
         UiEvent::Dismiss => (State::Idle, String::new()),
         _ => return None,
@@ -339,6 +342,7 @@ mod tests {
         let done = |ok: bool, summary: &str| UiEvent::Done {
             ok,
             summary: summary.into(),
+            text: String::new(),
             ms: 1,
         };
         assert_eq!(state(done(true, "ok")), Some(State::Done));

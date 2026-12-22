@@ -627,6 +627,7 @@ impl App {
                 self.event(&UiEvent::Done {
                     ok: false,
                     summary: "The task ended without a result.".into(),
+                    text: String::new(),
                     ms: 0,
                 });
             }

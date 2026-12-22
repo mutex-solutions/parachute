@@ -431,9 +431,14 @@ fn run_task<P: parachute_core::agent::Platform>(
     if json {
         println!("{}", serde_json::to_string_pretty(&out)?);
     } else {
+        // The first line is what a person is told; the log's own words follow when they differ.
+        let told = out.user_text();
+        if !out.ok && !out.summary.trim().is_empty() && out.summary.trim() != told {
+            eprintln!("why: {}", out.summary.trim());
+        }
         println!(
             "{}\n{} model calls, {} in + {} out tokens, {:.1} s",
-            verdict_line(out.ok, &out.summary),
+            verdict_line(out.ok, &told),
             out.model_calls,
             out.input_tokens,
             out.output_tokens,
@@ -578,6 +583,7 @@ pub(crate) fn run_agent<P: parachute_core::agent::Platform + ?Sized>(
     ui::emit(parachute_core::ui_event::UiEvent::Done {
         ok: out.ok,
         summary: out.summary.clone(),
+        text: out.user_text(),
         ms: out.ms,
     });
     log_outcome(task, &out);
@@ -753,7 +759,7 @@ fn log_outcome(task: &str, out: &parachute_core::agent::Outcome) {
     if std::fs::create_dir_all(&dir).is_err() {
         return;
     }
-    let line = serde_json::json!({"task": task, "outcome": out}).to_string();
+    let line = serde_json::json!({"task": task, "outcome": out, "user_text": out.user_text()}).to_string();
     use std::io::Write;
     if let Ok(mut f) = std::fs::OpenOptions::new()
         .create(true)
@@ -764,8 +770,8 @@ fn log_outcome(task: &str, out: &parachute_core::agent::Outcome) {
     }
 }
 
-/// The last line of a run: `DONE: summary`, or just `DONE` when the run ended without one
-/// (a confident early check ends it before the model writes a summary).
+/// The last line of a run: `DONE: ` and the words for the person (`Outcome::user_text`), or
+/// just `DONE` when there are none.
 fn verdict_line(ok: bool, summary: &str) -> String {
     let verdict = if ok { "DONE" } else { "NOT DONE" };
     match summary.trim() {
