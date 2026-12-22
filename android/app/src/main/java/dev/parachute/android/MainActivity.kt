@@ -336,7 +336,8 @@ class MainActivity : Activity(), TaskRunner.Listener {
                 val stopped = run.optBoolean("stopped")
                 val task = run.optString("task")
                 val icon = if (ok) R.drawable.ic_l_ok else if (stopped) R.drawable.ic_l_minus else R.drawable.ic_l_alert
-                val what = Kit.humanResult(ok, stopped, run.optString("summary"), task)
+                // One line here: the short form of a refusal (the Last run card below has the whole sentence).
+                val what = Kit.humanResult(ok, stopped, run.optString("summary"), task).let { if (it.startsWith("Not done · you said no")) "Not done · you said no" else it }
                 val detail = listOfNotNull(Kit.ago(run.optLong("at")), what).joinToString(" · ")
                 addView(Kit.line(context, icon, task.replaceFirstChar { it.uppercase() }, detail, Kit.icon(context, R.drawable.ic_l_replay, R.color.on_surface_variant, 20),
                     iconTint = if (ok) R.color.ok else if (stopped) R.color.on_surface_variant else R.color.warn) { AssistantService.task(context, task) }.apply {
