@@ -118,9 +118,7 @@ const ONE_LINE: usize = 58;
 /// How long the idle capsule says that the microphone stays open.
 const STILL_LISTENING: f64 = 1.8;
 /// A wait this long shows its seconds.
-const WAIT_SHOWN: f64 = 2.0;
-/// A wait this long is shown even when the request has to scroll for it.
-const LONG_WAIT: f64 = 10.0;
+const WAIT_SHOWN: f64 = 10.0;
 /// An opening pill stays a bare mark this long before it says "Starting…".
 const OPENING_QUIET: f64 = 0.7;
 
@@ -305,6 +303,14 @@ pub fn doing(step: &str) -> String {
         let place = place.strip_prefix("the ").unwrap_or(place);
         return format!("Opening {place}");
     }
+    // "Bring the calculator to the front" is a switch of windows.
+    if first.eq_ignore_ascii_case("bring") && !rest.is_empty() {
+        let what = [" to ", " forward", " into "]
+            .iter()
+            .filter_map(|c| rest.find(c))
+            .min();
+        return format!("Switching to {}", &rest[..what.unwrap_or(rest.len())]);
+    }
     match VERBS.iter().find(|(v, _)| first.eq_ignore_ascii_case(v)) {
         Some((_, ing)) if rest.is_empty() => (*ing).to_string(),
         Some((_, ing)) => format!("{ing} {}", first_clause(rest)),
@@ -457,7 +463,7 @@ impl Content {
                 c.end = End::Stop;
                 if m.refused {
                     // The answer was no: say so at once, with no sign of work.
-                    c.title = m.refusal().into();
+                    c.title = m.refusal();
                     c.end = End::Close;
                 } else if m.stopping {
                     c.title = "Stopping…".into();
@@ -510,12 +516,13 @@ impl Content {
                     c.meta = if quiet >= WAIT_SHOWN {
                         wait_clock(quiet)
                     } else if m.step_index > 0 {
-                        format!("Step {}", m.step_index)
+                        // One segment of the plan may click six times: each action is a step.
+                        format!("Step {}", m.step_index.max(m.actions))
                     } else {
                         String::new()
                     };
                     // The request matters more than a step number or a short wait.
-                    c.meta_yields = quiet < LONG_WAIT;
+                    c.meta_yields = quiet < WAIT_SHOWN;
                     // Beside the name of a real action a request that does not fit is left out; it
                     // comes back while the pill thinks, plans or checks.
                     c.detail_yields = !["Thinking", "Planning", "Checking", "Still "]
@@ -981,8 +988,9 @@ pub(crate) mod tests {
         assert_eq!(c.title, "Thinking…");
         assert_eq!(c.detail, "Open files");
         assert_eq!(c.meta, "");
-        // A wait of two seconds counts up.
-        assert_eq!(Content::of(&m, 2.0).meta, "2 s");
+        // Only a wait of ten seconds counts up.
+        assert_eq!(Content::of(&m, 9.0).meta, "");
+        assert_eq!(Content::of(&m, 11.0).meta, "11 s");
         assert_eq!((c.end, c.keycap.as_str()), (End::Stop, "Esc"));
         assert_eq!(Content::of(&m, 9.0).title, "Still thinking…");
         // One width for the whole task, so Stop stays where it is.
@@ -1001,7 +1009,11 @@ pub(crate) mod tests {
         assert_eq!(c.title, "Opening the Files application window now");
         assert_eq!(c.meta, "Step 3");
         assert!(c.meta_yields && !Content::of(&m, 12.0).meta_yields);
-        assert_eq!(Content::of(&m, 3.2).meta, "3 s");
+        assert_eq!(Content::of(&m, 3.2).meta, "Step 3");
+        // Six clicks of one segment are six steps.
+        let mut busy = m.clone();
+        busy.actions = 5;
+        assert_eq!(Content::of(&busy, 0.5).meta, "Step 5");
         // What the agent is doing this moment leads, until the next step or the check.
         let mut waiting = m.clone();
         waiting.apply(
@@ -1115,6 +1127,10 @@ pub(crate) mod tests {
 
     #[test]
     fn a_long_step_is_one_short_headline() {
+        assert_eq!(
+            doing("Bring the calculator to the front"),
+            "Switching to the calculator"
+        );
         assert_eq!(
             doing("Calculate 12 multiplied by 12"),
             "Calculating 12 multiplied by 12"

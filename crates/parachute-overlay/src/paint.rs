@@ -678,7 +678,7 @@ impl Painter {
                 kx + (kw - m.w as f32) / 2.0,
                 cy - m.h as f32 / 2.0,
                 on,
-                0.80 * a,
+                0.92 * a,
                 f32::MAX,
                 0.0,
             );
@@ -717,14 +717,28 @@ impl Painter {
             } else {
                 ((d.h - H) / (l.h - H).max(1.0)).clamp(0.0, 1.0)
             };
-            let a = a * open * open;
+            // Nothing is drawn outside the card while it grows or shrinks: a part comes in once
+            // the card's edges are past it.
+            let side = if said {
+                1.0
+            } else {
+                ((16.0 - (l.w - d.w)) / 8.0).clamp(0.0, 1.0)
+            };
+            let a = a * open * open * side;
+            let inside = |bottom: f32| {
+                if said {
+                    1.0
+                } else {
+                    ((d.h - bottom) / 4.0).clamp(0.0, 1.0)
+                }
+            };
             if c.body_in_well {
                 let w = l.well;
                 fill(
                     px,
                     rounded(left + w.x * s, top + w.y * s, (d.w - 32.0) * s, w.h * s, 8.0 * s),
                     on,
-                    0.07 * a,
+                    0.07 * a * inside(w.y + w.h),
                 );
             }
             let m = fonts.mask(&c.body, TEXT_SIZE * s, false, Some(l.body.w * s), c.body_lines());
@@ -732,7 +746,7 @@ impl Painter {
                 a
             } else {
                 0.92 * a
-            };
+            } * inside(l.body.y + l.body.h);
             let (bx, by) = (left + l.body.x * s, top + l.body.y * s);
             if l.clipped {
                 // The action goes on past the card: the last line ends with "…", so the cut shows.
@@ -765,6 +779,7 @@ impl Painter {
                           (from_right, y, w): (f32, f32, f32),
                           label: &str,
                           k: Control| {
+                let a = a * inside(y + BUTTON_H);
                 let (x, y, w, h) = (right - from_right * s, top + y * s, w * s, BUTTON_H * s);
                 let primary = k == Control::Primary;
                 let off = primary && c.primary_off;
@@ -799,6 +814,7 @@ impl Painter {
             for (n, text) in c.hint.lines().enumerate() {
                 let m = fonts.mask(text, META_SIZE * s, false, None, 1);
                 let y = top + (l.hint_y + (n as f32 + 0.5) * crate::layout::HINT_LINE) * s;
+                let a = a * inside(l.hint_y + (n as f32 + 1.0) * crate::layout::HINT_LINE);
                 blit(
                     px,
                     &m,

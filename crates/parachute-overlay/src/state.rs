@@ -145,6 +145,8 @@ pub struct Model {
     pub refused: bool,
     /// The question that was refused ran out of time: nobody answered it.
     pub no_answer: bool,
+    /// What the refused question was about ("Delete"); empty when nothing was refused.
+    pub refused_verb: &'static str,
     /// The microphone has been open since the pill was opened.
     pub mic_open: bool,
 }
@@ -188,6 +190,7 @@ impl Model {
             ask_clipped: false,
             refused: false,
             no_answer: false,
+            refused_verb: "",
             mic_open: false,
         }
     }
@@ -218,12 +221,25 @@ impl Model {
 
     /// What a refused question ends in, in plain words: it says who said no and claims nothing
     /// about the steps before it, which may well have run.
-    pub fn refusal(&self) -> &'static str {
-        match (self.refused, self.no_answer) {
-            (true, true) => "No answer, so I stopped there.",
-            (true, false) => "You said no, so I stopped there.",
-            _ => "Not approved, so I stopped there.",
-        }
+    pub fn refusal(&self) -> String {
+        let who = match (self.refused, self.no_answer) {
+            (true, true) => "No answer",
+            (true, false) => "You said no",
+            _ => "Not approved",
+        };
+        // What did not happen, for the one action that was asked about.
+        let what = match self.refused_verb {
+            "Delete" => "it was not deleted",
+            "Remove" => "it was not removed",
+            "Run" => "it did not run",
+            "Send" => "it was not sent",
+            "Post" => "it was not posted",
+            "Pay" => "nothing was paid",
+            "Call" => "no call was made",
+            "Install" => "it was not installed",
+            _ => "I stopped there",
+        };
+        format!("{who}, so {what}.")
     }
 
     /// Seconds since the work began.
@@ -261,6 +277,9 @@ impl Model {
 
     fn answer_ask(&mut self, yes: bool, out: &mut Vec<Out>) {
         if let Some(a) = self.ask.take() {
+            if !yes && !a.plan {
+                self.refused_verb = crate::layout::verb_of(&a.text);
+            }
             out.push(Out::Reply(if a.plan {
                 UiReply::PlanReply { id: a.id, ok: yes }
             } else {
@@ -371,6 +390,7 @@ impl Model {
                 self.stopping = false;
                 self.refused = false;
                 self.no_answer = false;
+                self.refused_verb = "";
                 self.work_started = now;
                 self.progress_at = now;
                 // New work does not wait for an old result to be read: the result must
@@ -453,7 +473,7 @@ impl Model {
                     } else if plan_refused {
                         "Plan cancelled, so nothing was done.".into()
                     } else if unapproved {
-                        self.refusal().into()
+                        self.refusal()
                     } else {
                         shown.clone()
                     };
@@ -464,6 +484,7 @@ impl Model {
                 }
                 self.refused = false;
                 self.no_answer = false;
+                self.refused_verb = "";
             }
             UiEvent::Error { message } => {
                 self.answer_ask(false, &mut out);
@@ -824,7 +845,7 @@ mod tests {
         assert!(m.refused);
         assert_eq!(m.aura(), Aura::Off);
         let c = crate::layout::Content::of(&m, 3.6);
-        assert_eq!(c.title, "You said no, so I stopped there.");
+        assert_eq!(c.title, "You said no, so it did not run.");
         assert_eq!(c.end, crate::layout::End::Close);
     }
 
@@ -988,7 +1009,7 @@ mod tests {
         for i in 0..20 {
             m.tick(1.0 + f64::from(i) * 0.1, false);
         }
-        assert_eq!(m.refusal(), "No answer, so I stopped there.");
+        assert_eq!(m.refusal(), "No answer, so it was not sent.");
         m.apply(
             &UiEvent::Done {
                 ok: false,
@@ -998,7 +1019,7 @@ mod tests {
             },
             3.0,
         );
-        assert_eq!(m.result, "No answer, so I stopped there.");
+        assert_eq!(m.result, "No answer, so it was not sent.");
         working(&mut m, 9.0);
         assert!(!m.refused && !m.no_answer);
     }
