@@ -369,14 +369,7 @@ impl Page {
         );
         if self.ctx.cfg.borrow().effective("secrets.api_key").0.is_empty() {
             // A new user has one thing to do here: start in that field.
-            key.connect_map(|key| {
-                let key = key.clone();
-                glib::timeout_add_local_once(Duration::from_millis(260), move || {
-                    if key.text().is_empty() {
-                        key.grab_focus();
-                    }
-                });
-            });
+            self.ctx.start.replace(Some(key.clone().upcast()));
         }
         {
             // Once the fields are filled, and whenever the files change.
@@ -684,6 +677,10 @@ impl Page {
                         None => ("busy", "–"),
                     };
                     page.show_result(id, class, &format!("{mark}  {line}"));
+                    if id == "model" && page.model_hint.text() == line.as_str() {
+                        // Said once is enough.
+                        page.model_hint.set_label("");
+                    }
                 }
                 let broken = found.iter().filter(|f| f.1 == Some(false)).count();
                 summary.set_label(&match broken {

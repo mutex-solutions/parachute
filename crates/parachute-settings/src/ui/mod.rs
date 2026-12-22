@@ -46,6 +46,8 @@ pub struct Ctx {
     pub autorun: Cell<bool>,
     /// Opens a page by its id; set once the sidebar exists.
     goto: RefCell<Option<Goto>>,
+    /// Where the keyboard starts, if a page asked for it while it was built.
+    start: RefCell<Option<gtk::Widget>>,
 }
 
 impl Ctx {
@@ -305,6 +307,7 @@ fn build(
         themed: RefCell::new(Vec::new()),
         autorun: Cell::new(autorun),
         goto: RefCell::new(None),
+        start: RefCell::new(None),
     });
     ctx.retheme();
 
@@ -429,17 +432,21 @@ fn build(
         .content(&toasts)
         .build();
     window.add_css_class("parachute");
-    // The keyboard starts on the list of pages, not in the page's first field (which
-    // would open with its text selected).
+    // The keyboard starts in the field a page asked for (the empty key on Setup), or else
+    // on the list of pages: not in the page's first field, whose text would be selected.
     {
-        let nav = nav.clone();
+        let (nav, ctx) = (nav.clone(), Rc::downgrade(&ctx));
         window.connect_map(move |window| {
-            let (nav, window) = (nav.clone(), window.clone());
+            let (nav, ctx, window) = (nav.clone(), ctx.clone(), window.clone());
             // After GTK has picked its own first focus (a moment after the window shows).
             glib::timeout_add_local_once(std::time::Duration::from_millis(200), move || {
                 let Some(row) = nav.selected_row() else { return };
                 let before = gtk::prelude::GtkWindowExt::focus(&window);
-                row.grab_focus();
+                let wanted = ctx.upgrade().and_then(|ctx| ctx.start.take());
+                match wanted.filter(gtk::prelude::WidgetExt::is_mapped) {
+                    Some(field) => field.grab_focus(),
+                    None => row.grab_focus(),
+                };
                 // The field that had the focus keeps no selection behind.
                 let field = before.and_then(|w| w.ancestor(gtk::Editable::static_type()));
                 if let Some(field) = field.and_then(|w| w.downcast::<gtk::Editable>().ok()) {
@@ -474,18 +481,6 @@ fn build(
                 glib::ControlFlow::Continue
             }
             None => glib::ControlFlow::Break,
-        });
-    }
-    // Start with the keyboard in the page, not in the sidebar.
-    {
-        let stack = stack.clone();
-        window.connect_map(move |_| {
-            let stack = stack.clone();
-            glib::timeout_add_local_once(std::time::Duration::from_millis(150), move || {
-                if let Some(page) = stack.visible_child() {
-                    page.child_focus(gtk::DirectionType::TabForward);
-                }
-            });
         });
     }
     // Keep the context alive as long as the window.
