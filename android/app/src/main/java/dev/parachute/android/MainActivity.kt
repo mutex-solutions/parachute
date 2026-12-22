@@ -282,7 +282,7 @@ class MainActivity : Activity(), TaskRunner.Listener {
     /** The hero button: stops a running task, else opens the assistant or, when it listens, ends the turn. */
     private fun toggleAssistant() {
         when {
-            TaskRunner.running -> TaskRunner.stop()
+            TaskRunner.running -> { dev.parachute.android.assist.PlanCheck.answer(false); TaskRunner.stop() }
             AssistantService.testAudio == null && !granted(Manifest.permission.RECORD_AUDIO) -> requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_MIC)
             AssistantService.isOpen -> UiBus.act(dev.parachute.android.ui.UiAction.TapToTalk)
             else -> AssistantService.open(this, "app")

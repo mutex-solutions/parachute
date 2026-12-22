@@ -102,7 +102,7 @@ class AssistantService : Service(), TaskRunner.Listener {
         foreground()
         when (intent?.action) {
             ACTION_CLOSE -> { dismiss(); return START_NOT_STICKY }
-            ACTION_STOP -> { TaskRunner.stop(); return START_NOT_STICKY }
+            ACTION_STOP -> { PlanCheck.answer(false); TaskRunner.stop(); return START_NOT_STICKY }
             ACTION_DENY -> { UiBus.act(UiAction.Answer(intent.getLongExtra("id", 0), false)); return START_NOT_STICKY }
             ACTION_TASK -> {
                 open(listen = false)

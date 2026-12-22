@@ -24,6 +24,7 @@ class AgentService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
+            dev.parachute.android.assist.PlanCheck.answer(false) // A waiting plan is refused by Stop too.
             TaskRunner.stop()
             return START_NOT_STICKY
         }

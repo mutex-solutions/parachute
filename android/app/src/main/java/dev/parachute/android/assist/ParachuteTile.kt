@@ -56,6 +56,7 @@ class ParachuteTile : TileService() {
         super.onClick()
         // While Parachute works, the tile is a Stop button.
         if (TaskRunner.running) {
+            dev.parachute.android.assist.PlanCheck.answer(false) // A waiting plan is refused by Stop too.
             TaskRunner.stop()
             return
         }
