@@ -140,24 +140,26 @@ pub fn run(cmd: ConfigCmd) -> Result<()> {
         ConfigCmd::Migrate { retire } => migrate(retire)?,
         ConfigCmd::Schema { markdown, json } => {
             if markdown {
-                print!("{}", schema::markdown());
+                emit(&schema::markdown());
             } else if json {
-                println!("{}", serde_json::to_string_pretty(&schema::json())?);
+                emit(&(serde_json::to_string_pretty(&schema::json())? + "\n"));
             } else {
+                let mut out = String::new();
                 for k in schema::KEYS {
                     let default = if k.default.is_empty() {
                         "(unset)"
                     } else {
                         k.default
                     };
-                    println!("{:<28} {:<34} default {default}", k.path, k.kind.name());
-                    println!(
-                        "{:<28} {}{}",
-                        "",
-                        k.help,
-                        k.env.map_or(String::new(), |e| format!(" [{e}]"))
-                    );
+                    let env = k.env.map_or(String::new(), |e| format!(" [{e}]"));
+                    out.push_str(&format!(
+                        "{:<28} {:<34} default {default}\n",
+                        k.path,
+                        k.kind.name()
+                    ));
+                    out.push_str(&format!("{:<28} {}{env}\n", "", k.help));
                 }
+                emit(&out);
             }
         }
     }
@@ -180,15 +182,15 @@ fn show(json: bool) -> Result<()> {
                 serde_json::json!({"value": value, "source": source.name()}),
             );
         }
-        println!("{}", serde_json::to_string_pretty(&map)?);
+        emit(&(serde_json::to_string_pretty(&map)? + "\n"));
         return Ok(());
     }
-    println!("# {}", c.paths.config.display());
+    let mut out = format!("# {}\n", c.paths.config.display());
     let mut section = "";
     for k in schema::KEYS {
         if k.section() != section {
             section = k.section();
-            println!("\n[{section}]");
+            out.push_str(&format!("\n[{section}]\n"));
         }
         let (value, source) = c.effective(k.path);
         let value = if k.is_secret() { store::mask(&value) } else { value };
@@ -197,16 +199,29 @@ fn show(json: bool) -> Result<()> {
         } else {
             value
         };
-        println!("{:<20} {:<40} # {}", k.name(), shown, source.name());
+        out.push_str(&format!(
+            "{:<20} {:<40} # {}
+",
+            k.name(),
+            shown,
+            source.name()
+        ));
     }
     let problems = c.problems();
     if !problems.is_empty() {
-        println!();
+        out.push('\n');
         for p in problems {
-            println!("problem: {p}");
+            out.push_str(&format!("problem: {p}\n"));
         }
     }
+    emit(&out);
     Ok(())
+}
+
+/// Print long output in one write. A reader that stopped reading (`| head`) is not an error.
+fn emit(text: &str) {
+    use std::io::Write;
+    let _ = std::io::stdout().lock().write_all(text.as_bytes());
 }
 
 fn edit(secrets: bool) -> Result<()> {
