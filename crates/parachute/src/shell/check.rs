@@ -25,6 +25,7 @@ pub struct Section {
 const PATIENCE: Duration = Duration::from_secs(8);
 
 type Found = (Option<bool>, String);
+type Test = fn() -> Found;
 
 fn works(what: &str, since: Instant) -> Found {
     (
@@ -39,7 +40,7 @@ fn env(name: &str) -> Option<String> {
 
 /// Run the four tests side by side.
 pub fn sections() -> Vec<Section> {
-    let tests: [(&'static str, fn() -> Found); 4] = [
+    let tests: [(&'static str, Test); 4] = [
         ("model", model),
         ("voice_in", voice_in),
         ("voice_out", voice_out),

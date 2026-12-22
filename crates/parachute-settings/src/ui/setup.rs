@@ -201,7 +201,9 @@ impl Page {
                 let Some(page) = page.upgrade() else { return };
                 let value = save(&entry.text());
                 let old = page.ctx.cfg.borrow().file_value(path).unwrap_or_default();
-                if value != old && page.store(path, &value) {
+                // The same key typed again says it is meant for the new provider.
+                let confirmed = path == "secrets.api_key" && page.foreign_key.get() && !value.is_empty();
+                if (value != old && page.store(path, &value)) || confirmed {
                     page.clear_results();
                     then(&page);
                 }
@@ -304,6 +306,7 @@ impl Page {
                 let Some(page) = page.upgrade() else { return };
                 let provider = page.chosen_provider();
                 address.set_placeholder_text(Some(provider.address_hint()));
+                page.model.set_placeholder_text(Some(provider.model_hint()));
                 if page.ctx.loading() {
                     return;
                 }
@@ -328,6 +331,7 @@ impl Page {
                 let Some(page) = page.upgrade() else { return };
                 let provider = Endpoint::of(cfg).provider;
                 address.set_placeholder_text(Some(provider.address_hint()));
+                page.model.set_placeholder_text(Some(provider.model_hint()));
                 // "Other" without an address yet is saved like OpenAI; keep what was picked.
                 let undecided = provider == Provider::OpenAi && page.chosen_provider() == Provider::Other;
                 if !undecided && let Some(i) = Provider::ALL.iter().position(|p| *p == provider) {

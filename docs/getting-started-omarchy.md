@@ -365,7 +365,7 @@ parachute settings
 
 ![The Settings window](images/omarchy-settings.png)
 
-The setup page from step 4, every other setting, the key bindings, launch overrides and
+The setup page from step 4, every other setting (the picture shows the voice page), the key bindings, launch overrides and
 the self-test. It edits the same two files as `parachute config`, and it follows your
 Omarchy theme. Under each setting it shows the config key, so you can find the same thing
 in the [configuration reference](configuration.md).

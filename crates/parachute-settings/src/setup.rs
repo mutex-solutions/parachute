@@ -78,6 +78,14 @@ impl Provider {
         }
     }
 
+    pub fn model_hint(self) -> &'static str {
+        match self {
+            Self::Anthropic => "e.g. claude-sonnet-5-6",
+            Self::OpenAi => "e.g. gpt-6.1-terra",
+            Self::Other => "e.g. qwen3:32b",
+        }
+    }
+
     /// The provider the saved settings mean. `openai_only`: the environment has a key for
     /// OpenAI and none for Anthropic, which is how `auto` decides.
     pub fn of(api: &str, address: &str, openai_only: bool) -> Self {
