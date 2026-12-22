@@ -46,6 +46,7 @@ Any Anthropic Messages or OpenAI chat-completions endpoint works, including loca
 | [Configure Parachute with an agent](docs/configure-with-an-agent.md) | Tell your coding agent "set up Parachute for me" and point it here. Also: [llms.txt](llms.txt). |
 | [Use Parachute from other agents](docs/mcp.md) | `parachute mcp`: Parachute as an MCP server for Claude Code, Codex and others. |
 | [How it works](docs/how-it-works.md) | The core harness, from a spoken task to the done-check. |
+| [Measure real tasks](docs/eval.md) | `scripts/eval.sh`: 31 everyday tasks on Omarchy and Android, each checked independently of the agent. |
 | [FAQ](docs/faq.md) | Models, cost, privacy, safety, which apps work. |
 | [All docs](docs/README.md) | The full index. |
 

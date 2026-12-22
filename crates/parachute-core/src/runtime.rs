@@ -417,10 +417,17 @@ fn resolve(ui: &Ui, step: &Step) -> Result<Effect, Reason> {
             action,
         } => {
             let mut hits = ui.nodes.iter().filter(|n| n.matches(target));
-            let node = hits.next().ok_or(Reason::Missing)?;
-            if hits.next().is_some() {
-                return Err(Reason::Ambiguous);
-            }
+            let node = match target.nth {
+                // The planner chose one of several identical nodes by its place in the view.
+                Some(n) => hits.nth(n as usize - 1).ok_or(Reason::Missing)?,
+                None => {
+                    let node = hits.next().ok_or(Reason::Missing)?;
+                    if hits.next().is_some() {
+                        return Err(Reason::Ambiguous);
+                    }
+                    node
+                }
+            };
             if !node.states.contains("enabled") {
                 return Err(Reason::Disabled);
             }
