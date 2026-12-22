@@ -211,6 +211,8 @@ pub fn run_task<P: Platform + ?Sized>(
     let mut turns = Vec::new();
     let (mut calls, mut tin, mut tout) = (0u32, 0u64, 0u64);
     let mut failures_in_a_row = 0;
+    // The view and steps of the last segment that ran, to notice a plan that goes in circles.
+    let mut last_plan: Option<(String, Vec<crate::Step>)> = None;
     // Evidence for an early "is it done?" after a segment that held but did not claim to finish.
     let mut ask_early: Option<String> = None;
     let call_ms: RefCell<Vec<u64>> = RefCell::new(Vec::new());
@@ -562,7 +564,30 @@ pub fn run_task<P: Platform + ?Sized>(
             format!(" [{}]", did.join("; "))
         };
         history.push(format!("turn {}: {note}{did} -> {result_text}", turn + 1));
+        // The same steps on the same screen as last turn: they changed nothing then, and will not now.
+        let plan = program.as_ref().map(|p| (view_text.clone(), p.steps().to_vec()));
+        let circling = plan.is_some() && plan == last_plan;
+        last_plan = plan;
         match result {
+            Ok(_) if circling => {
+                failures_in_a_row += 1;
+                log("  no progress: the same steps ran on an unchanged screen");
+                if failures_in_a_row >= 3 {
+                    return finish(
+                        End::Failed,
+                        "no progress: the same steps on an unchanged screen, three times".into(),
+                        None,
+                        turns,
+                        calls,
+                        tin,
+                        tout,
+                    );
+                }
+                history.push(format!(
+                    "turn {}: you sent the same program for the same VIEW as the turn before, and the screen did not change. Do something different, or answer done or fail.",
+                    turn + 1
+                ));
+            }
             Ok(_) => {
                 failures_in_a_row = 0;
                 if !finishes && opts.early_check && opts.mode == Mode::Segments {

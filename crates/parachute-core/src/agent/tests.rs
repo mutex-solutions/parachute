@@ -404,3 +404,27 @@ fn only_a_goal_that_needs_a_file_skips_the_checker() {
     assert!(!needs(r#"{"any":[{"file":"~/notes.txt"},{"window":"w"}]}"#));
     assert!(!needs(r#"{"not":{"file":"~/notes.txt"}}"#));
 }
+
+#[test]
+fn a_plan_that_goes_in_circles_ends_the_run_early() {
+    let effects = Rc::new(Cell::new(0));
+    let model = Scripted {
+        reply: reply(KEY).replace(r#""finishes_task":true"#, r#""finishes_task":false"#),
+        later: RefCell::new(Vec::new()),
+        cut: None,
+        effects: effects.clone(),
+        seen: RefCell::new(Vec::new()),
+    };
+    let out = run_task(
+        &mut Phone::new(effects.clone()),
+        &model,
+        &mut Offline,
+        &mut AllowAll,
+        "t",
+        &Options::default(),
+        &mut |_| (),
+    );
+    // One first run, then three repeats on a screen that never changed: not all 12 turns.
+    assert_eq!((out.end, out.model_calls), (End::Failed, 4), "{}", out.summary);
+    assert!(out.summary.contains("no progress"), "{}", out.summary);
+}
