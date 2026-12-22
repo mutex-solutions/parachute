@@ -116,6 +116,11 @@ pub fn apply_config_env() {
     let mut set = Vec::new();
     let is_set = |name: &str| std::env::var_os(name).is_some_and(|v| !v.is_empty());
     for (name, value) in config.env_pairs() {
+        // `set_var` panics on these, and prints the value.
+        if value.contains('\0') {
+            eprintln!("parachute: {name} ignored: its value in the settings files has a NUL character in it");
+            continue;
+        }
         if !is_set(&name) {
             set_env(&name, &value);
             set.push(name);

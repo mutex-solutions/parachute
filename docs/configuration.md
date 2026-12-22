@@ -77,6 +77,12 @@ ok: /home/me/.config/parachute/config.toml and /home/me/.config/parachute/secret
 ```
 
 Secrets are masked everywhere. `parachute config get secrets.api_key --reveal` prints one.
+The two `base_url` settings take no user name, password or `?query`: a key in an address would
+end up in logs. Put it under `secrets.*`.
+
+The agent's shell and the apps Parachute opens do not get any variable that ends in `_API_KEY`
+or `_AUTH_TOKEN`. An agent terminal opened by an older version keeps them until you end it:
+`tmux kill-session -t parachute`, or `tmux kill-server` if Parachute started the tmux server.
 
 Changes apply the next time a `parachute` command starts. An assistant that is already
 open keeps its values until you close and open it. Key bindings are the exception: after a

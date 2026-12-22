@@ -38,6 +38,8 @@ class SetupForm(private val a: Activity, private val store: SettingsStore, priva
     /** Set while the form itself writes into a field. */
     private var filling = false
     private var disposed = false
+    /** What the last model test said to fix, while its line is shown. */
+    private var modelFix: String? = null
     /** Goes up with every edit; the result of an older test or list call is dropped. */
     private var testSeq = 0
     private var listSeq = 0
@@ -287,6 +289,7 @@ class SetupForm(private val a: Activity, private val store: SettingsStore, priva
                 if (got.fix != null) listedFor = ""
                 if (got.fix == null && !modelChosen) fill(model, SetupCheck.pickDefault("", models))
                 help(got.fix ?: found(), wrong = got.fix != null)
+                sayOnce()
                 if (testWhenListed) { testWhenListed = false; test() }
             }
         }
@@ -298,6 +301,9 @@ class SetupForm(private val a: Activity, private val store: SettingsStore, priva
         val on = Kit.col(a, if (wrong) R.color.bad else R.color.on_surface)
         modelHelp.setTextColor(if (wrong) on else Kit.alpha(on, 0.86f))
     }
+
+    /** The list and the test often fail for the same reason; the test's line is enough. */
+    private fun sayOnce() { if (modelFix != null && modelHelp.text.toString() == modelFix) help("") }
 
     private fun found(): String {
         val now = model.text.toString().trim()
@@ -326,6 +332,7 @@ class SetupForm(private val a: Activity, private val store: SettingsStore, priva
         val results = arrayOfNulls<SetupCheck.Result>(checks.size)
         Kit.enable(button, false)
         summary.working("Saved · testing…")
+        modelFix = null
         marks.forEach { it.working("Testing…") }
         checks.forEachIndexed { i, check ->
             thread(name = "parachute-check") {
@@ -334,6 +341,7 @@ class SetupForm(private val a: Activity, private val store: SettingsStore, priva
                     if (disposed || mine != testSeq) return@runOnUiThread
                     results[i] = r
                     when (r.ok) { true -> marks[i].ok(r.line); false -> marks[i].bad(r.line); null -> marks[i].show(r.line, R.color.on_surface_variant, R.drawable.ic_l_info) }
+                    if (i == 0) { modelFix = if (r.ok == false) r.line else null; sayOnce() }
                     if (results.all { it != null }) finished(results.map { it!! })
                 }
             }
@@ -355,6 +363,7 @@ class SetupForm(private val a: Activity, private val store: SettingsStore, priva
     private fun edited() {
         testSeq++
         testWhenListed = false
+        modelFix = null
         marks.forEach { it.hide() }
         summary.hide()
         Kit.enable(button, true)

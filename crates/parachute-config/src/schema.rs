@@ -65,9 +65,33 @@ impl Key {
     pub fn is_secret(&self) -> bool {
         self.section() == "secrets"
     }
+    /// Settings that hold the address of a server.
+    pub fn is_url(&self) -> bool {
+        self.name().ends_with("base_url")
+    }
+    /// `value` as it may be printed: a secret masked, an address without its password.
+    pub fn shown(&self, value: &str) -> String {
+        if self.is_secret() {
+            crate::store::mask(value)
+        } else if self.is_url() {
+            public_url(value)
+        } else {
+            value.to_string()
+        }
+    }
     /// Check `value` (as text) against the kind. Returns the reason when it does not fit.
     pub fn check(&self, value: &str) -> Result<(), String> {
         let v = value.trim();
+        // These two never repeat the value: it is, or holds, a secret.
+        if v.contains('\0') {
+            return Err(format!("{} has a NUL character in it", self.path));
+        }
+        if self.is_url() && public_url(v) != v {
+            return Err(format!(
+                "{} must not hold a user name, a password or a `?query`: keys belong in secrets.toml",
+                self.path
+            ));
+        }
         match self.kind {
             Kind::Text => Ok(()),
             Kind::Bool => match v {
@@ -115,6 +139,24 @@ impl Key {
             _ => Some(v.to_string()),
         }
     }
+}
+
+/// `url` without what may be a credential: the user name and password before the host, and the
+/// query. The rest stays, so the reader still sees which server it is.
+pub fn public_url(url: &str) -> String {
+    let (scheme, rest) = url
+        .split_once("://")
+        .map_or(("", url), |(s, r)| (&url[..s.len() + 3], r));
+    // The last `@`, because a password can hold a `/` or a `?` that was not encoded.
+    let (user, rest) = match rest.rsplit_once('@') {
+        Some((_, r)) => ("••••@", r),
+        None => ("", rest),
+    };
+    let (rest, query) = match rest.find(['?', '#']) {
+        Some(i) => (&rest[..=i], "••••"),
+        None => (rest, ""),
+    };
+    format!("{scheme}{user}{rest}{query}")
 }
 
 /// Booleans whose variable means "on" just by being set, so `false` must leave it unset.

@@ -82,9 +82,7 @@ impl Stt for OpenAiStt {
         if let Some(key) = &self.api_key {
             req = req.set("Authorization", &format!("Bearer {key}"));
         }
-        let reply: serde_json::Value = req
-            .send_bytes(&body)
-            .map_err(http::describe)
+        let reply: serde_json::Value = http::answer(req.send_bytes(&body))
             .context("speech-to-text request failed")?
             .into_json()?;
         text_of(&reply)
@@ -134,13 +132,12 @@ impl Stt for ElevenLabsStt {
         }
         let (ct, body) = form.file("file", "audio.wav", "audio/wav", &wav).finish();
         let url = format!("{}/v1/speech-to-text", self.base_url.trim_end_matches('/'));
-        let reply: serde_json::Value = self
+        let req = self
             .agent
             .post(&url)
             .set("Content-Type", &ct)
-            .set("xi-api-key", &self.api_key)
-            .send_bytes(&body)
-            .map_err(http::describe)
+            .set("xi-api-key", &self.api_key);
+        let reply: serde_json::Value = http::answer(req.send_bytes(&body))
             .context("ElevenLabs speech-to-text request failed")?
             .into_json()?;
         text_of(&reply)
@@ -150,7 +147,7 @@ impl Stt for ElevenLabsStt {
 fn text_of(reply: &serde_json::Value) -> Result<String> {
     match reply.get("text").and_then(|t| t.as_str()) {
         Some(t) => Ok(t.trim().to_string()),
-        None => bail!("speech-to-text reply has no text: {reply}"),
+        None => bail!("the speech server's reply has no text"),
     }
 }
 
@@ -276,5 +273,41 @@ mod tests {
         assert!(reqs[0].head.starts_with("POST /v1/speech-to-text "));
         assert!(reqs[0].head.to_lowercase().contains("xi-api-key: k"));
         assert!(String::from_utf8_lossy(&reqs[0].body).contains("scribe_v2"));
+    }
+
+    #[test]
+    fn a_key_echoed_by_the_speech_server_is_not_in_the_error() {
+        const KEY: &str = "synthetic-privacy-marker";
+        let echo = format!(r#"{{"error":{{"message":"bad key {KEY}"}}}}"#);
+        for (status, expected) in [(401, "HTTP 401"), (200, "no text")] {
+            let (url, _seen) = serve(vec![Reply::json(status, &echo), Reply::json(status, &echo)]);
+            let local = OpenAiStt::new(&url, Some(KEY.into()), "m1");
+            let mut eleven = ElevenLabsStt::new(KEY.into(), "scribe_v2");
+            eleven.base_url = url;
+            for s in [&local as &dyn Stt, &eleven] {
+                let err = format!("{:#}", s.transcribe(&[0; 10], 16000).unwrap_err());
+                assert!(!err.contains(KEY), "{err}");
+                assert!(err.contains(expected), "{err}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_failed_speech_request_prints_neither_password_nor_key() {
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let url = format!("http://u:synthetic-password@127.0.0.1:{port}/private-path-marker");
+        for key in ["k", "synthetic-privacy-marker\nx"] {
+            let err = OpenAiStt::new(&url, Some(key.into()), "m1")
+                .transcribe(&[0; 10], 16000)
+                .unwrap_err();
+            let err = format!("{err:#}");
+            for secret in ["synthetic-password", "private-path-marker", "privacy-marker"] {
+                assert!(!err.contains(secret), "{err}");
+            }
+        }
     }
 }
