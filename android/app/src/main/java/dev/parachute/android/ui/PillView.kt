@@ -110,6 +110,9 @@ internal class PillView(context: Context) : ViewGroup(context) {
     /** While the agent taps under the pill, everything but Stop steps back so the app shows through. */
     var ghost = false
         set(v) { if (field != v) { field = v; invalidate() } }
+    /** Stop is not drawn here for a moment: the agent taps right under it and a spare Stop shows elsewhere. */
+    var stopAway = false
+        set(v) { if (field != v) { field = v; invalidate() } }
     private val vis: Float get() = opacity * (if (ghost) 0.25f else 1f)
     private val visInk: Float get() = if (ghost) 0f else opacity
     private var hiding = false
@@ -689,7 +692,7 @@ internal class PillView(context: Context) : ViewGroup(context) {
     }
 
     private fun drawControl(canvas: Canvas, control: Control, cx: Float, cy: Float, alpha: Float) {
-        if (control == Control.NONE) return
+        if (control == Control.NONE || (stopAway && control == Control.STOP)) return
         val down = pressed == ID_CONTROL
         val rr = CONTROL_DP * dp / 2f
         paint.style = Paint.Style.FILL

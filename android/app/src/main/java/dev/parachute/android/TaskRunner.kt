@@ -379,12 +379,16 @@ object TaskRunner {
             UiBus.publish(UiState.Approval(p.id, what, SystemClock.uptimeMillis() + APPROVAL_MS))
             val answered = p.latch.await(APPROVAL_MS, TimeUnit.MILLISECONDS)
             p.answer(false)
-            if (!p.allowed && !stopped) refusal = if (answered) "You said no, so I left it alone." else "No answer, so I left it alone."
+            if (!p.allowed && !stopped) refusal = (if (answered) "You said no" else "No answer") + (control(what)?.let { ", so I didn’t tap “$it”." } ?: ", so I left it alone.")
 
             pending = null
             publishWorking()
             return p.allowed
         }
+
+        /** The control's name in the core's question (`click "Delete"`), or null for any other question. */
+        private fun control(what: String): String? =
+            Regex("^click \"(.{1,24})\"$").find(what.trim())?.groupValues?.get(1)
 
         private companion object {
             const val OK = """{"ok":true,"result":{}}"""

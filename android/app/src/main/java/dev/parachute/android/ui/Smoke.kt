@@ -194,7 +194,10 @@ internal object Smoke {
             float2 c = u_size * 0.5;
             float dIn = -sdRoundRect(pos - c, c, u_R);
             float T = u_T * u_boost;
-            if (dIn > T * 1.6 || dIn < -1.0) { return half4(0.0); }
+            if (dIn > T * 1.6 || dIn < -6.0) { return half4(0.0); }
+            // Outside the screen's corner curve the light fades over a few dp instead of ending on a hard, stepped line.
+            float edge = smoothstep(-5.0, 0.0, dIn);
+            dIn = max(dIn, 0.0);
             float th = atan(pos.y - c.y, (pos.x - c.x) * u_size.y / u_size.x);
             float s = th / 6.2831853 + 0.5;
             float2 ring = float2(cos(th), sin(th));
@@ -206,7 +209,7 @@ internal object Smoke {
             float I = 0.90 * exp(-dIn / 2.6) + (0.60 * exp(-dIn / (0.26 * reach)) + u_wide * exp(-dIn / (0.62 * reach))) * pools;
             float2 cq = abs(pos - c) / c;
             I *= 1.0 - 0.18 * smoothstep(0.80, 1.0, min(cq.x, cq.y));
-            I *= smoothstep(T * 1.6, T * 0.6, dIn);
+            I *= smoothstep(T * 1.6, T * 0.6, dIn) * edge;
             float fromTop = abs(atan(pos.x - c.x, -(pos.y - c.y) * u_size.x / u_size.y)) / 3.14159265;
             float reveal = 1.0 - smoothstep(u_g - 0.18, u_g, fromTop);
             I *= (0.80 + 0.20 * n2) * u_breath * u_fade * reveal;

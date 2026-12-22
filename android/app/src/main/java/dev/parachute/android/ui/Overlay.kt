@@ -43,6 +43,7 @@ object Overlay : UiBus.StateListener, OverlayHooks, Aura.Host {
     private var touch: TouchView? = null
     private val touchBounds = Rect()
     private var stopTapped = false
+    private var spare: View? = null
     private var hiddenForShot = false
     private val shrink = Runnable { sizePill(false) }
 
@@ -157,6 +158,7 @@ object Overlay : UiBus.StateListener, OverlayHooks, Aura.Host {
         removeTouch()
         aura?.remove(); aura = null
         unwindow(marks); marks = null
+        unwindow(spare); spare = null
         unwindow(pill); pill = null
     }
 
@@ -227,7 +229,9 @@ object Overlay : UiBus.StateListener, OverlayHooks, Aura.Host {
                     v.offX = stop.left - touchBounds.left; v.offY = stop.top - touchBounds.top
                     move(v, stop)
                 } else {
+                    // The tap is under Stop itself: Stop is never given up, it moves to the bottom for this gesture.
                     setTouchable(false)
+                    if (stop != null) { pill?.stopAway = true; spareStop(starts) }
                 }
             }
             hit
@@ -239,10 +243,27 @@ object Overlay : UiBus.StateListener, OverlayHooks, Aura.Host {
         } finally {
             withContext(NonCancellable + Dispatchers.Main.immediate) {
                 pill?.ghost = false
+                pill?.stopAway = false
+                unwindow(spare); spare = null
                 touch?.let { it.offX = 0; it.offY = 0; if (!touchBounds.isEmpty) move(it, touchBounds) }
                 setTouchable(true)
             }
         }
+    }
+
+    /** A Stop button 16 dp above the bottom inset (or at the top when the gesture also touches that place). */
+    private fun spareStop(starts: List<Pair<Int, Int>>) {
+        val s = service ?: return
+        val d = s.resources.displayMetrics.density
+        val size = (56 * d).toInt()
+        val m = wm(s).currentWindowMetrics
+        val inset = m.windowInsets.getInsetsIgnoringVisibility(android.view.WindowInsets.Type.systemBars() or android.view.WindowInsets.Type.displayCutout())
+        val sc = m.bounds
+        val left = sc.centerX() - size / 2
+        var b = Rect(left, sc.bottom - inset.bottom - (16 * d).toInt() - size, left + size, sc.bottom - inset.bottom - (16 * d).toInt())
+        if (starts.any { (x, y) -> b.contains(x, y) }) b = Rect(left, sc.centerY() - size / 2, left + size, sc.centerY() + size / 2)
+        val v = SpareStop(s)
+        if (window(v, b, "Parachute stop", touchable = true)) spare = v
     }
 
     /** Screenshots taken for the agent do not show the overlay. */
@@ -277,10 +298,11 @@ object Overlay : UiBus.StateListener, OverlayHooks, Aura.Host {
         var offX = 0; var offY = 0
         private var downY = 0f
         private var swiped = false
+        /** True while the finger went down on the pill's body, not on a button: only there a long press means Settings. */
+        private var onBody = false
         private val longPress = Runnable {
-            if (down != null) {
-                down = null
-                pill.setPressed(-1)
+            if (onBody && !swiped) {
+                onBody = false
                 performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
                 UiBus.act(UiAction.OpenSettings)
             }
@@ -294,7 +316,9 @@ object Overlay : UiBus.StateListener, OverlayHooks, Aura.Host {
                 MotionEvent.ACTION_DOWN -> {
                     downY = e.y
                     swiped = false
-                    down = pill.hitAt(e.x + offX, e.y + offY)?.takeIf { pill.accepts(it) }
+                    val at = pill.hitAt(e.x + offX, e.y + offY)
+                    onBody = at == null && offX == 0 && offY == 0
+                    down = at?.takeIf { pill.accepts(it) }
                     pill.setPressed(down?.id ?: -1)
                     removeCallbacks(longPress)
                     postDelayed(longPress, 550)
@@ -315,7 +339,13 @@ object Overlay : UiBus.StateListener, OverlayHooks, Aura.Host {
                     if (hit != null) {
                         performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                         if (hit.action is UiAction.Stop) stopTapped = true
-                        UiBus.act(hit.action)
+                        if (hit.action is UiAction.Answer || hit.action is UiAction.PlanAnswer) {
+                            // The answer button stays pressed for a moment, so the tap is seen before the card folds.
+                            pill.setPressed(hit.id)
+                            postDelayed({ pill.setPressed(-1); UiBus.act(hit.action) }, 100)
+                        } else {
+                            UiBus.act(hit.action)
+                        }
                     }
                 }
                 MotionEvent.ACTION_CANCEL -> cancel()
@@ -325,8 +355,38 @@ object Overlay : UiBus.StateListener, OverlayHooks, Aura.Host {
 
         private fun cancel() {
             removeCallbacks(longPress)
+            onBody = false
             down = null
             pill.setPressed(-1)
+        }
+    }
+
+    /** Stop on its own, shown only while the agent taps under the pill's Stop. Same red, same square, same action. */
+    private class SpareStop(context: Context) : View(context) {
+        private val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+        private val box = android.graphics.RectF()
+
+        init { contentDescription = "Stop" }
+
+        override fun onDraw(canvas: android.graphics.Canvas) {
+            val d = resources.displayMetrics.density
+            val cx = width / 2f; val cy = height / 2f
+            val night = resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK == android.content.res.Configuration.UI_MODE_NIGHT_YES
+            paint.color = if (night) 0xFFDF405B.toInt() else 0xFFD3304D.toInt()
+            canvas.drawCircle(cx, cy, 24 * d, paint)
+            paint.color = android.graphics.Color.WHITE
+            box.set(cx - 6.5f * d, cy - 6.5f * d, cx + 6.5f * d, cy + 6.5f * d)
+            canvas.drawRoundRect(box, 3 * d, 3 * d, paint)
+        }
+
+        @SuppressLint("ClickableViewAccessibility")
+        override fun onTouchEvent(e: MotionEvent): Boolean {
+            if (e.actionMasked == MotionEvent.ACTION_DOWN) {
+                performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                stopTapped = true
+                UiBus.act(UiAction.Stop)
+            }
+            return true
         }
     }
 }

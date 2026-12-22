@@ -69,7 +69,7 @@ object UiDebug {
             "error" -> UiBus.publish(UiState.Error(text))
             "tour" -> tour()
             // The agent tapping under the pill, for a few seconds: the pill steps back, Stop stays.
-            "under" -> kotlin.concurrent.thread { kotlinx.coroutines.runBlocking { Overlay.passThrough(listOf(300 to 200)) { kotlinx.coroutines.delay(intent.getIntExtra("seconds", 4) * 1000L) } } }
+            "under" -> kotlin.concurrent.thread { kotlinx.coroutines.runBlocking { Overlay.passThrough(listOf(intent.getIntExtra("l", 300) to intent.getIntExtra("t", 200))) { kotlinx.coroutines.delay(intent.getIntExtra("seconds", 4) * 1000L) } } }
             "run" -> TaskRunner.start(context, text)
         }
     }

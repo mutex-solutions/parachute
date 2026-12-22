@@ -123,19 +123,21 @@ internal class DriftView(context: Context) : View(context) {
         for (i in 0 until 4) {
             val x = pill.left + w * span * (0.5f + 0.42f * sin(d.ph * WX[i] + PX[i])) + (1f - span) * (markX - pill.left) * 0.6f
             val y = pill.top + h * (0.5f + 0.38f * sin(d.ph * WY[i] + PY[i]))
-            blobMatrix.setScale(r / SCALE, r / SCALE)
+            // Wide, flat pools that overlap along the pill: one drifting band, not four separate dots.
+            blobMatrix.setScale(r * WIDE / SCALE, r / SCALE)
             blobMatrix.postTranslate(x / SCALE, y / SCALE)
             blobs[i]?.setLocalMatrix(blobMatrix)
             paint.shader = blobs[i]
             paint.color = Color.WHITE
-            paint.alpha = (255 * pillAlpha * (if (palette.dark) 0.50f else 0.42f) * d.intensity.coerceIn(0f, 1.2f)).toInt().coerceIn(0, 255)
-            canvas.drawCircle(x / SCALE, y / SCALE, r / SCALE, paint)
+            paint.alpha = (255 * pillAlpha * (if (palette.dark) 0.34f else 0.30f) * d.intensity.coerceIn(0f, 1.2f)).toInt().coerceIn(0, 255)
+            canvas.drawOval((x - r * WIDE) / SCALE, (y - r) / SCALE, (x + r * WIDE) / SCALE, (y + r) / SCALE, paint)
         }
         paint.blendMode = null
     }
 
     companion object {
         const val SCALE = 3
+        const val WIDE = 2.4f
         /** The pattern unit: the collapsed pill's height in dp. */
         const val UNIT_DP = 48f
         const val HALO_DP = 30f
