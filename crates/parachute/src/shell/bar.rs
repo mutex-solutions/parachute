@@ -88,9 +88,23 @@ fn escape(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
+/// What the keys do right now, in plain words. `key`: the one that opens the assistant.
+fn hint(status: &Status, key: Option<&str>) -> String {
+    match (status.state, key) {
+        // Esc is ours only while a pill is up.
+        (State::Working | State::Thinking, _) if status.open => "Esc stops it".into(),
+        (State::Working | State::Thinking, _) => "Right-click to stop".into(),
+        (State::Asking, _) if status.open => "Answer at the top of the screen".into(),
+        // On an open pill the key always closes, also while it rests between two requests.
+        (_, Some(k)) if status.open || status.state == State::Listening => format!("{k} closes it"),
+        (State::Idle | State::Done | State::Error, Some(k)) => format!("{k} to talk"),
+        _ => "Middle-click to talk".into(),
+    }
+}
+
 /// One output line for a status.
 pub fn line(status: &Status, format: Format, config: Option<&Config>) -> String {
-    let follow = config.is_none_or(|c| c.get_bool("look.follow_theme"));
+    let follow = config.is_none_or(|c| c.effective_bool("look.follow_theme"));
     let theme = Theme::current(follow);
     let colour = colour(status.state, &theme);
     if format == Format::Plain {
@@ -100,18 +114,12 @@ pub fn line(status: &Status, format: Format, config: Option<&Config>) -> String 
     if !status.detail.is_empty() {
         tooltip.push_str(&format!("\n{}", status.detail.trim()));
     }
+    // A key of the settings counts once Hyprland has it.
     let key = config
-        .map(|c| parachute_config::keys::pretty(&c.get("keys.toggle")))
-        .filter(|k| !k.is_empty());
-    // What the keys do right now, in plain words.
-    let hint = match (status.state, key) {
-        (State::Working | State::Thinking, _) => "Esc stops it".to_string(),
-        (State::Asking, _) => "Answer at the top of the screen".to_string(),
-        (State::Listening, Some(k)) => format!("{k} closes it"),
-        (State::Idle | State::Done | State::Error, Some(k)) => format!("{k} to talk"),
-        _ => "Middle-click to talk".to_string(),
-    };
-    tooltip.push_str(&format!("\n{hint}"));
+        .map(|c| c.get("keys.toggle"))
+        .filter(|k| !k.is_empty() && super::setup::toggle_bound(k))
+        .map(|k| parachute_config::keys::pretty(&k));
+    tooltip.push_str(&format!("\n{}", hint(status, key.as_deref())));
     // With nothing going on there is room to say what the mouse does.
     if status.state == State::Idle {
         tooltip.push_str("\nClick for Settings, right-click for the menu");
@@ -148,7 +156,11 @@ pub fn run(watch: bool, format: Format) -> anyhow::Result<()> {
     }
     // A change of the settings files or of the Omarchy theme prints a fresh line too.
     let paths = parachute_config::Paths::discover();
-    let stamp = move || parachute_config::stamp(&paths) ^ parachute_config::theme::stamp().rotate_left(7);
+    let stamp = move || {
+        parachute_config::stamp(&paths)
+            ^ parachute_config::theme::stamp().rotate_left(7)
+            ^ super::setup::bindings_stamp().rotate_left(13)
+    };
     state::follow(stamp, |status| {
         // Reload the settings on every change: it is one small file, and the key hint and
         // the theme then follow edits live.
@@ -188,6 +200,7 @@ mod tests {
         let s = Status {
             state: State::Working,
             detail: "Opening <Chromium> & co".into(),
+            open: false,
         };
         let v: serde_json::Value = serde_json::from_str(&line(&s, Format::Waybar, None)).unwrap();
         assert_eq!(v["class"], "working");
@@ -214,11 +227,32 @@ mod tests {
         let s = Status {
             state: State::Error,
             detail: String::new(),
+            open: false,
         };
         let v: serde_json::Value = serde_json::from_str(&line(&s, Format::Json, None)).unwrap();
         assert_eq!(v["text"], GLYPH);
         assert!(v["color"].as_str().unwrap().starts_with('#'));
         assert_eq!(v["smoke"].as_array().unwrap().len(), 4);
         assert_eq!(line(&s, Format::Plain, None), "error");
+    }
+
+    #[test]
+    fn the_hint_says_what_the_key_does() {
+        let says = |state, open, key| {
+            let status = Status {
+                state,
+                detail: String::new(),
+                open,
+            };
+            hint(&status, key)
+        };
+        let key = Some("SUPER + P");
+        assert_eq!(says(State::Idle, false, key), "SUPER + P to talk");
+        assert_eq!(says(State::Idle, true, key), "SUPER + P closes it");
+        assert_eq!(says(State::Done, true, key), "SUPER + P closes it");
+        assert_eq!(says(State::Listening, false, key), "SUPER + P closes it");
+        assert_eq!(says(State::Working, true, key), "Esc stops it");
+        assert_eq!(says(State::Working, false, key), "Right-click to stop");
+        assert_eq!(says(State::Idle, false, None), "Middle-click to talk");
     }
 }

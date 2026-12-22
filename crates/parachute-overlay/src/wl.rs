@@ -417,7 +417,7 @@ impl App {
         }
         if self.theme_reload_at.is_some_and(|at| now >= at) {
             self.theme_reload_at = None;
-            let mut t = theme::load();
+            let mut t = theme::current();
             t.font = hypr::mono_font();
             self.scene.set_theme(t, now);
             self.dirty = true;
@@ -915,11 +915,10 @@ pub fn run(opts: Options) -> Result<()> {
     let pool = SlotPool::new((SURFACE_W * SURFACE_H * 4.0 * 4.0) as usize, &shm)?;
 
     let blur = hypr::install_layer_rules();
-    let mut theme = theme::load();
+    let mut theme = theme::current();
     theme.font = hypr::mono_font();
     let mut scene = Scene::new(theme, blur);
-    let reduce =
-        hypr::animations_off() || std::env::var("PARACHUTE_REDUCE_MOTION").is_ok_and(|v| v.trim() == "1");
+    let reduce = hypr::animations_off() || theme::reduce_motion();
     scene.anim.reduce_motion = reduce;
     scene.anim.smooth = std::env::var("PARACHUTE_SMOOTH").is_ok_and(|v| v.trim() == "1");
 

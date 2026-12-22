@@ -189,13 +189,13 @@ impl TurnConfig {
             }
             Ok(Some(n))
         };
-        if let Some(v) = num("PARACHUTE_TURN_SILENCE_MS", 100.0, 10_000.0)? {
+        if let Some(v) = num("PARACHUTE_TURN_SILENCE_MS", 100.0, 20_000.0)? {
             c.silence_ms = v as u32;
             // A raw silence moves the other two with it unless they are set too.
             c.min_silence_ms = c.min_silence_ms.min(c.silence_ms);
             c.max_silence_ms = c.max_silence_ms.max(c.silence_ms);
         }
-        if let Some(v) = num("PARACHUTE_TURN_MIN_SILENCE_MS", 100.0, 10_000.0)? {
+        if let Some(v) = num("PARACHUTE_TURN_MIN_SILENCE_MS", 100.0, 20_000.0)? {
             c.min_silence_ms = v as u32;
         }
         if let Some(v) = num("PARACHUTE_TURN_MAX_SILENCE_MS", 100.0, 20_000.0)? {
@@ -248,12 +248,12 @@ impl TurnConfig {
         )
     }
 
-    /// The longest the detector itself may have to wait.
+    /// The longest silence a turn may last.
     fn ceiling_ms(&self) -> u32 {
         if self.smart == Smart::Off {
             self.silence_ms
         } else {
-            self.max_silence_ms.max(self.silence_ms + self.hold_ms)
+            self.max_silence_ms
         }
     }
 
@@ -309,18 +309,40 @@ pub struct Endpointer {
     model: Option<(u64, f32)>,
     pending_text: Option<u64>,
     pending_model: Option<u64>,
+    /// The last pause the model was asked about, whether or not it answered.
+    asked_model: Option<u64>,
 }
 
 impl Endpointer {
     pub fn new(cfg: TurnConfig) -> Self {
+        // The choice of silence is made here, with its reason; the detector's own
+        // limit is only a backstop behind it.
+        let mut vad = cfg.vad();
+        vad.hangover_ms += 2 * crate::vad::WINDOW_MS;
         Self {
             cfg,
-            vad: Vad::new(cfg.vad()),
+            vad: Vad::new(vad),
             text: None,
             model: None,
             pending_text: None,
             pending_model: None,
+            asked_model: None,
         }
+    }
+
+    /// Start from a noise floor learned in an earlier recording.
+    pub fn set_noise(&mut self, db: f32) {
+        self.vad.set_noise(db);
+    }
+
+    /// Sample offset where the voice of the open turn began.
+    pub fn onset(&self) -> u64 {
+        self.vad.onset
+    }
+
+    /// Where each voiced window began, since the last call.
+    pub fn take_voiced(&mut self) -> Vec<u64> {
+        self.vad.take_voiced()
     }
 
     pub fn config(&self) -> &TurnConfig {
@@ -364,6 +386,13 @@ impl Endpointer {
     /// A judgement of `pause` from the audio model is on its way.
     pub fn expect_model(&mut self, pause: u64) {
         self.pending_model = Some(pause);
+        self.asked_model = Some(pause);
+    }
+
+    /// The words judged so far do not cover what was heard, and no others are coming.
+    pub fn forget_text(&mut self) {
+        self.text = None;
+        self.pending_text = None;
     }
 
     /// The words up to `pause` were judged.
@@ -387,7 +416,7 @@ impl Endpointer {
 
     /// Whether the model was already asked about `pause`.
     pub fn model_asked(&self, pause: u64) -> bool {
-        self.pending_model == Some(pause) || self.model.is_some_and(|(p, _)| p == pause)
+        self.asked_model == Some(pause)
     }
 
     /// The judgement of the current pause.
@@ -442,7 +471,9 @@ impl Endpointer {
         match self.sense() {
             Sense::Complete => self.cfg.min_silence_ms,
             Sense::Incomplete => self.cfg.max_silence_ms,
-            Sense::Unknown if self.pending() => self.cfg.silence_ms + self.cfg.hold_ms,
+            Sense::Unknown if self.pending() => {
+                (self.cfg.silence_ms + self.cfg.hold_ms).min(self.cfg.max_silence_ms)
+            }
             Sense::Unknown => self.cfg.silence_ms,
         }
     }
@@ -453,6 +484,7 @@ impl Endpointer {
         // Window by window, so the decision does not depend on the chunk size.
         let step = (self.cfg.vad().rate * crate::vad::WINDOW_MS / 1000).max(1) as usize;
         for part in pcm.chunks(step) {
+            let before = (self.sense(), self.vad.silent_ms());
             for ev in self.vad.feed(part) {
                 match ev {
                     VadEvent::Start { at } => {
@@ -460,13 +492,14 @@ impl Endpointer {
                         self.model = None;
                         self.pending_text = None;
                         self.pending_model = None;
+                        self.asked_model = None;
                         out.push(TurnEvent::Start { at });
                     }
                     VadEvent::End { at, reason, .. } => out.push(TurnEvent::End {
                         at,
                         reason,
-                        sense: Sense::Unknown,
-                        silence_ms: self.cfg.ceiling_ms(),
+                        sense: before.0,
+                        silence_ms: before.1,
                     }),
                 }
             }
@@ -613,6 +646,69 @@ mod tests {
         // ... and with both finished, the turn can close early.
         ep.note_text(p, Sense::Complete);
         assert_eq!(ep.sense(), Sense::Complete);
+    }
+
+    #[test]
+    fn a_turn_ends_with_its_real_reason_and_never_after_the_longest_silence() {
+        let cfg = TurnConfig::preset(Preset::Normal);
+        let run = |cfg: TurnConfig, audio: Vec<i16>, judge: &dyn Fn(&mut Endpointer, u64)| {
+            let mut ep = Endpointer::new(cfg);
+            for c in audio.chunks(320) {
+                if let Some(p) = ep.probe() {
+                    judge(&mut ep, p);
+                }
+                for ev in ep.feed(c) {
+                    if let TurnEvent::End {
+                        sense,
+                        silence_ms,
+                        reason,
+                        ..
+                    } = ev
+                    {
+                        return (reason, sense, silence_ms);
+                    }
+                }
+            }
+            panic!("never closed");
+        };
+        let pause = [speech(960), tone(3000, 0.0)].concat();
+        let (_, sense, ms) = run(cfg, pause.clone(), &|ep, p| ep.note_text(p, Sense::Incomplete));
+        assert_eq!(sense, Sense::Incomplete);
+        assert!((1590..=1650).contains(&ms), "{ms}");
+        // Waiting for the words does not stretch it past the longest silence either.
+        let short = TurnConfig {
+            max_silence_ms: 600,
+            ..cfg
+        };
+        let (_, _, ms) = run(short, pause, &|ep, p| ep.expect_text(p));
+        assert!((600..=630).contains(&ms), "{ms}");
+        // A turn cut at its longest had no silence.
+        let cut = TurnConfig {
+            max_utterance_s: 2.0,
+            ..cfg
+        };
+        let (reason, _, ms) = run(cut, speech(4000), &|_, _| {});
+        assert_eq!((reason, ms), (EndReason::MaxLength, 0));
+    }
+
+    #[test]
+    fn a_failed_model_is_asked_once_per_pause() {
+        let mut ep = Endpointer::new(TurnConfig::preset(Preset::Normal));
+        ep.feed(&[speech(600), tone(300, 0.0)].concat());
+        let p = ep.probe().expect("in a pause");
+        assert!(!ep.model_asked(p));
+        ep.expect_model(p);
+        ep.note_model(p, None);
+        assert!(ep.model_asked(p));
+        assert_eq!(ep.limit_ms(), ep.config().silence_ms);
+    }
+
+    #[test]
+    fn every_silence_the_settings_accept_can_be_used() {
+        for v in ["100", "12000", "20000"] {
+            let c = TurnConfig::from_lookup(&lookup(&[("PARACHUTE_TURN_SILENCE_MS", v)]));
+            assert!(c.is_ok(), "{v}: {c:?}");
+        }
     }
 
     #[test]

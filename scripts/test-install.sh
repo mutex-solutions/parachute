@@ -81,7 +81,7 @@ pass "changed download refused"
 # 5. Omarchy (Lua) bindings: our own file plus one line in bindings.lua; a second run adds nothing.
 mkdir -p "$WORK/omarchy/default/hypr" "$WORK/home/.config/hypr"
 printf -- '-- my keys\n\no.bind("SUPER + X", "x", "true")\n\n' > "$WORK/home/.config/hypr/bindings.lua"
-printf -- '-- hyprland.lua\n' > "$WORK/home/.config/hypr/hyprland.lua"
+printf -- 'require("hypr.bindings")\n' > "$WORK/home/.config/hypr/hyprland.lua"
 cp "$WORK/home/.config/hypr/bindings.lua" "$WORK/bindings.before"
 omarchy() { run env OMARCHY_PATH="$WORK/omarchy" sh "$ROOT/install.sh" --yes --no-packages --no-uinput; }
 omarchy > "$WORK/log4" 2>&1 || { cat "$WORK/log4"; fail "omarchy install failed"; }
@@ -111,6 +111,11 @@ rm -f "$L" "$WORK/home/.config/hypr/hyprland.lua"; printf 'bind = SUPER, X, exec
 install > "$WORK/log7" 2>&1 || { cat "$WORK/log7"; fail "hyprland install failed"; }
 C=$WORK/home/.config/hypr/hyprland.conf
 [ "$(grep -c '^source = .*/hypr/parachute.conf$' "$C")" = 1 ] || { cat "$C"; fail "hyprland.conf should source parachute.conf once"; }
+# Again, with a config.toml that cannot be read: the keys that work must stay.
+echo '[model' > "$WORK/home/.config/parachute/config.toml"
+install > "$WORK/log7b" 2>&1 || { cat "$WORK/log7b"; fail "second hyprland install failed"; }
+[ "$(grep -c '^source = .*/hypr/parachute.conf$' "$C")" = 1 ] || { cat "$C"; fail "a second install took the working keys out"; }
+rm "$WORK/home/.config/parachute/config.toml"
 grep -q '^bindd = SUPER ALT, P, Parachute: open / close the assistant, exec, .*parachute menu talk$' "$WORK/home/.config/hypr/parachute.conf" || { cat "$WORK/home/.config/hypr/parachute.conf"; fail "no assistant key"; }
 run sh "$ROOT/install.sh" --uninstall --purge --yes > "$WORK/log8" 2>&1 || { cat "$WORK/log8"; fail "purge failed"; }
 [ "$(cat "$C")" = 'bind = SUPER, X, exec, true' ] || { cat "$C"; fail "hyprland.conf was not restored"; }

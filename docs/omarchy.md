@@ -35,14 +35,19 @@ timing: end of speech -> transcript 770 ms (endpoint 499 ms + stt 270 ms, early 
 | Piece | Command | What you get |
 |---|---|---|
 | Bar item | `parachute setup bar` | Parachute's mark in the top bar, showing idle / listening / thinking / working / asking / done / error. Left click opens Settings; right click opens a menu (Talk to Parachute, Stop while it works, Settings, Self-test, Help, Quit); middle click talks. On Omarchy 4 it is a shell plugin (`~/.config/omarchy/plugins/mutex-solutions.parachute` plus one entry in `~/.config/omarchy/shell.json`); with Waybar it is a `custom/parachute` module that runs `parachute bar --watch`. |
-| Key bindings | `parachute setup bindings` | Writes `~/.config/hypr/parachute.lua` from `[keys]` in the config and one marked block in `~/.config/hypr/bindings.lua` that loads it (`parachute.conf` and a `source =` line on a hyprlang config). |
+| Key bindings | `parachute setup bindings` | Writes `~/.config/hypr/parachute.lua` from `[keys]` in the config and one marked block in `~/.config/hypr/bindings.lua` that loads it (in `hyprland.lua` when that file does not load `bindings.lua`; without Omarchy's helpers the file uses Hyprland's own functions; `parachute.conf` and a `source =` line on a hyprlang config). |
 | Settings window | `parachute settings` | Every setting, a model test, the key bindings, the self-test. It edits the same files as `parachute config`. |
 | Menu | `parachute menu` | The same menu as the right click, drawn by Omarchy's own menu. `parachute menu talk|stop|settings|selftest|help|quit` runs one entry. |
 
 Each `setup` command shows the exact change as a diff, asks before it writes, keeps a
 backup of every file of yours it touches (`bindings.lua.bak.<time>`), and undoes itself
 with `--remove`. `--yes` skips the question, `--dry-run` only shows the diff, and
-`parachute setup status` says what is installed.
+`parachute setup status` says what is installed. `--remove` also takes out a bar item of the
+other bar, and works with a broken `config.toml`.
+
+`parachute stop` (and Stop in the menu, and the stop key) ends the work of the assistant,
+of a `parachute listen` without a pill, and of every `parachute run` and MCP task that is
+running as you.
 
 The bar item asks the assistant on screen for its state (a `{"type":"ping"}` line on
 `$XDG_RUNTIME_DIR/parachute/ui.sock` is answered with `{"type":"status","phase":"working"}`),
@@ -67,7 +72,8 @@ colours, `--format plain` prints the state word).
 - **Close:** say "stop" while it listens, press the key again (`--send toggle`), or
   the close button (`--send dismiss`).
 - Other speech while it works is ignored (and printed), so a conversation in the
-  room does not start tasks.
+  room does not start tasks. If it could not be transcribed, it says so: it may have
+  been a "stop".
 
 What each message does in each state:
 
@@ -121,7 +127,7 @@ older `~/.config/parachute/env` file is still read (lowest precedence);
 | `ELEVENLABS_API_KEY` | ElevenLabs. |
 | `PARACHUTE_MIC` | Microphone name or part of one (default: the default input, which PipeWire serves). |
 | `PARACHUTE_TURN` | When a request counts as finished: `patient`, `normal` (default) or `fast`. All `PARACHUTE_TURN_*` values are in [turn detection](voice-turns.md). |
-| `PARACHUTE_BARGE_IN` | `on` (default): talking over a spoken answer stops it. `off`: what is heard while Parachute speaks is dropped. |
+| `PARACHUTE_BARGE_IN` | `on` (default): talking over a spoken answer stops it. `off`: what is heard while Parachute speaks is dropped, before it is transcribed. |
 | `PARACHUTE_PLAN_CHECK` | `on`: say the plan and wait for a yes before every task. Default off; "plan first: ..." asks for one task. |
 | `PARACHUTE_PLAN_MODEL` | A (faster) model for the plan sentence. Default: the planner model. |
 
@@ -150,7 +156,8 @@ it out again.
 
 Hyprland starts commands without your shell's environment. That no longer matters: the
 settings come from the config files, and the bindings call `parachute` by its full path.
-(The wrapper script of older setups, `~/.local/bin/parachute-listen`, keeps working.)
+(The wrapper script of older setups, `~/.local/bin/parachute-listen`, keeps working; it
+only starts `parachute listen`.)
 
 To write bindings by hand instead:
 
@@ -193,12 +200,14 @@ recording keeps going until you press the toggle key or run
 
 - **Microphone:** captured through cpal on ALSA, which PipeWire serves on Omarchy
   (`pipewire-alsa`). Building needs the ALSA headers (`alsa-lib`, on Debian or
-  Ubuntu `libasound2-dev`). With `--once` the microphone is open only while
-  recording; a session keeps it open until it is closed.
+  Ubuntu `libasound2-dev`). With `--once` the microphone closes when the
+  request was heard (with a plan check, when the run ends); a session keeps it open
+  until it is closed.
 - **Speech never sent for silence:** a recording without one 30 ms window above
   -55 dBFS is not transcribed.
 - **Endpointing:** freefall's energy VAD (90 ms of voice opens; a steady noise such
-  as a fan 10 dB under the speech closes after 750 ms), with the closing silence
+  as a fan 10 dB under the speech closes after 750 ms, and a sound that never varies
+  is dropped without being transcribed), with the closing silence
   chosen per pause from the words heard so far: [turn detection](voice-turns.md).
 - **No clipped first word:** the recording starts 400 ms before the voice was
   detected (`PARACHUTE_TURN_PRE_ROLL_MS`).

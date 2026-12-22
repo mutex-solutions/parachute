@@ -35,7 +35,8 @@ The words decide how long this pause may last:
 | Finished: a whole sentence with its full stop, or a yes/no/stop word | "Open the terminal and run git status." | 350 ms |
 | Cannot tell (no transcript yet, or no punctuation) | "turn it up" | 600 ms |
 
-While the transcript is on its way the turn is held open for at most 300 ms more.
+While the transcript is on its way the turn is held open for at most 300 ms more,
+but never past the longest silence.
 A new pause is judged afresh. The rules are in
 `crates/parachute-voice/src/semantic.rs`; the choice of silence is in
 `crates/parachute-voice/src/turn.rs`.
@@ -86,8 +87,8 @@ Pick a preset, then change single values if needed. All from the environment or
 | `PARACHUTE_TURN_SMART` | `auto` (default: the words, plus an audio model when the build has one), `text` (words only), `model`, `off` (always the middle silence: the old behaviour with `PARACHUTE_TURN_SILENCE_MS=500`). |
 | `PARACHUTE_TURN_SENSITIVITY_DB` | The quietest sound that can count as voice, in dBFS (default -45). Lower (for example -55) for a quiet microphone; higher (-35) in a loud room. |
 | `PARACHUTE_TURN_MARGIN_DB` | How far above the room noise voice must be (default 12). |
-| `PARACHUTE_TURN_MAX_S` | The longest request, in seconds (default 30). |
-| `PARACHUTE_TURN_PRE_ROLL_MS` | Audio kept from before the voice was detected, so the first word is whole (default 400). |
+| `PARACHUTE_TURN_MAX_S` | The longest request, in seconds, from its first word (default 30). |
+| `PARACHUTE_TURN_PRE_ROLL_MS` | Audio kept from before the voice was detected, so the first word is whole (default 400). With 0 the recording begins with the first word. |
 | `PARACHUTE_TURN_MERGE_MS` | Speech starting this long after a request continues it (default 2500; 0 turns this off). |
 | `PARACHUTE_TURN_MODEL_THRESHOLD` | For builds with an audio model: the probability from which it counts a turn as finished (default 0.5). |
 
@@ -144,7 +145,7 @@ Answer:
 | You say or do | Result |
 |---|---|
 | "yes", "go", "go ahead", "do it", "okay", "sure", "sounds good" ..., the pill's Go button (`parachute listen --send approve`) | It does the plan, and only the plan. |
-| "no", "stop", "cancel", "don't", "never mind" ..., the pill's No button (`--send reject`), Esc, or no answer within 30 s | Nothing is done. |
+| "no", "stop" (every stop word that works during a task), "cancel", "don't", "never mind" ..., the pill's No button (`--send reject`), Esc, or no answer within 30 s | Nothing is done. |
 | Anything else: "no, use the other folder", "change it to twenty per cent", "but do it in Firefox" | A correction. It makes a new plan with it and asks again (at most three plans). |
 
 A planner that says it cannot do the task ends the run with its reason; you are not asked.

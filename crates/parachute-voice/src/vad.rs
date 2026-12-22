@@ -3,7 +3,8 @@
 // Copyright (c) 2026 Freefall contributors. Changed: decisions are made on fixed
 // 30 ms windows whatever chunk size the caller feeds; events carry sample offsets;
 // the noise floor starts from the first window instead of a fixed -60 dBFS; the
-// caller can read the running silence and close the utterance itself.
+// caller can read the running silence and close the utterance itself; an utterance
+// that was nothing but one steady level is closed as noise.
 // See NOTICE at the repository root.
 
 //! Energy voice-activity detection with an adaptive noise floor and a hangover.
@@ -15,6 +16,8 @@
 //! `noise_escape_db` under its loudest part and within `noise_steady_db` of one
 //! level for `noise_escape_ms`, the utterance ends anyway. Speech rises and falls
 //! by more than that from syllable to syllable, so it is never taken for noise.
+//! The same goes for an utterance that a fan opened: a sound within `noise_flat_db`
+//! of one level for `noise_flat_ms` from its start was never speech.
 //!
 //! Freefall measured shorter hangovers and dropped them: under 500 ms they cut
 //! off words said after a short pause. Its numbers: endpoint 520-540 ms after
@@ -41,6 +44,9 @@ pub struct VadConfig {
     pub noise_escape_ms: u32,
     pub noise_escape_db: f32,
     pub noise_steady_db: f32,
+    /// An utterance that stays within this many dB for this long is noise.
+    pub noise_flat_db: f32,
+    pub noise_flat_ms: u32,
     pub max_utterance_s: f32,
     /// Audio kept from before the voice that opened the utterance, so the first
     /// sound of the first word is in the recording.
@@ -58,6 +64,8 @@ impl Default for VadConfig {
             noise_escape_ms: 750,
             noise_escape_db: 10.0,
             noise_steady_db: 6.0,
+            noise_flat_db: 4.0,
+            noise_flat_ms: 1500,
             max_utterance_s: 20.0,
             pre_roll_ms: 300,
         }
@@ -70,6 +78,8 @@ pub enum EndReason {
     Silence,
     SteadyNoise,
     MaxLength,
+    /// There was no speech in it at all, only a steady sound.
+    OnlyNoise,
 }
 
 /// What a [`Vad::feed`] call found. Offsets count samples since the stream start.
@@ -104,7 +114,22 @@ pub struct Vad {
     rest: Vec<i16>,
     /// Sample offset just after the last voiced window of the open utterance.
     pub last_voiced: u64,
+    /// Sample offset of the first voiced window of the utterance (or of the voice
+    /// that may open one). `Start` comes `start_ms` later.
+    pub onset: u64,
+    /// Where each voiced window began, until [`take_voiced`](Self::take_voiced);
+    /// `maybe` holds those that have not opened an utterance yet.
+    voiced_at: Vec<u64>,
+    maybe: Vec<u64>,
+    /// The quietest and loudest window since the onset.
+    lo_db: f32,
+    hi_db: f32,
+    seeded: bool,
 }
+
+/// The floor a stream starts from is at most this far under the voice level, so that
+/// quiet speech in the very first window is not taken for the room.
+const SEED_BELOW_DB: f32 = 8.0;
 
 impl Vad {
     pub fn new(cfg: VadConfig) -> Self {
@@ -123,7 +148,24 @@ impl Vad {
             total: 0,
             rest: Vec::new(),
             last_voiced: 0,
+            onset: 0,
+            voiced_at: Vec::new(),
+            maybe: Vec::new(),
+            lo_db: 0.0,
+            hi_db: 0.0,
+            seeded: false,
         }
+    }
+
+    /// Start from a noise floor learned before, instead of from the first window.
+    pub fn set_noise(&mut self, db: f32) {
+        self.noise_db = db;
+        self.seeded = true;
+    }
+
+    /// The offsets where voiced windows of utterances began, since the last call.
+    pub fn take_voiced(&mut self) -> Vec<u64> {
+        std::mem::take(&mut self.voiced_at)
     }
 
     pub fn is_active(&self) -> bool {
@@ -186,11 +228,12 @@ impl Vad {
         let n = w.len() as u64;
         self.total += n;
         let db = rms_dbfs(w);
-        if self.total == n {
+        if !self.seeded {
+            self.seeded = true;
             // The room as it is when listening starts. A fixed start would take a
             // second to learn a noisy room, and until then take its noise for voice.
-            // Capped at the voice level, in case the first window is already speech.
-            self.noise_db = db.clamp(-70.0, self.cfg.min_db);
+            // Capped under the voice level, in case the first window is already speech.
+            self.noise_db = db.clamp(-70.0, (self.cfg.min_db - SEED_BELOW_DB).max(-70.0));
         }
         let voiced = db > self.cfg.min_db.max(self.noise_db + self.cfg.margin_db);
         if !voiced && !self.active {
@@ -198,14 +241,26 @@ impl Vad {
         }
         if !self.active {
             self.pre.push_back(w.to_vec());
-            let keep = (self.cfg.pre_roll_ms.div_ceil(WINDOW_MS) as usize).max(1);
+            // The voice that opens the utterance is kept on top of the pre-roll.
+            let keep = (self.cfg.pre_roll_ms.div_ceil(WINDOW_MS) + self.cfg.start_ms.div_ceil(WINDOW_MS))
+                .max(1) as usize;
             while self.pre.len() > keep {
                 self.pre.pop_front();
+            }
+            if voiced {
+                if self.voiced == 0 {
+                    self.onset = self.total - n;
+                    self.maybe.clear();
+                    (self.lo_db, self.hi_db) = (db, db);
+                }
+                self.maybe.push(self.total - n);
+                (self.lo_db, self.hi_db) = (self.lo_db.min(db), self.hi_db.max(db));
             }
             self.voiced = if voiced { self.voiced + n } else { 0 };
             self.peak_db = if voiced { self.peak_db.max(db) } else { -120.0 };
             if self.voiced >= self.ms_to_samples(self.cfg.start_ms) {
                 self.active = true;
+                self.voiced_at.append(&mut self.maybe);
                 self.silent = 0;
                 self.steady = 0;
                 self.buf = self.pre.drain(..).flatten().collect();
@@ -219,21 +274,32 @@ impl Vad {
             self.peak_db = self.peak_db.max(db);
             self.silent = 0;
             self.last_voiced = self.total;
+            self.voiced_at.push(self.total - n);
         } else {
             self.silent += n;
         }
         self.track_steady(db, voiced, n);
+        (self.lo_db, self.hi_db) = (self.lo_db.min(db), self.hi_db.max(db));
         let escaped =
             self.cfg.noise_escape_ms > 0 && self.steady >= self.ms_to_samples(self.cfg.noise_escape_ms);
         if escaped {
             // That steady sound is the room now: the next request has to rise above it.
             self.noise_db = self.noise_db.max(self.steady_hi);
         }
-        let too_long = self.buf.len() as f32 / self.cfg.rate as f32 >= self.cfg.max_utterance_s;
+        let since_onset = self.total - self.onset;
+        let only_noise = self.cfg.noise_flat_ms > 0
+            && since_onset >= self.ms_to_samples(self.cfg.noise_flat_ms)
+            && self.hi_db - self.lo_db <= self.cfg.noise_flat_db;
+        if only_noise {
+            self.noise_db = self.noise_db.max(self.hi_db);
+        }
+        let too_long = since_onset as f32 / self.cfg.rate as f32 >= self.cfg.max_utterance_s;
         let reason = if self.silent >= self.ms_to_samples(self.cfg.hangover_ms) {
             EndReason::Silence
         } else if escaped {
             EndReason::SteadyNoise
+        } else if only_noise {
+            EndReason::OnlyNoise
         } else if too_long {
             EndReason::MaxLength
         } else {
@@ -390,6 +456,34 @@ pub(crate) mod tests {
         assert_eq!(reason, EndReason::Silence);
         let after = (at as i64 - 16 * 1460) / 16;
         assert!((480..=560).contains(&after), "ended {after} ms after speech");
+    }
+
+    #[test]
+    fn a_steady_sound_opens_at_most_one_utterance() {
+        // White noise at -30 and -38 dBFS; the second after a digitally silent window.
+        let noise = |ms: u32, db: f32| -> Vec<i16> {
+            let amp = 10f32.powf(db / 20.0) * 3f32.sqrt() * 32767.0;
+            let mut x = 12345u32;
+            (0..16 * ms as usize)
+                .map(|_| {
+                    x = x.wrapping_mul(1664525).wrapping_add(1013904223);
+                    (f32::from((x >> 16) as i16) / 32768.0 * amp) as i16
+                })
+                .collect()
+        };
+        for audio in [
+            noise(65_000, -30.0),
+            [vec![0; 480], noise(50_000, -38.0)].concat(),
+        ] {
+            let events = run(&mut Vad::new(VadConfig::default()), &audio, 480);
+            assert!(events.len() <= 2, "{} events", events.len());
+            for e in events {
+                if let VadEvent::End { reason, at, .. } = e {
+                    assert_eq!(reason, EndReason::OnlyNoise);
+                    assert!(at < 16 * 1700, "{at}");
+                }
+            }
+        }
     }
 
     #[test]
