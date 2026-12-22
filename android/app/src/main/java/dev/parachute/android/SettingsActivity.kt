@@ -6,19 +6,16 @@ import android.os.Build
 import android.os.Bundle
 import android.widget.EditText
 import android.widget.LinearLayout
-import android.view.View
-import android.widget.TextView
 import dev.parachute.android.app.Kit
 import dev.parachute.android.app.Kit.dp
 import dev.parachute.android.app.MicMeter
-import dev.parachute.android.app.Problems
+import dev.parachute.android.app.SetupForm
 import dev.parachute.android.assist.AssistService
-import kotlin.concurrent.thread
 
 /**
- * Settings (LAB/design/spec.md §6.3). The first page is a short list; each row opens its own page of this same
- * activity (the "page" extra): Model, Checker and safety, Voice, Turn detection, Look, Calling Parachute.
- * Everything is saved when a page is left (and before a model test). Keys are shown as dots and stored sealed
+ * Settings (LAB/design/spec.md §6.3). The first page is the setup form ([SetupForm], the same as on the welcome
+ * screen) and, below it, a short list; each row opens its own page of this same activity (the "page" extra):
+ * Safety, Listening, Look, Ways to open it. Everything is saved when a page is left (and before a test). Keys are shown as dots and stored sealed
  * ([SettingsStore]).
  */
 class SettingsActivity : Activity() {
@@ -28,7 +25,8 @@ class SettingsActivity : Activity() {
     private var page = "root"
     /** Text fields of this page, by the setting they hold. */
     private val fields = HashMap<String, EditText>()
-    private var status: Kit.Status? = null
+    /** The setup form of the first page. */
+    private var form: SetupForm? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -41,10 +39,10 @@ class SettingsActivity : Activity() {
         // Drawn again on every return, so a row's second line (model, assistant, tile) is always current.
         s = store.load()
         fields.clear()
+        form?.dispose()
+        form = null
         when (page) {
-            "model" -> model()
             "checker" -> checker()
-            "voice" -> voice()
             "turn" -> turn()
             "look" -> look()
             "calling" -> calling()
@@ -57,6 +55,11 @@ class SettingsActivity : Activity() {
         super.onPause()
     }
 
+    override fun onDestroy() {
+        form?.dispose()
+        super.onDestroy()
+    }
+
     private fun open(page: String) = startActivity(Intent(this, SettingsActivity::class.java).putExtra("page", page))
 
     private fun section(name: String, block: LinearLayout.() -> Unit) {
@@ -66,14 +69,12 @@ class SettingsActivity : Activity() {
 
     private fun top() {
         root = Kit.screen(this, "Settings")
-        val speaks = if (s.speak) "speaks replies" else "silent replies"
-        section("The AI") {
-            addView(Kit.navRow(context, R.drawable.ic_l_key, "AI model and key", if (s.ready) "${if (s.baseUrl.isNotBlank()) "Your own address" else if (s.api == "openai") "OpenAI-compatible" else "Anthropic"} · ${s.model}" else "Not set yet · tap to add your key") { open("model") })
-            addView(Kit.navRow(context, R.drawable.ic_l_shield, "Safety", "It asks before sending, paying, deleting or calling") { open("checker") })
+        form = SetupForm(this, store).also { root.addView(it.view) }
+        section("Safety") {
+            addView(Kit.navRow(context, R.drawable.ic_l_shield, "What it asks first", "It asks before sending, paying, deleting or calling") { open("checker") })
             addView(Kit.switchRow(context, "Show me the plan first", "It says what it will do and waits for your “start”", s.planCheck, R.drawable.ic_l_lock) { s = s.copy(planCheck = it) })
         }
         section("Talking") {
-            addView(Kit.navRow(context, R.drawable.ic_l_speaker, "Voice", (if (s.elevenKey.isNotEmpty()) "ElevenLabs voice" else "The phone's own voice") + " · " + speaks) { open("voice") })
             addView(Kit.navRow(context, R.drawable.ic_l_wave, "Listening", "Waits ${seconds(s.endSilenceMs)} after you stop talking" + if (s.keepListening) " · stays open" else "") { open("turn") })
         }
         section("Look") {
@@ -85,34 +86,6 @@ class SettingsActivity : Activity() {
             addView(Kit.navRow(context, R.drawable.ic_l_help, "Help", "What to say, how to open and stop Parachute") { startActivity(Intent(context, HelpActivity::class.java)) })
         }
         root.addView(Kit.soft(this, "Parachute ${runCatching { Core.nativeVersion().substringAfterLast(' ') }.getOrDefault("")} · open source, Apache-2.0", 13f).apply { gravity = android.view.Gravity.CENTER }, Kit.lp(top = dp(this, 24)))
-        Kit.enter(root)
-    }
-
-    private fun model() {
-        root = Kit.screen(this, "AI model and key")
-        root.addView(Kit.soft(this, "Parachute thinks with an AI model that you pay for yourself. Paste the key from your provider; nothing else is needed."), Kit.lp(start = dp(this, 16), end = dp(this, 16), bottom = dp(this, 4)))
-        fields["key"] = Kit.field(root, "API key", s.key, "paste it here", secret = true, helper = "Stored encrypted on this phone. Parachute has no server: the key goes only to your provider.")
-        root.addView(Kit.label(this, "Provider"), Kit.lp(top = dp(this, 20), start = dp(this, 16), bottom = dp(this, 8)))
-        root.addView(Kit.segmented(this, listOf("anthropic" to "Anthropic", "openai" to "OpenAI-compatible"), s.api) {
-            val was = s.api
-            s = s.copy(api = it)
-            // The model name follows the provider as long as it is still the suggested one.
-            fields["model"]?.let { m -> if (m.text.isBlank() || m.text.toString() == Problems.defaultModel(was)) m.setText(Problems.defaultModel(it)) }
-        })
-        fields["model"] = Kit.field(root, "Model", s.model.ifBlank { Problems.defaultModel(s.api) }, "model name", helper = "The name the provider gives the model, for example ${Problems.defaultModel(s.api)}.")
-        fields["baseUrl"] = Kit.field(root, "Address (optional)", s.baseUrl, "the provider's own", helper = "Leave empty unless you use a gateway or a model on your own network (https://…, or http:// at home).")
-        root.addView(Kit.filledButton(this, "Save and test") { test() }, Kit.lp(Kit.WRAP, Kit.WRAP, top = dp(this, 20)))
-        // The result row: green "Works · 0.8 s", or red with the plain reason and what to do.
-        val line = Kit.Status(this)
-        status = line
-        root.addView(line.view, Kit.lp(top = dp(this, 12)))
-        // A result belongs to what was tested: any edit takes it away.
-        val stale = object : android.text.TextWatcher {
-            override fun beforeTextChanged(t: CharSequence?, a: Int, b: Int, c: Int) = Unit
-            override fun onTextChanged(t: CharSequence?, a: Int, b: Int, c: Int) = Unit
-            override fun afterTextChanged(t: android.text.Editable?) { line.hide() }
-        }
-        for (name in listOf("baseUrl", "model", "key")) fields[name]?.addTextChangedListener(stale)
         Kit.enter(root)
     }
 
@@ -133,24 +106,7 @@ class SettingsActivity : Activity() {
         }
         root.addView(Kit.label(this, "Checking the result · for experts"), Kit.lp(top = dp(this, 20), start = dp(this, 16)))
         root.addView(Kit.soft(this, "After the work, a second look decides whether the task is really done. It works without any of this."), Kit.lp(top = dp(this, 4), start = dp(this, 16), end = dp(this, 16)))
-        fields["checkModel"] = Kit.field(root, "Model for the check (optional)", s.checkModel, "chosen for you", helper = "A faster model for the final check.")
-        fields["jevKey"] = Kit.field(root, "TypeSafe Jev key (optional)", s.jevKey, "none", secret = true, helper = "With a key, the Jev service checks first.")
-        Kit.enter(root)
-    }
-
-    private fun voice() {
-        root = Kit.screen(this, "Voice")
-        section("Speaking") {
-            addView(Kit.switchRow(context, "Speak replies", "Says “On it” and the result out loud", s.speak, R.drawable.ic_l_speaker) { s = s.copy(speak = it) })
-        }
-        root.addView(Kit.label(this, "A more natural voice · optional"), Kit.lp(top = dp(this, 20), start = dp(this, 16)))
-        fields["elevenKey"] = Kit.field(root, "ElevenLabs key", s.elevenKey, "none: the phone's own voice", secret = true, helper = "Without a key Parachute uses the phone's own voice and hearing, which is free. With an ElevenLabs key it hears and speaks better.")
-        section("Microphone") {
-            addView(Kit.pad(context) {
-                addView(Kit.text(context, "Microphone now", 16f))
-                addView(MicMeter(context), Kit.lp(top = dp(context, 12)))
-            })
-        }
+        fields["checkModel"] = Kit.field(root, "Model for the check (optional)", s.checkModel, "e.g. claude-haiku-4-5", helper = "Leave empty and Parachute picks a fast one.")
         Kit.enter(root)
     }
 
@@ -251,29 +207,14 @@ class SettingsActivity : Activity() {
         val disk = store.load()
         fun text(name: String, old: String) = fields[name]?.text?.toString()?.trim() ?: old
         s = when (page) {
-            // No key yet: the suggested model name alone must not make the app look set up.
-            "model" -> text("key", disk.key).let { key -> disk.copy(api = s.api, baseUrl = text("baseUrl", disk.baseUrl), key = key, model = text("model", disk.model).let { if (key.isEmpty() && it == Problems.defaultModel(s.api)) "" else it }) }
-            "checker" -> disk.copy(checkModel = text("checkModel", disk.checkModel), jevKey = text("jevKey", disk.jevKey), planCheck = s.planCheck)
-            "voice" -> disk.copy(speak = s.speak, elevenKey = text("elevenKey", disk.elevenKey))
+            "checker" -> disk.copy(checkModel = text("checkModel", disk.checkModel), planCheck = s.planCheck)
             "turn" -> disk.copy(turn = s.turn, turnMs = s.turnMs, smartTurn = s.smartTurn, bargeIn = s.bargeIn, keepListening = s.keepListening)
             "look" -> disk.copy(theme = s.theme, reduceMotion = s.reduceMotion)
-            "root" -> disk.copy(planCheck = s.planCheck)
-            else -> disk
+            "calling" -> disk
+            else -> disk.copy(planCheck = s.planCheck)
         }
         store.save(s)
+        form?.let { s = it.save() }
         return s
-    }
-
-    private fun test() {
-        val now = save()
-        val line = status ?: return
-        if (now.key.isBlank()) { line.warn("Paste your key first."); return }
-        if (now.model.isBlank()) { line.warn("Enter the model name."); return }
-        if (!Problems.online(this)) { line.bad(Problems.noNetwork.line); return }
-        line.working("Asking ${now.model}…")
-        thread {
-            val text = ModelTest.run(now)
-            runOnUiThread { if (ModelTest.ok(text)) { store.modelTested = true; Problems.remember(this, null); line.ok("$text · saved. Parachute is ready to use this model.") } else { store.modelTested = false; line.bad(text) } }
-        }
     }
 }

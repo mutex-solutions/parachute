@@ -28,7 +28,9 @@ The installer:
 3. asks before each of these: installing missing packages (`tmux`, `at-spi2-core`,
    `alsa-lib`; on Omarchy with `omarchy-pkg-add`), giving your user access to
    `/dev/uinput` (needed to press keys on Hyprland; needs sudo, and every root command is
-   printed first), and adding the key bindings to Hyprland (it shows the diff first);
+   printed first; this puts you in group `input`, which can read every keyboard, so any
+   program running as you could log what you type), and adding the key bindings to
+   Hyprland (it shows the diff first);
 4. runs `parachute doctor` and prints what to do next.
 
 ```console
@@ -302,7 +304,7 @@ Check it. The voice step of the self-test says one sentence aloud:
 
 ```console
 $ parachute doctor
-✓ speech server  192.168.100.178:8370 answers (HTTP 200) (90 ms)
+✓ speech server  127.0.0.1:8000 answers (HTTP 200) (90 ms)
 $ parachute demo --skip terminal --skip app --skip keyboard
 1/1 voice: say one sentence with the speech backend
     ✓ voice          said "Parachute is ready." with local (1.2 s of audio) (1544 ms)
