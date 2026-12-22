@@ -143,7 +143,7 @@ class SelfTestActivity : Activity() {
             val marks = ArrayList<Mark>()
             for ((i, c) in checks.withIndex()) {
                 main.post { mark(i, Mark.RUNNING, null); summary.working("Check ${i + 1} of ${checks.size} · ${c.title}") }
-                val (m, detail) = try { c.run() } catch (e: Throwable) { Mark.FAIL to "Failed: ${e.message ?: e.javaClass.simpleName}" }
+                val (m, detail) = try { c.run() } catch (e: Throwable) { android.util.Log.w("ParachuteSelfTest", "${c.title} threw", e); Mark.FAIL to "This check broke off. Run it again." }
                 android.util.Log.i("ParachuteSelfTest", "${c.title}: $m: $detail")
                 marks.add(m)
                 main.post { mark(i, m, detail) }
@@ -219,7 +219,7 @@ class SelfTestActivity : Activity() {
     /** The phone's own recognizer: passes when it returns words. */
     private fun hearing(): Pair<Mark, String> {
         val done = CountDownLatch(1)
-        var result: Pair<Mark, String> = Mark.WARN to "It listened but heard no words. Run it again and say something."
+        var result: Pair<Mark, String> = Mark.WARN to "Heard no words. Run it again and say something."
         var voice: VoiceInput? = null
         val audio = AssistantService.testAudio
         AssistantService.testAudio = null
@@ -228,7 +228,7 @@ class SelfTestActivity : Activity() {
                 when (state) {
                     VoiceInput.State.LISTENING -> main.post { mark(HEARING, Mark.RUNNING, if (text == "Listening…") "Say something now, for example “hello”" else "“$text”") }
                     VoiceInput.State.ERROR -> {
-                        result = if (text.startsWith("Didn't")) Mark.WARN to "It listened but heard no words. Run it again and say something."
+                        result = if (text.startsWith("Didn't")) Mark.WARN to "Heard no words. Run it again and say something."
                         else Mark.FAIL to text
                         done.countDown()
                     }
@@ -249,7 +249,7 @@ class SelfTestActivity : Activity() {
         if (PhoneUseAccessibilityService.instance == null) return Mark.FAIL to "Needs accessibility · tap to turn it on"
         val t0 = SystemClock.uptimeMillis()
         val reply = JSONObject(Core.nativeRun(AndroidHost.shared, JSONObject().put("op", "tree").put("limit", 300).toString()))
-        if (!reply.optBoolean("ok")) return Mark.FAIL to "Could not read the screen: ${why(reply)}"
+        if (!reply.optBoolean("ok")) return Mark.FAIL to "Could not read this page. Run it again.".also { why(reply) }
         val lines = reply.optString("view").lines().count { it.isNotBlank() }
         return if (lines > 1) Mark.PASS to "Works".also { android.util.Log.i("ParachuteSelfTest", "$lines lines in ${SystemClock.uptimeMillis() - t0} ms") }
         else Mark.WARN to "The page came back empty. Run it again."
@@ -258,22 +258,24 @@ class SelfTestActivity : Activity() {
     /** Not required, so never a failure: says how Parachute can be opened from outside the app. */
     private fun waysIn(): Pair<Mark, String> =
         if (dev.parachute.android.assist.AssistService.held(this)) Mark.PASS to (if (getSharedPreferences("app", MODE_PRIVATE).getBoolean("tile_added", false)) "Power button and tile are set up" else "The power button is set up")
-        else Mark.WARN to "The power button opens another app · tap to change it"
+        else Mark.WARN to "The power button opens another app · tap to change"
 
     /** A fixed program through the core's "do" request: no model decides anything. */
     private fun program(): Pair<Mark, String> {
         if (PhoneUseAccessibilityService.instance == null) return Mark.FAIL to "Needs accessibility · tap to turn it on"
         val t0 = SystemClock.uptimeMillis()
         val open = PillDemo.doProgram(PillDemo.OPEN_SETTINGS)
-        if (!open.optBoolean("ok")) return Mark.FAIL to "Could not open Settings: ${why(open)}"
+        if (!open.optBoolean("ok")) return Mark.FAIL to "Settings did not open in time. Run it again.".also { why(open) }
         val t1 = SystemClock.uptimeMillis()
         val home = PillDemo.doProgram(PillDemo.GO_HOME)
-        if (!home.optBoolean("ok")) return Mark.FAIL to "Settings opened, but going Home failed: ${why(home)}"
+        if (!home.optBoolean("ok")) return Mark.FAIL to "Settings opened, but did not close in time. Run it again.".also { why(home) }
         return Mark.PASS to "Works".also { android.util.Log.i("ParachuteSelfTest", "opened Settings in ${t1 - t0} ms, went Home in ${SystemClock.uptimeMillis() - t1} ms") }
     }
 
-    private fun why(reply: JSONObject): String =
-        (reply.optJSONObject("failure")?.toString() ?: reply.optString("error", "unknown")).take(160)
+    /** The engine's own reason, for the log only: it is JSON, not a sentence. */
+    private fun why(reply: JSONObject) {
+        android.util.Log.w("ParachuteSelfTest", (reply.optJSONObject("failure")?.toString() ?: reply.optString("error", "unknown")).take(400))
+    }
 
     private companion object {
         // The rows that something is done with, by their place in the list.

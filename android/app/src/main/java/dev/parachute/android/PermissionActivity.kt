@@ -46,7 +46,7 @@ class PermissionActivity : Activity() {
             else listOf("Tap Open accessibility settings", "Tap Parachute in the list", "Turn on “Use Parachute”")
             for ((i, step) in steps.withIndex()) addView(step(i + 1, step), Kit.lp(bottom = dp(context, 12)))
             // Android blocks this switch for apps that did not come from a store.
-            if (!mic) addView(Kit.soft(context, "Is the switch grey? Open App info for Parachute, tap ⋮, then “Allow restricted settings”."), Kit.lp(start = dp(context, 44), bottom = dp(context, 4)))
+            if (!mic) addView(Kit.soft(context, "Is the switch grey? Open App info for Parachute, tap the three dots at the top, then “Allow restricted settings”."), Kit.lp(start = dp(context, 44), bottom = dp(context, 4)))
             addView(Kit.filledButton(context, if (mic) "Open app settings" else "Open accessibility settings") { go() }, Kit.lp(top = dp(context, 12)))
             addView(Kit.textButton(context, "Not now") { finish() }, Kit.lp(top = dp(context, 4)))
         }

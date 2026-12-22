@@ -70,7 +70,7 @@ class SettingsActivity : Activity() {
 
     /** Rows of the "Show me the plan first" switch, the same on the first page and under Safety. */
     private fun LinearLayout.planSwitch() =
-        addView(Kit.switchRow(context, "Show me the plan first", "Waits for your “start” before it does anything", s.planCheck, R.drawable.ic_l_list) { s = s.copy(planCheck = it) })
+        addView(Kit.switchRow(context, "Show me the plan first", "Starts only after you say “start”", s.planCheck, R.drawable.ic_l_list) { s = s.copy(planCheck = it) })
 
     private fun top() {
         root = Kit.screen(this, "Settings")
@@ -205,7 +205,7 @@ class SettingsActivity : Activity() {
         // Android 11 has no light or dark setting for a single app: it follows the phone there.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             Kit.section(root, "Theme", first = true)
-            root.addView(Kit.segmented(this, listOf("system" to "Phone", "light" to "Light", "dark" to "Dark"), s.theme) {
+            root.addView(Kit.segmented(this, listOf("system" to "System", "light" to "Light", "dark" to "Dark"), s.theme) {
                 s = s.copy(theme = it)
                 save()
                 Kit.applyTheme(this, it)
@@ -213,7 +213,7 @@ class SettingsActivity : Activity() {
         }
         root.addView(Kit.group(this) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) addView(Kit.navRow(context, R.drawable.ic_l_theme, "Colours follow your wallpaper", "Tap to change the wallpaper or the colours") { system(Intent(Intent.ACTION_SET_WALLPAPER)) })
-            addView(Kit.switchRow(context, "Reduce motion", "Calms the moving colours in the app, on the pill and around the screen", s.reduceMotion, R.drawable.ic_l_glow) { s = s.copy(reduceMotion = it) })
+            addView(Kit.switchRow(context, "Reduce motion", "Calms the moving colours in the app, on the pill and around the screen", s.reduceMotion, R.drawable.ic_l_pulse) { s = s.copy(reduceMotion = it) })
         }, Kit.lp(top = dp(this, 12)))
     }
 

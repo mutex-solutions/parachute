@@ -202,7 +202,13 @@ object Kit {
     fun textButton(c: Context, s: String, onClick: () -> Unit) = button(c, s, 0, col(c, R.color.primary), null, onClick)
 
     /** Greys a button out without changing its size. */
-    fun enable(v: View, on: Boolean) { v.isEnabled = on; v.alpha = if (on) 1f else 0.38f }
+    fun enable(v: View, on: Boolean) {
+        // The page's entrance ([enter]) may still be fading the button in: it would undo the grey.
+        v.animate().cancel()
+        v.translationY = 0f
+        v.isEnabled = on
+        v.alpha = if (on) 1f else 0.38f
+    }
 
     /** A Material outlined text field: the label sits inside the outline, above the value. */
     fun field(parent: LinearLayout, labelText: String, value: String, hint: String, secret: Boolean = false, helper: String? = null, trailing: View? = null): EditText {

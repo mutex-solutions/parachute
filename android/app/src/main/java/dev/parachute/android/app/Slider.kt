@@ -14,7 +14,8 @@ class Slider(context: Context) : SeekBar(context) {
     private val d = resources.displayMetrics.density
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val on = context.getColor(R.color.primary)
-    private val off = context.getColor(R.color.primary_container)
+    // A tint of the same colour: the container roles come too close to it on some wallpapers.
+    private val off = Kit.alpha(on, 0.26f)
 
     init {
         background = null

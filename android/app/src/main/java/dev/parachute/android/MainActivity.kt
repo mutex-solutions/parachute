@@ -145,7 +145,7 @@ class MainActivity : Activity(), TaskRunner.Listener {
         heroSub = Kit.soft(this, "").apply { gravity = Gravity.CENTER; maxLines = 2; ellipsize = TextUtils.TruncateAt.END }
         return Kit.column(this) {
             gravity = Gravity.CENTER_HORIZONTAL
-            addView(orb, LinearLayout.LayoutParams(Kit.MATCH, dp(context, 180)))
+            addView(orb, LinearLayout.LayoutParams(Kit.MATCH, dp(context, if (resources.configuration.screenHeightDp < 480) 96 else 180)))
             addView(heroTitle, Kit.lp(top = dp(context, 14), start = dp(context, 24), end = dp(context, 24)))
             addView(heroSub, Kit.lp(top = dp(context, 2), start = dp(context, 24), end = dp(context, 24)))
         }
@@ -226,7 +226,7 @@ class MainActivity : Activity(), TaskRunner.Listener {
         val open = AssistantService.isOpen
         // Only a promise that holds: the power button opens Parachute only while it is the phone's assistant.
         var title = if (open) "Parachute is open" else if (allSet) "Tap to talk" else "Almost ready"
-        var sub = if (open) "Tap to talk again. The pill stays over your apps until you close it." else if (!allSet) "Tap to finish the setup." else if (AssistService.held(this)) "Or hold the power button in any app" else ""
+        var sub = if (open) "Tap to talk again." else if (!allSet) if (SettingsStore(this).welcomed && SettingsStore(this).load().ready) "One permission is off. Tap to turn it on." else "Tap to finish the setup." else if (AssistService.held(this)) "Or hold the power button in any app" else "Say it in your own words."
         var icon = R.drawable.ic_parachute
         var says = "Talk to Parachute"
         var level = 0f
@@ -247,7 +247,8 @@ class MainActivity : Activity(), TaskRunner.Listener {
         statusRow.visibility = if (state is UiState.Error) View.INVISIBLE else View.VISIBLE
         heroTitle.text = title
         heroSub.text = sub
-        heroSub.visibility = if (sub.isEmpty()) View.GONE else View.VISIBLE
+        // Never gone: the box below must not jump each time the words change.
+        heroSub.visibility = if (sub.isEmpty()) View.INVISIBLE else View.VISIBLE
         heroButton.setImageResource(icon)
         val p = dp(this, if (icon == R.drawable.ic_stop) 16 else 12)
         heroButton.setPadding(p, p, p, p)
@@ -373,43 +374,51 @@ class MainActivity : Activity(), TaskRunner.Listener {
                 // Into the box, not straight to work: the user reads it, changes it, sends it.
                 addView(Kit.line(context, R.drawable.ic_l_wave, "“$idea”") { task.setText(idea); task.requestFocus(); task.setSelection(idea.length); Kit.scroller(recent)?.smoothScrollTo(0, 0) })
             }
-            for (run in runs) {
-                val more = details(run, newest = run === runs.first())
-                val row = recentRow(run) {
-                    Kit.morph(this)
-                    openRun = if (more.visibility == View.VISIBLE) 0L else run.optLong("at")
-                    more.visibility = if (more.visibility == View.VISIBLE) View.GONE else View.VISIBLE
-                }
-                addView(row)
-                addView(more)
-            }
+            for (run in runs) addView(recentRow(run, newest = run === runs.first()))
         })
     }
 
-    private fun recentRow(run: JSONObject, onOpen: () -> Unit): View {
+    /** One request. Closed: a line each for the request and its result. Open: both in full, "Run again", and for the last run its steps. */
+    private fun recentRow(run: JSONObject, newest: Boolean): View {
         val ok = run.optBoolean("ok")
         val stopped = run.optBoolean("stopped")
         val request = run.optString("task")
         val icon = if (ok) R.drawable.ic_l_ok else if (stopped) R.drawable.ic_l_minus else R.drawable.ic_l_alert
-        // One line here: the short form of a refusal (the open row has the whole sentence).
-        val what = Kit.humanResult(ok, stopped, run.optString("summary"), request, run.optString("text")).let { if (it.startsWith("Not done · you said no")) "Not done · you said no" else it }
-        val detail = listOfNotNull(Kit.ago(run.optLong("at"))?.replaceFirstChar { it.uppercase() }, what).joinToString(" · ")
+        val ago = Kit.ago(run.optLong("at"))?.replaceFirstChar { it.uppercase() }
+        val brief = Kit.humanResult(ok, stopped, run.optString("summary"), request, run.optString("text")).let { if (it.startsWith("Not done · you said no")) "Not done · you said no" else it }
+        // The whole sentence, also of a problem, whose short form is only its headline.
+        val whole = run.optString("text").trim().takeIf { !stopped && Problems.isLine(it) } ?: Kit.humanResult(ok, stopped, run.optString("summary"), request, run.optString("text"))
+        val more = actions(request, if (newest) TaskRunner.lines().filterNot { it.startsWith("timing ") } else emptyList())
         val again = Kit.iconButton(this, R.drawable.ic_l_replay, "Run again: $request", R.color.on_surface_variant) { AssistantService.task(this, request) }
-        return Kit.line(this, icon, request.replaceFirstChar { it.uppercase() }, detail, again,
-            iconTint = if (ok) R.color.ok else if (stopped) R.color.on_surface_variant else R.color.warn, onClick = onOpen).apply {
-            setPadding(paddingLeft, paddingTop, dp(context, 4), paddingBottom)
-            (findViewWithTag<TextView>("title"))?.apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
-            (findViewWithTag<TextView>("sub"))?.apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
+        val both = Kit.column(this)
+        lateinit var line: LinearLayout
+        fun show(open: Boolean) {
+            more.visibility = if (open) View.VISIBLE else View.GONE
+            again.visibility = if (open) View.GONE else View.VISIBLE
+            line.findViewWithTag<TextView>("title").maxLines = if (open) Int.MAX_VALUE else 1
+            line.findViewWithTag<TextView>("sub").apply {
+                maxLines = if (open) Int.MAX_VALUE else 1
+                text = listOfNotNull(ago, if (open) whole else brief).joinToString(" · ")
+            }
+            line.stateDescription = if (open) "Open" else "Closed"
         }
+        line = Kit.line(this, icon, request.replaceFirstChar { it.uppercase() }, brief, again, iconTint = if (ok) R.color.ok else if (stopped) R.color.on_surface_variant else R.color.warn) {
+            val open = more.visibility != View.VISIBLE
+            Kit.morph(Kit.scroller(recent) ?: recent)
+            openRun = if (open) run.optLong("at") else 0L
+            show(open)
+        }.apply { setPadding(paddingLeft, paddingTop, dp(context, 4), paddingBottom) }
+        for (tag in listOf("title", "sub")) line.findViewWithTag<TextView>(tag).ellipsize = TextUtils.TruncateAt.END
+        both.addView(line)
+        both.addView(more)
+        show(openRun != 0L && openRun == run.optLong("at"))
+        return both
     }
 
-    /** The open part of a Recent row: the whole request and result, "Run again", and for the last run its steps. */
-    private fun details(run: JSONObject, newest: Boolean): View = Kit.pad(this) {
-        val request = run.optString("task")
-        val said = run.optString("text").ifBlank { Kit.humanResult(run.optBoolean("ok"), run.optBoolean("stopped"), run.optString("summary"), request) }
-        val steps = if (newest) TaskRunner.lines().filterNot { it.startsWith("timing ") } else emptyList()
-        addView(Kit.text(context, request.replaceFirstChar { it.uppercase() }, 16f), Kit.lp(start = dp(context, 44)))
-        addView(Kit.soft(context, said).apply { setTextIsSelectable(true) }, Kit.lp(top = dp(context, 4), start = dp(context, 44)))
+    /** What an open row offers. */
+    private fun actions(request: String, steps: List<String>): View = Kit.column(this) {
+        setBackgroundColor(Kit.col(context, R.color.surface))
+        setPadding(dp(context, 60), 0, dp(context, 16), dp(context, 12))
         val log = Kit.text(context, steps.joinToString("\n"), 12f, R.color.on_surface_variant).apply { typeface = Typeface.MONOSPACE; setTextIsSelectable(true); visibility = View.GONE }
         addView(Kit.row(context) {
             addView(Kit.smallButton(context, "Run again", primary = false) { AssistantService.task(context, request) })
@@ -423,9 +432,8 @@ class MainActivity : Activity(), TaskRunner.Listener {
                     text = if (show) "Hide steps" else "Show steps"
                 }
             }, Kit.lp(Kit.WRAP, Kit.WRAP, start = dp(context, 4)))
-        }, Kit.lp(top = dp(context, 8), start = dp(context, 44)))
-        addView(log, Kit.lp(top = dp(context, 8), start = dp(context, 44)))
-        visibility = if (openRun != 0L && openRun == run.optLong("at")) View.VISIBLE else View.GONE
+        })
+        addView(log, Kit.lp(top = dp(context, 4)))
     }
 
     override fun onLine(line: String) = Unit
