@@ -374,7 +374,7 @@ fn build(
     sidebar.append(&nav_scroll);
     let foot = gtk::Label::builder()
         .label(format!(
-            "v{} · config.toml\nchanges apply live",
+            "v{} · config.toml\nsaved on every change",
             env!("CARGO_PKG_VERSION")
         ))
         .xalign(0.0)

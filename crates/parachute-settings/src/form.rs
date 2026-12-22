@@ -366,7 +366,7 @@ pub fn short(path: &std::path::Path) -> String {
 /// The command for the "Same from a terminal: ..." line at the foot of a page.
 pub fn cli_hint(page: &Page) -> Option<String> {
     match page.id {
-        "selftest" => return Some("parachute doctor".into()),
+        "selftest" => return Some("parachute demo (the self-test) · parachute doctor (the setup)".into()),
         "about" => return Some("parachute --help".into()),
         "launch" => return Some("parachute config path".into()),
         _ => {}

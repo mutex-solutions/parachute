@@ -291,17 +291,21 @@ BarWidget {
       // The payload: at rest under the cords, pulsing while Parachute listens,
       // circling under the dome while it thinks.
       Rectangle {
-        readonly property real r: root.listening ? 1.9 + 1.0 * root.breath : 1.9
+        // A question is a ring, not a dot: its shape differs from listening and
+        // thinking even without colour.
+        readonly property real r: root.asking ? 2.9 : (root.listening ? 1.9 + 1.0 * root.breath : 1.9)
         readonly property real angle: root.orbit * 2 * Math.PI
         readonly property real cx: root.phase === "thinking" ? 12 + 5 * Math.cos(angle) : 12
-        readonly property real cy: root.phase === "thinking" ? 18.8 + 2 * Math.sin(angle) : (root.listening ? 19.6 : 21.2)
+        readonly property real cy: root.phase === "thinking" ? 18.8 + 2 * Math.sin(angle) : (root.listening ? 19.6 : (root.asking ? 20.4 : 21.2))
         visible: frame.payload
         x: cx - r
         y: cy - r
         width: 2 * r
         height: 2 * r
         radius: r
-        color: root.paint
+        color: root.asking ? "transparent" : root.paint
+        border.width: root.asking ? 1.5 : 0
+        border.color: root.paint
       }
     }
   }

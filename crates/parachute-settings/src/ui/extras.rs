@@ -158,10 +158,16 @@ const SHORTCUTS: &[Shortcut] = &[
         fixed: "",
     },
     Shortcut {
-        title: "Approve / refuse",
-        when: "only while it asks",
+        title: "Start the plan / cancel",
+        when: "only while it shows a plan · Enter never approves an action",
         key: None,
         fixed: "RETURN / ESCAPE",
+    },
+    Shortcut {
+        title: "Refuse an action",
+        when: "while it asks · to approve, click the named button or say it",
+        key: None,
+        fixed: "ESCAPE",
     },
 ];
 

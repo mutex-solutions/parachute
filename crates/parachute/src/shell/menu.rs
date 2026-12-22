@@ -35,6 +35,9 @@ const ROWS: &[(&str, &str, Action)] = &[
     ("\u{f0156}", "Quit", Action::Quit),
 ];
 
+/// What the Talk row says while the assistant is open (the same action toggles it).
+const CLOSE_LABEL: &str = "Close the assistant";
+
 const DOCS_URL: &str = "https://github.com/mutex-solutions/parachute#readme";
 
 fn on_path(bin: &str) -> bool {
@@ -48,7 +51,12 @@ fn me() -> Command {
 
 /// Show the menu and return the chosen action. `None`: dismissed.
 fn pick() -> Result<Option<Action>> {
-    let by_label = |label: &str| ROWS.iter().find(|r| label.contains(r.1)).map(|r| r.2);
+    let by_label = |label: &str| {
+        if label.contains(CLOSE_LABEL) {
+            return Some(Action::Talk);
+        }
+        ROWS.iter().find(|r| label.contains(r.1)).map(|r| r.2)
+    };
     // The keys, as a hint beside the rows they belong to.
     let toggle = parachute_config::Config::load()
         .map(|c| c.get("keys.toggle"))
@@ -71,7 +79,13 @@ fn pick() -> Result<Option<Action>> {
         if std::env::var_os("OMARCHY_PATH").is_none() {
             cmd.env("OMARCHY_PATH", "/usr/share/omarchy");
         }
+        // With the assistant open, the first row closes it: say so.
+        let open = super::state::ask_pill().is_some();
         for (glyph, label, action) in ROWS {
+            let label = match action {
+                Action::Talk if open => CLOSE_LABEL,
+                _ => label,
+            };
             match hint(*action) {
                 "" => cmd.arg(format!("{glyph}\t{label}")),
                 h => cmd.arg(format!("{glyph}\t{label}\t{h}")),

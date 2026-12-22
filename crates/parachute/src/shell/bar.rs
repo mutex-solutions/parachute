@@ -3,7 +3,7 @@
 //! lines. With `--watch` it stays and prints a line on every change.
 
 use super::state::{self, State, Status};
-use parachute_config::{Config, Theme};
+use parachute_config::{Config, Rgb, Theme};
 use std::io::Write;
 
 /// The parachute glyph of Nerd Fonts (nf-md-parachute), which Omarchy's bar font has.
@@ -20,20 +20,55 @@ pub enum Format {
     Plain,
 }
 
+/// WCAG relative luminance of a colour.
+fn luminance(c: Rgb) -> f32 {
+    let lin = |v: u8| {
+        let v = f32::from(v) / 255.0;
+        if v <= 0.03928 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * lin(c.0) + 0.7152 * lin(c.1) + 0.0722 * lin(c.2)
+}
+
+/// WCAG contrast ratio of two colours, 1.0 to 21.0.
+fn contrast(a: Rgb, b: Rgb) -> f32 {
+    let (la, lb) = (luminance(a), luminance(b));
+    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+}
+
+/// `c`, pushed away from the bar's background until a small glyph reads on it (3:1). A pale
+/// amber on a light theme becomes a darker amber; a dark blue on a dark theme a lighter one.
+fn readable(c: Rgb, theme: &Theme) -> Rgb {
+    let away = if theme.dark {
+        Rgb(255, 255, 255)
+    } else {
+        Rgb(0, 0, 0)
+    };
+    let mut out = c;
+    for _ in 0..12 {
+        if contrast(out, theme.background) >= 3.0 {
+            break;
+        }
+        out = out.mix(away, 0.12);
+    }
+    out
+}
+
 /// The colour of the glyph in a state, from the theme. `None`: the bar's own text colour.
 fn colour(state: State, theme: &Theme) -> Option<String> {
-    Some(
-        match state {
-            State::Idle => return None,
-            State::Listening => theme.accent,
-            State::Thinking => theme.smoke()[1],
-            State::Working => theme.smoke()[2],
-            State::Asking => theme.yellow,
-            State::Done => theme.green,
-            State::Error => theme.red,
-        }
-        .hex(),
-    )
+    let c = match state {
+        State::Idle => return None,
+        State::Listening => theme.accent,
+        State::Thinking => theme.smoke()[1],
+        State::Working => theme.smoke()[2],
+        State::Asking => theme.yellow,
+        State::Done => theme.green,
+        State::Error => theme.red,
+    };
+    Some(readable(c, theme).hex())
 }
 
 fn headline(state: State) -> &'static str {
@@ -119,6 +154,27 @@ pub fn run(watch: bool, format: Format) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn state_colours_read_on_the_bar() {
+        // Catppuccin Latte: the theme's yellow is 1.7:1 on its background.
+        let latte = Theme::from_colors_toml(
+            "background = \"#eff1f5\"\nforeground = \"#4c4f69\"\ncolor3 = \"#df8e1d\"\n",
+            "catppuccin-latte",
+            true,
+        );
+        let pale = Rgb(229, 178, 107);
+        assert!(contrast(pale, latte.background) < 2.0);
+        assert!(contrast(readable(pale, &latte), latte.background) >= 3.0);
+        // A colour that already reads is left alone.
+        let dark = Theme::builtin(true);
+        assert_eq!(readable(Rgb(255, 255, 255), &dark), Rgb(255, 255, 255));
+        for state in [State::Listening, State::Asking, State::Done, State::Error] {
+            let hex = colour(state, &latte).unwrap();
+            let c = Rgb::parse(&hex).unwrap();
+            assert!(contrast(c, latte.background) >= 3.0, "{state:?} {hex}");
+        }
+    }
 
     #[test]
     fn waybar_line_is_json_with_class_and_markup() {
