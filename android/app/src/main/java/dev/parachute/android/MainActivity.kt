@@ -105,6 +105,20 @@ class MainActivity : Activity(), TaskRunner.Listener {
         current = this
     }
 
+    /** Looks at the setup state again every two seconds while the screen is in front. */
+    private val recheck = object : Runnable {
+        override fun run() {
+            if (isDestroyed) return
+            showSetup()
+            setup.postDelayed(this, 2000)
+        }
+    }
+
+    override fun onPause() {
+        setup.removeCallbacks(recheck)
+        super.onPause()
+    }
+
     private fun open(what: Class<out Activity>) = startActivity(Intent(this, what))
 
     /** The brand moment: a round window of live Drift with the canopy in its calm middle. It is the talk button. */
@@ -184,8 +198,9 @@ class MainActivity : Activity(), TaskRunner.Listener {
         super.onResume()
         task.clearFocus()
         showSetup()
-        // The system binds the accessibility service a moment after the app starts; look again.
-        setup.postDelayed({ if (!isDestroyed) showSetup() }, 1500)
+        // The system binds the accessibility service a moment after the app starts, and may rebind it: keep looking.
+        setup.removeCallbacks(recheck)
+        setup.postDelayed(recheck, 1500)
     }
 
     override fun onStop() {
