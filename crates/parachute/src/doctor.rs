@@ -116,10 +116,26 @@ fn accessibility(backend: &anyhow::Result<LinuxBackend>) -> Line {
         }
     };
     match b.windows() {
-        Ok(w) if w.is_empty() && hypr::detected() && hypr::clients().is_empty() => Line::ok(
-            "accessibility",
-            "AT-SPI bus reachable; no window is open right now",
-        ),
+        Ok(w) if w.is_empty() && hypr::detected() => {
+            let open: std::collections::BTreeSet<String> =
+                hypr::clients().into_iter().map(|c| c.class).collect();
+            if open.is_empty() {
+                Line::ok(
+                    "accessibility",
+                    "AT-SPI bus reachable; no window is open right now",
+                )
+            } else {
+                // Terminals and Omarchy's own Files and Calculator never show up there.
+                Line::ok(
+                    "accessibility",
+                    format!(
+                        "AT-SPI bus reachable; the open windows ({}) are not on it, which is normal for \
+                         terminals. `parachute demo` tests it with a real app",
+                        open.into_iter().take(4).collect::<Vec<_>>().join(", ")
+                    ),
+                )
+            }
+        }
         Ok(w) if w.is_empty() => Line::warn(
             "accessibility",
             "AT-SPI bus reachable, but no window is visible on it",
@@ -432,7 +448,13 @@ pub fn v1_url(base: &str, path: &str) -> String {
 }
 
 /// What the reply to `GET /v1/models` says about the endpoint and the chosen model.
-pub fn judge_models(status: u16, body: &str, model: &str) -> (Status, String, Option<String>) {
+/// `official` is true for the provider's own API, whose list is complete.
+pub fn judge_models(
+    status: u16,
+    body: &str,
+    model: &str,
+    official: bool,
+) -> (Status, String, Option<String>) {
     match status {
         200..=299 => {
             let listed: Vec<String> = serde_json::from_str::<serde_json::Value>(body)
@@ -446,11 +468,21 @@ pub fn judge_models(status: u16, body: &str, model: &str) -> (Status, String, Op
                 (Status::Ok, "answers; it does not list its models".into(), None)
             } else if listed.iter().any(|m| m == model) {
                 (Status::Ok, format!("answers and serves {model}"), None)
-            } else {
+            } else if official {
                 (
                     Status::Warn,
                     format!("answers, but {model} is not among its {} models", listed.len()),
-                    Some("check PARACHUTE_MODEL against the endpoint's model list".into()),
+                    Some("check PARACHUTE_MODEL against the provider's model list".into()),
+                )
+            } else {
+                // A gateway may list only some of what it serves, or under other names.
+                (
+                    Status::Ok,
+                    format!(
+                        "answers and accepts the key ({model} is not in its list of {}; gateways often list only a part)",
+                        listed.len()
+                    ),
+                    None,
                 )
             }
         }
@@ -504,7 +536,8 @@ fn model() -> Vec<Line> {
     };
     let endpoint = match get(&v1_url(&m.base_url, "models"), &headers) {
         Ok(r) => {
-            let (status, detail, fix) = judge_models(r.status, &r.body, &m.model);
+            let official = host.ends_with("api.anthropic.com") || host.ends_with("api.openai.com");
+            let (status, detail, fix) = judge_models(r.status, &r.body, &m.model, official);
             let mut l = Line::new("model endpoint", status, format!("{host} {detail}")).ms(r.ms);
             l.fix = fix;
             l
@@ -704,15 +737,17 @@ mod tests {
     #[test]
     fn the_model_list_reply_is_judged() {
         let body = r#"{"data":[{"id":"gpt-a"},{"id":"gpt-b"}]}"#;
-        assert_eq!(judge_models(200, body, "gpt-b").0, Status::Ok);
-        let (s, detail, fix) = judge_models(200, body, "gpt-z");
+        assert_eq!(judge_models(200, body, "gpt-b", true).0, Status::Ok);
+        let gateway = judge_models(200, body, "gpt-z", false);
+        assert_eq!((gateway.0, gateway.2), (Status::Ok, None));
+        let (s, detail, fix) = judge_models(200, body, "gpt-z", true);
         assert_eq!(s, Status::Warn);
         assert!(detail.contains("gpt-z") && detail.contains("2 models") && fix.is_some());
-        assert_eq!(judge_models(200, "not json", "m").0, Status::Ok);
-        assert_eq!(judge_models(401, "", "m").0, Status::Fail);
-        assert_eq!(judge_models(403, "", "m").0, Status::Fail);
-        assert_eq!(judge_models(404, "", "m").0, Status::Warn);
-        assert_eq!(judge_models(503, "", "m").0, Status::Warn);
+        assert_eq!(judge_models(200, "not json", "m", true).0, Status::Ok);
+        assert_eq!(judge_models(401, "", "m", true).0, Status::Fail);
+        assert_eq!(judge_models(403, "", "m", true).0, Status::Fail);
+        assert_eq!(judge_models(404, "", "m", true).0, Status::Warn);
+        assert_eq!(judge_models(503, "", "m", true).0, Status::Warn);
     }
 
     #[test]

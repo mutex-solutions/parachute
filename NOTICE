@@ -92,6 +92,32 @@ a step cut off by the token limit, and retrying a model call only while nothing 
 reply has run (src/freefall/brain/loop.py).
 
 -------------------------------------------------------------------------------
+DeskDive — https://github.com/lymvista/DeskDive
+
+Copyright (c) 2026 DeskDive contributors. MIT OR Apache-2.0 (used under MIT).
+install.sh follows scripts/install.sh for the download step: a base-URL
+override, strict parsing of SHA256SUMS (exactly one well-formed entry), the
+SHA256 check before anything is installed, staging in a temporary folder and an
+atomic move into place. The glibc-floor note in .github/workflows/release.yml
+follows its release.yml.
+
+-------------------------------------------------------------------------------
+computer-use-linux — https://github.com/agent-sh/computer-use-linux
+
+Copyright (c) 2026 Avi Fenesh. MIT License.
+Ideas used in install.sh: print every root command before running it, the udev
+rule for /dev/uinput, and ending the install with a doctor run.
+
+-------------------------------------------------------------------------------
+OpenPhoneUse (release workflow) — https://github.com/joungminsung/OpenPhoneUse
+
+Copyright (c) 2026 joungminsung. MIT License.
+.github/workflows/release.yml and android/app/build.gradle.kts follow its
+release signing flow: the keystore comes base64-encoded from a repository
+secret, is written to the runner's temporary folder, reaches Gradle through
+environment variables, and is deleted after the build.
+
+-------------------------------------------------------------------------------
 MIT License text (applies to the portions above, with the copyright lines
 given for each project):
 
