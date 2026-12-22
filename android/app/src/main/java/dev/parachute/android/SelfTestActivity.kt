@@ -67,14 +67,15 @@ class SelfTestActivity : Activity() {
         val root = Kit.screen(this, "Self-test")
         summary = Kit.soft(this, "Eight checks, about 15 seconds. No AI and no key are used: this tests the phone, the permissions and Parachute's own engine.")
         root.addView(summary, Kit.lp(start = dp(this, 16), end = dp(this, 16), bottom = dp(this, 12)))
+        // The button sits above the list, so it is in reach without scrolling.
+        start = Kit.filledButton(this, "Run the self-test") { run() }
+        root.addView(start, Kit.lp(bottom = dp(this, 16)))
         root.addView(Kit.group(this) {
             for ((i, c) in checks.withIndex()) addView(row(i + 1, c))
         })
         root.addView(Kit.group(this) {
             addView(Kit.navRow(context, R.drawable.ic_l_play, "Play the pill demo", "A fixed story with the real pill, no AI") { PillDemo.play(this@SelfTestActivity) })
         }, Kit.lp(top = dp(this, 12)))
-        start = Kit.filledButton(this, "Run the self-test") { run() }
-        root.addView(start, Kit.lp(top = dp(this, 20)))
         Kit.enter(root)
         if (intent?.getBooleanExtra("run", false) == true) root.post { run() }
     }
