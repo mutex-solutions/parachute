@@ -118,6 +118,15 @@ secret, is written to the runner's temporary folder, reaches Gradle through
 environment variables, and is deleted after the build.
 
 -------------------------------------------------------------------------------
+webgl-noise (https://github.com/ashima/webgl-noise, also stegu/webgl-noise)
+Copyright (C) 2011 Ashima Arts (Ian McEwan). Copyright (C) 2011-2016 Stefan
+Gustavson. MIT License.
+
+The 3D simplex noise function `snoise` in the Android smoke and edge-glow
+shaders (android/app/src/main/java/dev/parachute/android/ui/Smoke.kt), ported
+from GLSL to AGSL.
+
+-------------------------------------------------------------------------------
 MIT License text (applies to the portions above, with the copyright lines
 given for each project):
 
