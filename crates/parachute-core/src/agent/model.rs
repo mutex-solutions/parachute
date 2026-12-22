@@ -354,7 +354,7 @@ impl Model for HttpModel {
         match self.stream_once(system, messages, on_text, &mut got_text) {
             // One retry after a network blip, only while nothing of the reply has been used
             // (freefall's rule): a step that already ran must never run twice.
-            Err(e) if !got_text && !format!("{e:#}").contains("HTTP 4") => {
+            Err(e) if !got_text && !rejected(&e) => {
                 let mut reply = self.stream_once(system, messages, on_text, &mut got_text)?;
                 reply.ms = start.elapsed().as_millis() as u64;
                 Ok(reply)
@@ -362,6 +362,15 @@ impl Model for HttpModel {
             other => other,
         }
     }
+}
+
+/// True if the endpoint refused the request itself (an HTTP 4xx such as a wrong key or an unknown
+/// model), so the same call would fail again. "Too many requests" (429) and a request timeout (408)
+/// are passing states, like a 5xx or a network error: worth one more try, and no reason to give
+/// up on a model for good.
+fn rejected(e: &anyhow::Error) -> bool {
+    let text = format!("{e:#}");
+    text.contains("HTTP 4") && !text.contains("HTTP 429") && !text.contains("HTTP 408")
 }
 
 /// A faster model for the final "is it done?" check, for endpoints where one is known.
@@ -416,7 +425,7 @@ impl Model for Fallback {
         if !self.rejected.load(Ordering::Relaxed) {
             match self.first.complete(system, messages) {
                 Ok(r) => return Ok(r),
-                Err(e) if format!("{e:#}").contains("HTTP 4") => self.rejected.store(true, Ordering::Relaxed),
+                Err(e) if rejected(&e) => self.rejected.store(true, Ordering::Relaxed),
                 Err(_) => {}
             }
         }
@@ -464,6 +473,20 @@ mod tests {
         let f = Fallback::new(Box::new(Fixed("fast", true)), Box::new(Fixed("planner", false)));
         assert_eq!(f.complete("", &[]).unwrap().text, "planner");
         assert_eq!(f.name(), "planner");
+        assert!(rejected(&anyhow::anyhow!(
+            "model call failed: HTTP 404: no such model"
+        )));
+        for passing in [
+            "HTTP 429: slow down",
+            "HTTP 408: timeout",
+            "HTTP 503: busy",
+            "connection reset",
+        ] {
+            assert!(
+                !rejected(&anyhow::anyhow!("model call failed: {passing}")),
+                "{passing}"
+            );
+        }
         let f = Fallback::new(Box::new(Fixed("fast", false)), Box::new(Fixed("planner", false)));
         assert_eq!(f.complete("", &[]).unwrap().text, "fast");
         assert_eq!(

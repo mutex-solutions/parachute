@@ -1,0 +1,41 @@
+# Maintainer: Mutex Solutions <https://github.com/mutex-solutions>
+#
+# parachute-bin: the prebuilt Parachute binary from the GitHub release.
+# Not published yet. How to publish and update it: docs/releasing.md.
+# scripts/aur-update.sh sets pkgver and the checksums from a release's SHA256SUMS.
+pkgname=parachute-bin
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="An open, voice-triggered screen agent for Omarchy (Hyprland) and GNOME"
+arch=('x86_64' 'aarch64')
+url="https://github.com/mutex-solutions/parachute"
+license=('Apache-2.0')
+depends=('alsa-lib' 'at-spi2-core' 'gcc-libs' 'glibc')
+optdepends=('tmux: tasks in the terminal'
+            'chromium: web tasks (start it with --force-renderer-accessibility)')
+provides=('parachute')
+conflicts=('parachute')
+install=parachute-bin.install
+options=('!strip' '!debug')   # the release binary is stripped already
+source=('parachute-listen'
+        '70-parachute-uinput.rules')
+source_x86_64=("${url}/releases/download/v${pkgver}/parachute-${pkgver}-x86_64-linux.tar.gz")
+source_aarch64=("${url}/releases/download/v${pkgver}/parachute-${pkgver}-aarch64-linux.tar.gz")
+sha256sums=('SKIP'
+            'SKIP')
+sha256sums_x86_64=('SKIP')
+sha256sums_aarch64=('SKIP')
+
+package() {
+  install -Dm755 parachute-listen "${pkgdir}/usr/bin/parachute-listen"
+  install -Dm644 70-parachute-uinput.rules "${pkgdir}/usr/lib/udev/rules.d/70-parachute-uinput.rules"
+  install -dm755 "${pkgdir}/usr/lib/modules-load.d"
+  echo uinput > "${pkgdir}/usr/lib/modules-load.d/parachute.conf"
+
+  cd "parachute-${pkgver}-${CARCH}-linux"
+  install -Dm755 parachute "${pkgdir}/usr/bin/parachute"
+  install -Dm644 LICENSE "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+  install -Dm644 NOTICE "${pkgdir}/usr/share/licenses/${pkgname}/NOTICE"
+  install -Dm644 README.md "${pkgdir}/usr/share/doc/${pkgname}/README.md"
+  install -Dm644 docs/omarchy.md "${pkgdir}/usr/share/doc/${pkgname}/omarchy.md"
+}

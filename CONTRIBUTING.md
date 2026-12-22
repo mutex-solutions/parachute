@@ -6,7 +6,10 @@ Thanks for helping. Before you open a pull request:
 cargo fmt --all
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
+shellcheck -s sh install.sh scripts/*.sh android/build.sh    # when you touched a script
 ```
+
+`parachute doctor` and `parachute demo` check a desktop without a model; run them after changes to the Linux platform. Releases: `docs/releasing.md`.
 
 ## Where things go
 

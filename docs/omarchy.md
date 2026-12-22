@@ -43,6 +43,9 @@ All from the environment.
 | `PARACHUTE_MIC` | Microphone name or part of one (default: the default input, which PipeWire serves). |
 
 The model settings are the same as for `parachute run` (`PARACHUTE_API`, `PARACHUTE_MODEL`, ...).
+`parachute` also reads all of these from `~/.config/parachute/env` (plain `NAME=value`
+lines; the environment wins). `parachute doctor` checks the microphone, the speech
+server and the keys; `parachute demo` says one sentence aloud.
 
 Fixed phrases ("On it.", "Okay.") are cached in `~/.cache/parachute/tts`, so the
 acknowledgement plays within about 20 ms of the transcript.
@@ -52,8 +55,13 @@ delete, system-changing shell commands) are refused unless you add `--yes`.
 
 ## Key bindings
 
-Hyprland starts commands without your shell's environment, so put the settings in
-a small wrapper first. `~/.local/bin/parachute-listen`:
+`install.sh` sets all of this up when you say yes: the `parachute-listen` wrapper,
+the bindings in a file of their own (`~/.config/hypr/parachute.lua` on Omarchy,
+`parachute.conf` on plain Hyprland) and one line in your config that loads it.
+`install.sh --uninstall` takes them out again. To do it by hand:
+
+Hyprland starts commands without your shell's environment, so the bindings call a
+small wrapper that loads the settings first. `~/.local/bin/parachute-listen`:
 
 ```sh
 #!/bin/sh
@@ -69,7 +77,7 @@ exec parachute listen "$@"
 Omarchy's config is Lua (`~/.config/hypr/bindings.lua`). `o.bind_hold` is the
 helper Omarchy uses for push-to-talk dictation; it also runs the release when
 another key is let go first, or when the config reloads during the hold.
-Add this to your `bindings.lua` (Parachute does not edit it for you):
+Add this to your `bindings.lua` (the installer asks before it adds anything there):
 
 ```lua
 -- Hold to talk to Parachute; let go to run what you said.
