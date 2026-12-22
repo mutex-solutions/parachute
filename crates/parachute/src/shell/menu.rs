@@ -211,7 +211,10 @@ fn in_terminal(command: &str) -> Result<()> {
     ];
     for (bin, args) in tries {
         if on_path(bin) {
-            Command::new(bin).args(*args).arg(&hold).spawn()?;
+            parachute_config::store::command(bin)
+                .args(*args)
+                .arg(&hold)
+                .spawn()?;
             return Ok(());
         }
     }
@@ -242,7 +245,7 @@ pub fn act(action: Action) -> Result<()> {
             .iter()
             .find(|p| std::path::Path::new(p).exists());
             let target = local.map_or(DOCS_URL.to_string(), |p| (*p).to_string());
-            Command::new("xdg-open")
+            parachute_config::store::command("xdg-open")
                 .arg(target)
                 .spawn()
                 .context("cannot run xdg-open")?;

@@ -21,19 +21,33 @@ pub fn parse(text: &str) -> BTreeMap<String, String> {
         if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
             continue;
         }
-        let value = value.trim();
-        let value = if let Some(q) = value.strip_prefix('"') {
-            q.split('"').next().unwrap_or("")
-        } else if let Some(q) = value.strip_prefix('\'') {
-            q.split('\'').next().unwrap_or("")
-        } else {
-            value.split(" #").next().unwrap_or("").trim()
-        };
-        if !value.is_empty() {
-            out.insert(name.to_string(), value.to_string());
+        if let Some(value) = unquote(value).filter(|v| !v.is_empty()) {
+            out.insert(name.to_string(), value);
         }
     }
     out
+}
+
+/// A shell-style value: 'literal', "with \" escapes", or bare up to a ` #` comment.
+/// `None` without a closing quote.
+fn unquote(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    if let Some(rest) = raw.strip_prefix('\'') {
+        return rest.split_once('\'').map(|(v, _)| v.to_string());
+    }
+    if let Some(rest) = raw.strip_prefix('"') {
+        let mut out = String::new();
+        let mut chars = rest.chars();
+        while let Some(c) = chars.next() {
+            match c {
+                '"' => return Some(out),
+                '\\' => out.push(chars.next()?),
+                c => out.push(c),
+            }
+        }
+        return None;
+    }
+    raw.split(" #").next().map(|v| v.trim().to_string())
 }
 
 #[cfg(test)]
@@ -46,5 +60,10 @@ mod tests {
         assert_eq!(m.get("C").map(String::as_str), Some("x"));
         assert_eq!(m.get("E").map(String::as_str), Some("5"));
         assert_eq!(m.len(), 4);
+        let m = super::parse("A=\"say \\\"hi\\\" \\\\ there\"\nB=x#y\nC=\"open\nD='a b#c'  \n");
+        assert_eq!(m.get("A").map(String::as_str), Some(r#"say "hi" \ there"#));
+        assert_eq!(m.get("B").map(String::as_str), Some("x#y"));
+        assert_eq!(m.get("C"), None);
+        assert_eq!(m.get("D").map(String::as_str), Some("a b#c"));
     }
 }

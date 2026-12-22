@@ -3,6 +3,7 @@
 //! network checks are plain `GET`s.
 
 use crate::report::{self, Line, Status};
+use parachute_core::agent::decider::Jev;
 use parachute_core::agent::model::{Api, HttpModel};
 use parachute_linux::{LinuxBackend, hypr, input, terminal};
 use std::time::{Duration, Instant};
@@ -81,14 +82,18 @@ fn tilde(path: &std::path::Path) -> String {
 
 /// The older env file. Only a file that exists is worth a line: new setups have none.
 fn settings_file() -> Option<Line> {
-    let path = crate::envfile::path().filter(|p| p.exists())?;
+    let path = parachute_config::Paths::discover().legacy_env;
+    if !path.is_file() {
+        return None;
+    }
     let shown = tilde(&path);
+    let count = parachute_config::Config::load().map_or(0, |c| c.legacy_count());
     Some(Line::ok(
         "settings",
-        match crate::envfile::loaded_count() {
-            Some(1) => format!("{shown}, 1 setting read"),
-            Some(n) => format!("{shown}, {n} settings read"),
-            None => format!("{shown}, nothing new in it"),
+        match count {
+            0 => format!("{shown}, sets nothing"),
+            1 => format!("{shown}, 1 setting read"),
+            n => format!("{shown}, {n} settings read"),
         },
     ))
 }
@@ -550,15 +555,8 @@ fn model() -> Vec<Line> {
     };
     let host = host_of(&m.base_url).to_string();
     let settings = Line::ok("model", format!("{}{default}, {api} API.", m.model));
-    let headers = match m.api {
-        Api::Anthropic => vec![
-            ("x-api-key", m.key.clone()),
-            ("authorization", format!("Bearer {}", m.key)),
-            ("anthropic-version", "2023-06-01".to_string()),
-        ],
-        Api::OpenAi => vec![("authorization", format!("Bearer {}", m.key))],
-    };
-    let endpoint = match get(&v1_url(&m.base_url, "models"), &headers) {
+    let (url, headers) = m.models_request();
+    let endpoint = match get(&url, &headers) {
         Ok(r) => {
             let official = host.ends_with("api.anthropic.com") || host.ends_with("api.openai.com");
             let (status, detail, fix) = judge_models(r.status, &r.body, &m.model, official);
@@ -577,7 +575,10 @@ fn model() -> Vec<Line> {
 }
 
 fn typesafe() -> Line {
-    if env("TYPESAFE_API_KEY").is_none() {
+    if Jev::switched_off(env) {
+        return Line::skip("typesafe", "Switched off on the Checker page.");
+    }
+    if Jev::from_env().is_none() {
         return Line::skip("typesafe", "Off. Optional: it double-checks that a task is done.");
     }
     match get("https://api.typesafe.ai/", &[]) {

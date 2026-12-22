@@ -10,6 +10,7 @@ authors.workspace = true
 
 [dependencies]
 parachute-core = { path = "../parachute-core" }
+parachute-config = { path = "../parachute-config" }
 zbus = { version = "5", default-features = false, features = ["tokio"] }
 tokio = { version = "1", features = ["rt", "time", "macros"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }

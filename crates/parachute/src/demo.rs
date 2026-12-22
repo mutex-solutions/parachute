@@ -20,7 +20,7 @@ use parachute_linux::hypr_lua::Dispatch;
 use parachute_linux::{LinuxBackend, hypr, launch, terminal};
 use std::collections::BTreeSet;
 use std::io::{IsTerminal, Write};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 /// A step of the demo, for `--skip`.
@@ -388,7 +388,10 @@ fn read_active_window() -> Outcome {
 }
 
 fn tmux(args: &[&str]) -> Result<String> {
-    let out = Command::new("tmux").args(args).stdin(Stdio::null()).output()?;
+    let out = parachute_config::store::command("tmux")
+        .args(args)
+        .stdin(Stdio::null())
+        .output()?;
     if !out.status.success() {
         bail!(
             "tmux {}: {}",
