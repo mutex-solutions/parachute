@@ -65,7 +65,7 @@ class AssistantService : Service(), TaskRunner.Listener {
         val (title, text) = when (state) {
             is UiState.Listening -> "Listening" to mic
             is UiState.Heard -> "On it" to state.text
-            is UiState.Plan -> "Asking: shall I go ahead?" to state.summary
+            is UiState.Plan -> "Shall I start?" to state.summary
             is UiState.Approval -> "Asking: ${state.action.replaceFirst(Regex("^click "), "tap ")}?" to "Waiting for your answer · no answer means no"
             is UiState.Working -> (if (state.step.isBlank()) "Thinking" else "Working · ${state.step}") to (state.title + when (state.stepsDone) { 0 -> ""; 1 -> " · 1 step done"; else -> " · ${state.stepsDone} steps done" })
             is UiState.Done -> when {
@@ -81,7 +81,10 @@ class AssistantService : Service(), TaskRunner.Listener {
         val key = "$title\n$text"
         if (key != shownTitle && live === this && state !is UiState.Hidden && state !is UiState.ActingAt) {
             shownTitle = key
-            val n = notification(this, title.take(60), text.take(120), TaskRunner.running, approval)
+            // The refusal is named after the control ("Don't call"), as on the pill.
+            val control = (state as? UiState.Approval)?.action?.let { Regex("[\"“]([^\"”]{1,18})[\"”]").find(it)?.groupValues?.get(1) }
+            val refuse = if (control != null) "Don't ${control.lowercase()}" else "Don't do it"
+            val n = notification(this, title.take(60), text.take(120), TaskRunner.running, approval, refuse, state is UiState.Plan)
             shownNotification = n
             runCatching { getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, n) }
             ParachuteTile.refresh(this)
@@ -497,7 +500,9 @@ class AssistantService : Service(), TaskRunner.Listener {
          * Quiet and ongoing; a tap opens the app. Actions follow the state: working = Stop; a question =
          * Show, Don't (never a yes from the shade); otherwise Close.
          */
-        private fun notification(c: Context, title: String, text: String, working: Boolean, approval: Long?): Notification {
+        private fun notification(
+            c: Context, title: String, text: String, working: Boolean, approval: Long?, refuse: String = "Don't do it", plan: Boolean = false,
+        ): Notification {
             val open = PendingIntent.getActivity(c, 10, Intent(c, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
             fun service(code: Int, action: String, id: Long = 0) = PendingIntent.getService(
                 c, code, Intent(c, AssistantService::class.java).setAction(action).putExtra("id", id), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
@@ -508,7 +513,9 @@ class AssistantService : Service(), TaskRunner.Listener {
             fun action(label: String, intent: PendingIntent) = b.addAction(Notification.Action.Builder(null, label, intent).build())
             when {
                 // A risky step is never allowed from the shade: Show brings the question, or it is refused here.
-                approval != null -> { action("Show", open); action("Don't", service(13, ACTION_DENY, approval)) }
+                approval != null -> { action("Show", open); action(refuse, service(13, ACTION_DENY, approval)) }
+                // A waiting plan: Cancel refuses it (Stop does that); starting it is done on the pill or by voice.
+                plan -> { action("Cancel", service(12, ACTION_STOP)); action("Show", open) }
                 working -> { action("Stop", service(12, ACTION_STOP)); action("Show", open) }
                 else -> action("Close", service(11, ACTION_CLOSE))
             }

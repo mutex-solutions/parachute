@@ -337,7 +337,8 @@ class MainActivity : Activity(), TaskRunner.Listener {
                     iconTint = if (ok) R.color.ok else if (stopped) R.color.on_surface_variant else R.color.warn) { AssistantService.task(context, task) }.apply {
                     contentDescription = "Run again: $task"
                     (findViewWithTag<TextView>("title"))?.apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
-                    (findViewWithTag<TextView>("sub"))?.apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
+                    // At large text sizes one line holds too little of the result: allow two.
+                    (findViewWithTag<TextView>("sub"))?.apply { maxLines = if (resources.configuration.fontScale > 1.3f) 2 else 1; ellipsize = TextUtils.TruncateAt.END }
                 })
             }
         })
