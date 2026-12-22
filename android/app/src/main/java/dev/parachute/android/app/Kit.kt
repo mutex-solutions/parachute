@@ -152,8 +152,9 @@ object Kit {
             // 40 dp to the eye, 48 dp to the finger.
             minHeight = dp(c, 48)
             textSize = 14f
-            setPadding(dp(c, 16), 0, dp(c, 16), 0)
+            // The inset background brings its own padding, so the padding is set after it.
             background = android.graphics.drawable.InsetDrawable(pressable(c, bg, 20, fg), 0, dp(c, 4), 0, dp(c, 4))
+            setPadding(dp(c, 16), 0, dp(c, 16), 0)
         }
     }
 
@@ -362,7 +363,9 @@ object Kit {
         }
         scroll.setOnApplyWindowInsetsListener { v, insets ->
             val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout() or WindowInsets.Type.ime())
-            v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            // Edge to edge at the bottom: the list scrolls under the gesture bar and ends 24 dp above it.
+            v.setPadding(bars.left, bars.top, bars.right, 0)
+            column.setPadding(column.paddingLeft, column.paddingTop, column.paddingRight, bars.bottom + dp(a, 24))
             insets
         }
         a.setContentView(scroll)

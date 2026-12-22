@@ -177,7 +177,10 @@ object Overlay : UiBus.StateListener, OverlayHooks, Aura.Host {
         // 220 ms, so there is never a moment with Stop alone on the screen.
         if (!only && wasStopOnly) { comeBack(); wasStopOnly = false; touches.forEach { setTouchable(it, !away) }; pill?.rearm(); return }
         if (back != null) return
-        pill?.stopAway = moved
+        // A window needs a few frames to appear: the pill's own Stop goes only once the spare one is on the screen,
+        // so Stop is never missing (two for a moment is right, none is not).
+        if (moved && !wasStopOnly) { pill?.stopAway = false; main.postDelayed({ if (stopOnly && spare != null && back == null) pill?.stopAway = true }, 250) }
+        else pill?.stopAway = moved
         val stop = pill?.stopBounds()?.apply { offset(0, drop) }
         touches.forEach { setTouchable(it, !away && (!only || (!moved && stop != null && Rect.intersects(it.home, stop)))) }
         // Back from under the shade, an answer button is live only after a moment, like a card that just appeared.

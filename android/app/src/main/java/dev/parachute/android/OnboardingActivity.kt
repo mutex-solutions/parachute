@@ -55,6 +55,8 @@ class OnboardingActivity : Activity() {
     private var fields: List<EditText> = emptyList()
     private var status: Kit.Status? = null
     private var testing = false
+    /** The last test of the saved key failed. */
+    private var failed = false
     private var scrollToForm = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -204,11 +206,11 @@ class OnboardingActivity : Activity() {
         if (modelOpen && fields.size == 3) saveModel()
         steps.removeAllViews()
         extras.removeAllViews()
-        step(R.drawable.ic_l_mic, "Microphone", "So it can hear you, only while the pill is open", micOk(), "Allow") { askMic() }
-        step(R.drawable.ic_l_access, "Accessibility", "So it can read and tap the screen for you", accessOk(), "Turn on") { askAccess() }
+        step(R.drawable.ic_l_mic, "Microphone", "Only on while the pill is open", micOk(), "Allow") { askMic() }
+        step(R.drawable.ic_l_access, "Accessibility", "Reads and taps the screen for you", accessOk(), "Turn on") { askAccess() }
         if (!accessOk() && micOk()) steps.addView(Kit.soft(this, "In the list, tap “Parachute” and switch it on. You come back here by yourself. Greyed out? App info → ⋮ → Allow restricted settings.").apply { maxLines = 3 }, Kit.lp(start = dp(this, 16), end = dp(this, 16), bottom = dp(this, 12)))
         val saved = store.load().ready
-        step(R.drawable.ic_l_key, "Your AI key", if (saved) modelLine() + (if (modelOk()) "" else " · not tested yet") else "Paste a key from Anthropic or OpenAI. It stays on this phone.", modelOk(), if (modelOpen) "Close" else if (saved) "Test" else "Add") { toggleModel() }
+        step(R.drawable.ic_l_key, "Your AI key", if (saved) modelLine() + (if (modelOk()) "" else if (failed) " · not working yet" else " · not tested yet") else "Paste a key from Anthropic or OpenAI. It stays on this phone.", modelOk(), if (modelOpen) "Close" else if (saved) "Test" else "Add") { toggleModel() }
         if (modelOpen) modelForm()
         step(R.drawable.ic_l_assist, "Default assistant", "Hold the power button to talk", AssistService.held(this), "Set", optional = true) {
             startActivity(AssistService.settingsIntent())
@@ -263,12 +265,12 @@ class OnboardingActivity : Activity() {
         drawSegmented()
         form.addView(more)
         form.addView(Kit.row(this) {
-            addView(Kit.textButton(context, if (advanced) "Fewer options" else "More options") { saveModel(); advanced = !advanced; show() }.apply { setPadding(dp(context, 4), 0, dp(context, 12), 0); minHeight = dp(context, 44) })
+            addView(Kit.textButton(context, if (advanced) "Fewer options" else "More options") { saveModel(); advanced = !advanced; show() }.apply { setPadding(dp(context, 4), 0, dp(context, 12), 0); minHeight = dp(context, 48) })
             addView(View(context), Kit.lp(0, 1, 1f))
             addView(Kit.textButton(context, "Where do I get a key?") {
                 val url = if (api == "openai") "https://platform.openai.com/api-keys" else "https://console.anthropic.com/settings/keys"
                 runCatching { startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url))) }
-            }.apply { setPadding(dp(context, 12), 0, dp(context, 4), 0); minHeight = dp(context, 44) })
+            }.apply { setPadding(dp(context, 12), 0, dp(context, 4), 0); minHeight = dp(context, 48) })
         }, Kit.lp(top = dp(this, 4)))
         fields = listOf(key, model, base)
         status = Kit.Status(this).also { form.addView(it.view, Kit.lp(top = dp(this, 6))) }
@@ -321,6 +323,7 @@ class OnboardingActivity : Activity() {
                 if (isDestroyed) return@runOnUiThread
                 if (ModelTest.ok(text)) {
                     store.modelTested = true
+                    failed = false
                     Problems.remember(this, null)
                     modelOpen = false
                     show()
@@ -328,6 +331,7 @@ class OnboardingActivity : Activity() {
                 } else {
                     show()
                     store.modelTested = false
+                    failed = true
                     status?.bad(text)
                 }
             }

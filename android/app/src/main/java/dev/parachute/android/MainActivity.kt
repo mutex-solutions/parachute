@@ -336,7 +336,7 @@ class MainActivity : Activity(), TaskRunner.Listener {
             last.startsWith("NOT DONE") -> Kit.humanResult(false, false, why, text = last.substringAfter(":"))
             last.startsWith("DONE") -> Kit.humanResult(true, false, "", task, text = last.substringAfter(":"))
             last.startsWith("STOPPED") -> "Stopped"
-            else -> last
+            else -> last.removePrefix("task: ")
         }
     }
 
