@@ -432,9 +432,8 @@ fn run_task<P: parachute_core::agent::Platform>(
         println!("{}", serde_json::to_string_pretty(&out)?);
     } else {
         println!(
-            "{} {}\n{} model calls, {} in + {} out tokens, {:.1} s",
-            if out.ok { "DONE:" } else { "NOT DONE:" },
-            out.summary,
+            "{}\n{} model calls, {} in + {} out tokens, {:.1} s",
+            verdict_line(out.ok, &out.summary),
             out.model_calls,
             out.input_tokens,
             out.output_tokens,
@@ -762,5 +761,15 @@ fn log_outcome(task: &str, out: &parachute_core::agent::Outcome) {
         .open(dir.join("runs.jsonl"))
     {
         let _ = writeln!(f, "{line}");
+    }
+}
+
+/// The last line of a run: `DONE: summary`, or just `DONE` when the run ended without one
+/// (a confident early check ends it before the model writes a summary).
+fn verdict_line(ok: bool, summary: &str) -> String {
+    let verdict = if ok { "DONE" } else { "NOT DONE" };
+    match summary.trim() {
+        "" => verdict.to_string(),
+        text => format!("{verdict}: {text}"),
     }
 }

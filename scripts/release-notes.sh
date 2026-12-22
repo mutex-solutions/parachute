@@ -14,7 +14,7 @@ done
 cat <<NOTES
 ## Install
 
-**Omarchy and other Linux** (x86_64, glibc 2.35 or newer):
+**Omarchy and other Linux** (x86_64 or arm64, glibc 2.39 or newer):
 
 \`\`\`sh
 curl -fsSL https://raw.githubusercontent.com/$REPO/main/install.sh | sh

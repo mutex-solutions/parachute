@@ -222,7 +222,7 @@ uninstall() {
     elif [ -d "$CONFIG_DIR" ]; then
         note "kept $CONFIG_DIR (your settings and keys); --uninstall --purge removes it"
     fi
-    note 'packages the installer added (tmux, at-spi2-core, alsa-lib) were left installed'
+    note 'tmux, at-spi2-core and alsa-lib were not removed: other programs use them'
     say
     say 'Parachute is removed.'
 }
