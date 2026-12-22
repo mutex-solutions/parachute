@@ -15,6 +15,7 @@ use crate::stt::Stt;
 use crate::tts::{Sink, Tts, stream_pcm};
 use anyhow::{Context, Result, bail};
 use std::io::{Read, Write};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -32,6 +33,17 @@ fn private_dir() -> PathBuf {
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
         .unwrap_or_else(std::env::temp_dir);
     base.join("parachute")
+}
+
+/// Read a pipe to its end on its own thread.
+fn drain(pipe: Option<impl Read + Send + 'static>) -> std::thread::JoinHandle<String> {
+    std::thread::spawn(move || {
+        let mut out = Vec::new();
+        if let Some(mut pipe) = pipe {
+            let _ = pipe.read_to_end(&mut out);
+        }
+        String::from_utf8_lossy(&out).into_owned()
+    })
 }
 
 /// Kills the child when dropped, so a stopped answer does not keep talking.
@@ -145,9 +157,19 @@ impl Stt for CommandStt {
 
     fn transcribe(&self, samples: &[i16], rate: u32) -> Result<String> {
         let dir = private_dir();
-        std::fs::create_dir_all(&dir).with_context(|| format!("cannot create {}", dir.display()))?;
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&dir)
+            .with_context(|| format!("cannot create {}", dir.display()))?;
         let file = dir.join(format!("say-{}-{}.wav", std::process::id(), samples.len()));
-        std::fs::write(&file, pcm::wav_bytes(samples, rate))
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&file)
+            .and_then(|mut f| f.write_all(&pcm::wav_bytes(samples, rate)))
             .with_context(|| format!("cannot write {}", file.display()))?;
         let line = self.line(&file.to_string_lossy());
         let result = match Tool::of(&self.command) {
@@ -191,13 +213,9 @@ impl CommandStt {
             .spawn()
             .context("cannot start the speech-to-text command")?;
         let mut child = Reap(child);
-        // Read while it runs: a long answer would fill the pipe and stall the command.
-        let mut stdout = child.0.stdout.take().context("no output from the command")?;
-        let reader = std::thread::spawn(move || {
-            let mut out = Vec::new();
-            let _ = stdout.read_to_end(&mut out);
-            String::from_utf8_lossy(&out).into_owned()
-        });
+        // Read while it runs: a long answer or a long log would fill its pipe and stall it.
+        let reader = drain(child.0.stdout.take());
+        let log = drain(child.0.stderr.take());
         let start = Instant::now();
         loop {
             if child.0.try_wait()?.is_some() {
@@ -213,10 +231,7 @@ impl CommandStt {
         }
         let status = child.0.wait()?;
         if !status.success() {
-            let mut err = String::new();
-            if let Some(mut e) = child.0.stderr.take() {
-                let _ = e.read_to_string(&mut err);
-            }
+            let err = log.join().unwrap_or_default();
             let why = err.lines().last().unwrap_or("").trim().to_string();
             bail!("the speech-to-text command failed ({status}): {why}");
         }
@@ -328,6 +343,9 @@ mod tests {
             .transcribe(&[0; 16], 16000)
             .unwrap_err();
         assert!(format!("{err:#}").contains("broken"), "{err:#}");
+        // A tool that logs more than a pipe holds must not stall.
+        let noisy = CommandStt::new("head -c 300000 /dev/zero >&2; echo done #");
+        assert_eq!(noisy.transcribe(&[0; 16], 16000).unwrap(), "done");
         let mut slow = CommandStt::new("sleep 5 #");
         slow.timeout = Duration::from_millis(100);
         assert!(slow.transcribe(&[0; 16], 16000).is_err());

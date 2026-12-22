@@ -26,6 +26,8 @@ struct Page {
     provider: gtk::DropDown,
     model: gtk::Entry,
     model_hint: gtk::Label,
+    /// The saved key was typed for another provider: do not send it to this one unasked.
+    foreign_key: Cell<bool>,
     models: gtk::ListBox,
     pick: gtk::MenuButton,
     /// Counts the model list requests, so a late answer to an old one is dropped.
@@ -69,6 +71,7 @@ pub fn page(ctx: &Rc<Ctx>) -> gtk::Widget {
             .hexpand(true)
             .build(),
         model_hint: label(setup::NEED_KEY, "field-hint"),
+        foreign_key: Cell::new(false),
         models,
         pick: gtk::MenuButton::builder()
             .icon_name("pan-down-symbolic")
@@ -306,6 +309,9 @@ impl Page {
                 }
                 // Another provider has another address and other models; the key stays for
                 // someone who picked the wrong provider first.
+                // It is not sent there until they say so.
+                let has_key = !page.ctx.cfg.borrow().effective("secrets.api_key").0.is_empty();
+                page.foreign_key.set(has_key);
                 page.store("model.provider", provider.api());
                 page.store("model.base_url", "");
                 page.store("model.name", "");
@@ -355,6 +361,7 @@ impl Page {
             |t| t.trim().into(),
             |cfg| cfg.file_value("secrets.api_key").unwrap_or_default(),
             |page| {
+                page.foreign_key.set(false);
                 // Written out, so `auto` cannot mean something else later.
                 page.store("model.provider", page.chosen_provider().api());
                 page.ask_models();
@@ -405,6 +412,11 @@ impl Page {
         if self.last.borrow().as_ref() == Some(&endpoint) {
             return;
         }
+        if self.foreign_key.get() {
+            self.offer(&[]);
+            self.hint(setup::OTHER_KEY, true);
+            return;
+        }
         self.last.replace(Some(endpoint.clone()));
         let turn = self.asked.get() + 1;
         self.asked.set(turn);
@@ -417,6 +429,10 @@ impl Page {
         };
         if let Some(text) = missing {
             self.hint(text, false);
+            return;
+        }
+        if !setup::has_scheme(&endpoint.address) {
+            self.hint(setup::FIX_SCHEME, true);
             return;
         }
         self.hint("Looking for models …", false);
@@ -649,7 +665,8 @@ impl Page {
                 flush();
             }
             if page.model_hint.has_css_class("bad") {
-                // Maybe the server is up by now.
+                // Maybe the server is up by now, or the key is meant for this provider.
+                page.foreign_key.set(false);
                 page.last.take();
                 page.ask_models();
             }

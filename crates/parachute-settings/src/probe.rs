@@ -44,7 +44,19 @@ pub fn run(p: &Probe) -> Result<Vec<String>, String> {
         config.push_str(&format!("header = \"{}\"\n", clean(h)));
     }
     let mut child = Command::new("curl")
-        .args(["-sS", "-m", "8", "-K", "-", "-w", "\n%{http_code}"])
+        .args([
+            "-q",
+            "-g",
+            "-sS",
+            "--proto",
+            "=http,https",
+            "-m",
+            "8",
+            "-K",
+            "-",
+            "-w",
+            "\n%{http_code}",
+        ])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())

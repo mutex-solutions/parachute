@@ -133,7 +133,7 @@ default.
    before Parachute says so. Optional, recommended.
 
 Fields are saved as you type. **Save and test** tries every section with one tiny request
-and puts a tick, or what to fix, under each. The same test from a terminal:
+and shows a tick, or what to fix, beside each heading. The same test from a terminal:
 
 ```console
 $ parachute setup check

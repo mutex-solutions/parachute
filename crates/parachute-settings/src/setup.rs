@@ -17,6 +17,8 @@ pub const CHECKER_HELP: &str =
 pub const FIX_KEY: &str = "The key was refused. Check that you pasted the whole key.";
 pub const FIX_ADDRESS: &str = "No model list at this address. Check the address.";
 pub const FIX_NETWORK: &str = "No answer from this address. Check the address and your connection.";
+pub const FIX_SCHEME: &str = "Start the address with https:// (or http:// on your own network).";
+pub const OTHER_KEY: &str = "Paste the key for this provider. To use the key above, press Save and test.";
 pub const NEED_KEY: &str = "Enter your key to see the models";
 pub const NEED_ADDRESS: &str = "Enter the address to see the models";
 
@@ -137,6 +139,12 @@ impl Endpoint {
             key,
         }
     }
+}
+
+/// Whether an address says how to connect. Without it curl would send the key unencrypted.
+/// An empty address means the provider's own.
+pub fn has_scheme(address: &str) -> bool {
+    address.is_empty() || address.starts_with("https://") || address.starts_with("http://")
 }
 
 /// The ids in a `/v1/models` answer, in the server's order.
@@ -348,6 +356,12 @@ mod tests {
         assert_eq!(Anthropic.saved_address("https://api.anthropic.com/v1/"), "");
         assert_eq!(OpenAi.saved_address("https://api.openai.com/v1"), "");
         assert_eq!(Other.saved_address(" http://h:1/v1/ "), "http://h:1/v1");
+    }
+
+    #[test]
+    fn an_address_needs_a_scheme() {
+        assert!(has_scheme("") && has_scheme("https://a.b/v1") && has_scheme("http://localhost:1"));
+        assert!(!has_scheme("api.openai.com/v1") && !has_scheme("file:///etc/passwd"));
     }
 
     #[test]
