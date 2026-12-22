@@ -42,11 +42,14 @@
             </intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity>
-        <activity android:name=".SettingsActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
+        <activity android:name=".SettingsActivity" android:exported="false" android:enableOnBackInvokedCallback="true" android:windowSoftInputMode="adjustResize" />
         <activity android:name=".OnboardingActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
-        <activity android:name=".SelfTestActivity" android:exported="false" android:launchMode="singleTop" />
-        <activity android:name=".HelpActivity" android:exported="false" />
+        <activity android:name=".SelfTestActivity" android:exported="false" android:enableOnBackInvokedCallback="true" android:launchMode="singleTop" />
+        <activity android:name=".HelpActivity" android:exported="false" android:enableOnBackInvokedCallback="true" />
         <activity android:name=".PillMenuActivity" android:exported="false" android:theme="@style/Theme.Parachute.Sheet"
+            android:excludeFromRecents="true" android:taskAffinity="" android:launchMode="singleInstance" />
+        <!-- What a missing permission is for and how to turn it on: a sheet over whatever is in front. -->
+        <activity android:name=".PermissionActivity" android:exported="false" android:theme="@style/Theme.Parachute.Sheet"
             android:excludeFromRecents="true" android:taskAffinity="" android:launchMode="singleInstance" />
         <!--
           Opens the assistant and shows nothing itself: the launcher shortcut, the Quick Settings tile and the

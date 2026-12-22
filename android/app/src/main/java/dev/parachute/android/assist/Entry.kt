@@ -8,6 +8,7 @@ import android.content.pm.PackageManager
 import android.os.Bundle
 import com.phoneuse.service.PhoneUseAccessibilityService
 import dev.parachute.android.MainActivity
+import dev.parachute.android.PermissionActivity
 import dev.parachute.android.SettingsStore
 
 /** The one way every entry point opens the assistant, and the checks they share. */
@@ -36,7 +37,9 @@ class TalkActivity : Activity() {
         val source = intent?.getStringExtra(Entry.EXTRA_SOURCE) ?: intent?.action?.substringAfterLast('.')?.lowercase() ?: "shortcut"
         val settings = SettingsStore(this).load()
         when {
-            PhoneUseAccessibilityService.instance == null || !settings.ready -> {
+            // Set up, but the phone turned accessibility off again (an update, a crash): say so over the app in front.
+            PhoneUseAccessibilityService.instance == null && settings.ready -> { PermissionActivity.show(this, PermissionActivity.ACCESSIBILITY); finish() }
+            !settings.ready -> {
                 startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                 finish()
             }
@@ -49,7 +52,12 @@ class TalkActivity : Activity() {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) go("permission") else finish()
+        if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) go("permission")
+        else {
+            // Refused, now or earlier: never close in silence.
+            if (grantResults.isNotEmpty()) PermissionActivity.show(this, PermissionActivity.MICROPHONE)
+            finish()
+        }
     }
 
     private fun go(source: String) {

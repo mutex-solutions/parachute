@@ -206,6 +206,12 @@ object TaskRunner {
         if (problem != null) {
             line(problem)
             if (UiBus.current !is UiState.Hidden) UiBus.publish(UiState.Error(problem))
+            // A request that could not start is still a request: Home lists it, with the reason and "Run again".
+            if (task.isNotBlank()) {
+                val result = JSONObject().put("task", task).put("ok", false).put("stopped", false).put("summary", "").put("text", problem).put("at", System.currentTimeMillis())
+                runCatching { File(app.filesDir, "runs.jsonl").appendText(result.toString() + "\n") }
+                each { it.onResult(result) }
+            }
             return false
         }
         val id = nextId++
@@ -271,7 +277,7 @@ object TaskRunner {
         val spoken = problem?.let { "I could not finish. ${it.line}" } ?: words.spoken
         line(if (ok) "DONE: $text" else if (stopped) "STOPPED" else "NOT DONE: $text")
         if (!ok && !stopped && raw.trim() != text) line("why: ${raw.take(300)}")
-        AgentService.finish(app, spoken)
+        AgentService.finish(app, if (ok) "Done" else if (stopped) "Stopped" else "Not done", if (stopped) title else text)
         runningId = 0L
         // The pill: unless the user closed it meanwhile, it stays up with the result (Stop goes back to waiting).
         if (UiBus.current !is UiState.Hidden) {

@@ -30,14 +30,15 @@ import org.json.JSONObject
 
 /**
  * Home. The hero opens the assistant (the pill then stays on top of every app until it is closed) and mirrors what
- * the assistant is doing; under it, a box for a typed task, what is still to set up, the way to the self-test, the
- * settings and the help, and the last run with its log.
+ * the assistant is doing; under it, a box for a typed task, one offer to make the phone readier, the last requests
+ * with their results, and the way to the settings, the self-test and the help.
  */
 class MainActivity : Activity(), TaskRunner.Listener {
     private lateinit var aurora: Aurora
     private lateinit var heroButton: ImageView
     private lateinit var heroTitle: TextView
     private lateinit var heroSub: TextView
+    private lateinit var statusRow: View
     private lateinit var statusLine: TextView
     private lateinit var statusIcon: ImageView
     private lateinit var heroOrb: View
@@ -50,9 +51,10 @@ class MainActivity : Activity(), TaskRunner.Listener {
     private lateinit var recent: LinearLayout
     private lateinit var task: EditText
     private lateinit var setup: LinearLayout
-    private lateinit var lastRun: LinearLayout
-    private lateinit var lastSummary: TextView
-    private lateinit var log: TextView
+    /** What [setup] shows now, so it is drawn again only when that changes. */
+    private var offered = ""
+    /** The Recent row that is open, by its time. */
+    private var openRun = 0L
 
     private val states = UiBus.StateListener { showState(it) }
     private val sessionChanged = { runOnUiThread { showState(UiBus.current) } }
@@ -71,19 +73,20 @@ class MainActivity : Activity(), TaskRunner.Listener {
             addView(Kit.icon(context, R.drawable.ic_parachute, R.color.on_surface, 24).also { barViews.add(it) }, Kit.lp(dp(context, 24), dp(context, 24), start = dp(context, 20)))
             addView(Kit.text(context, "Parachute", 20f).also { barViews.add(it) }, Kit.lp(Kit.WRAP, Kit.WRAP, start = dp(context, 12)))
         }, actions = {
-            addView(Kit.iconButton(context, R.drawable.ic_l_info, "Help") { open(HelpActivity::class.java) }.also { barViews.add(it) })
+            addView(Kit.iconButton(context, R.drawable.ic_l_help, "Help") { open(HelpActivity::class.java) }.also { barViews.add(it) })
         })
         statusIcon = Kit.icon(this, R.drawable.ic_l_ok, R.color.ok, 20)
         statusLine = Kit.text(this, "", 14f, R.color.ok)
-        root.addView(Kit.row(this) {
+        statusRow = Kit.row(this) {
             minimumHeight = dp(context, 48)
             addView(statusIcon, Kit.lp(dp(context, 20), dp(context, 20), start = dp(context, 12), end = dp(context, 10)))
             addView(statusLine, Kit.lp(0, Kit.WRAP, 1f, end = dp(context, 12)))
             setOnClickListener {
-                if (!allSet) open(OnboardingActivity::class.java)
+                if (!allSet) fixSetup()
                 else if (standing?.where == dev.parachute.android.app.Problem.Where.MODEL) startActivity(Intent(context, SettingsActivity::class.java).putExtra("page", "model"))
             }
-        })
+        }
+        root.addView(statusRow)
         root.addView(hero(), Kit.lp(top = dp(this, 12)))
         root.addView(taskBox(), Kit.lp(top = dp(this, 20)))
         setup = Kit.column(this)
@@ -91,26 +94,13 @@ class MainActivity : Activity(), TaskRunner.Listener {
         recent = Kit.column(this)
         root.addView(recent)
         root.addView(Kit.group(this) {
-            addView(Kit.navRow(context, R.drawable.ic_l_model, "Settings", "AI key, voice, safety, look") { open(SettingsActivity::class.java) })
-            addView(Kit.navRow(context, R.drawable.ic_l_pulse, "Self-test", "Checks everything without AI") { open(SelfTestActivity::class.java) })
+            addView(Kit.navRow(context, R.drawable.ic_l_gear, "Settings", "AI key, voice, safety, appearance") { open(SettingsActivity::class.java) })
+            addView(Kit.navRow(context, R.drawable.ic_l_pulse, "Self-test", "Checks this phone, without AI") { open(SelfTestActivity::class.java) })
         }, Kit.lp(top = dp(this, 16)))
-        lastSummary = Kit.text(this, "", 14f)
-        log = Kit.text(this, "", 12f, R.color.on_surface_variant).apply { typeface = Typeface.MONOSPACE; setTextIsSelectable(true); visibility = View.GONE }
-        lastRun = Kit.card(this) {
-            addView(Kit.label(context, "Last run"))
-            addView(lastSummary, Kit.lp(top = dp(context, 8)))
-            addView(Kit.textButton(context, "Details") { log.visibility = if (log.visibility == View.GONE) View.VISIBLE else View.GONE }.apply { setPadding(0, 0, 0, 0); minHeight = dp(context, 40) }, Kit.lp(Kit.WRAP, Kit.WRAP))
-            addView(log)
-            visibility = View.GONE
-        }
-        root.addView(lastRun, Kit.lp(top = dp(this, 12)))
         root.isFocusableInTouchMode = true
         root.defaultFocusHighlightEnabled = false
         Kit.enter(root)
         Speaker.warm(this)
-        if (Build.VERSION.SDK_INT >= 33 && !granted(Manifest.permission.POST_NOTIFICATIONS) && savedInstanceState == null && store.welcomed) {
-            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIFY)
-        }
         current = this
     }
 
@@ -201,7 +191,6 @@ class MainActivity : Activity(), TaskRunner.Listener {
         TaskRunner.addListener(this)
         UiBus.addStateListener(states)
         AssistantService.onChanged.add(sessionChanged)
-        showLast()
         showRecent()
     }
 
@@ -235,63 +224,106 @@ class MainActivity : Activity(), TaskRunner.Listener {
         if (pillShown && !pillWasShown) (recent.rootView.findViewById<View>(android.R.id.content) as? android.view.ViewGroup)?.getChildAt(0)?.let { (it as? android.widget.ScrollView)?.smoothScrollTo(0, 0) }
         pillWasShown = pillShown
         val open = AssistantService.isOpen
-        var title = if (open) "Listening for you" else if (allSet) "Tap to talk, or hold the power button" else "Almost ready"
-        var sub = if (open) "The pill stays on top of your apps until you close it." else if (allSet) "" else "Tap to finish the setup. It takes a minute."
+        // Only a promise that holds: the power button opens Parachute only while it is the phone's assistant.
+        var title = if (open) "Parachute is open" else if (allSet) "Tap to talk" else "Almost ready"
+        var sub = if (open) "Tap to talk again. The pill stays over your apps until you close it." else if (!allSet) "Tap to finish the setup." else if (AssistService.held(this)) "Or hold the power button in any app" else ""
         var icon = R.drawable.ic_parachute
+        var says = "Talk to Parachute"
         var level = 0f
         var speed = 0.25f
         var intensity = if (open) 1f else 0.9f
         when (state) {
-            is UiState.Listening -> { title = state.partial.ifBlank { "Say what you need" }; sub = "Tap when you are done, or just stop talking."; level = state.level; intensity = 1f; speed = 0.5f }
+            is UiState.Listening -> { title = state.partial.ifBlank { "Say what you need" }; sub = "Tap when you are done, or just stop talking."; icon = R.drawable.ic_stop; says = "Done talking"; level = state.level; intensity = 1f; speed = 0.5f }
             is UiState.Heard -> { title = "“${state.text}”"; sub = "On it."; speed = 0.9f; intensity = 1f }
-            is UiState.Plan -> { title = "Here's the plan"; sub = state.summary }
-            is UiState.Working -> { title = state.title.ifBlank { "Working…" }; sub = state.step; icon = R.drawable.ic_stop; speed = 1.1f; intensity = 1f }
-            is UiState.Approval -> { title = "Waiting for you"; sub = state.action; icon = R.drawable.ic_stop }
-            is UiState.Done -> { title = if (state.ok) "Done" else "Not done"; sub = state.result }
+            is UiState.Plan -> { title = "Here is the plan"; sub = state.summary; icon = R.drawable.ic_stop; says = "Cancel the plan" }
+            is UiState.Working -> { title = state.title.ifBlank { "Working…" }; sub = state.step.ifBlank { "Thinking…" }; icon = R.drawable.ic_stop; speed = 1.1f; intensity = 1f }
+            is UiState.Approval -> { title = "Waiting for your answer on the pill"; sub = "No answer means no."; icon = R.drawable.ic_stop }
+            is UiState.Done -> { title = if (state.ok) "Done" else if (state.result.startsWith("Stopped")) "Stopped" else "Not done"; sub = state.result.trim().let { r -> if (r.trimEnd('.') == title) "" else r.removePrefix("Not done.").trim() } }
             is UiState.Error -> Problems.split(state.message).let { (head, rest) -> title = head; sub = rest }
             else -> Unit
         }
-        if (TaskRunner.running) { icon = R.drawable.ic_stop; speed = 1.1f; if (state !is UiState.Working && state !is UiState.Approval) { title = "Working…"; sub = TaskRunner.lines().lastOrNull().orEmpty() } }
+        if (TaskRunner.running) { icon = R.drawable.ic_stop; speed = 1.1f; if (state !is UiState.Plan) says = "Stop"; if (state !is UiState.Working && state !is UiState.Approval && state !is UiState.Plan) { title = "Working…"; sub = "" } }
+        // The pill and the big card already say it: a third copy between them is noise. The line keeps its place.
+        statusRow.visibility = if (state is UiState.Error) View.INVISIBLE else View.VISIBLE
         heroTitle.text = title
         heroSub.text = sub
         heroSub.visibility = if (sub.isEmpty()) View.GONE else View.VISIBLE
         heroButton.setImageResource(icon)
         val p = dp(this, if (icon == R.drawable.ic_stop) 16 else 12)
         heroButton.setPadding(p, p, p, p)
-        heroOrb.contentDescription = if (icon == R.drawable.ic_stop) "Stop" else "Talk to Parachute"
+        heroOrb.contentDescription = says
         aurora.level = level
         aurora.speed = speed
         aurora.intensity = intensity
     }
 
-    /** The status line says "Ready" or the one step that is missing (a tap leads to it); a hint offers the assistant role. */
+    /** The status line says "Ready" or the one step that is missing (a tap leads to it); under the box, one offer at a time. */
     private fun showSetup() {
-        setup.removeAllViews()
         val missing = ArrayList<String>()
-        if (!granted(Manifest.permission.RECORD_AUDIO)) missing.add("The microphone is not allowed")
+        if (!granted(Manifest.permission.RECORD_AUDIO)) missing.add("The microphone is off")
         if (PhoneUseAccessibilityService.instance == null) missing.add("Accessibility is off")
         if (!SettingsStore(this).load().ready) missing.add("No AI key yet")
         allSet = missing.isEmpty()
-        if (allSet && !AssistService.held(this)) {
-            setup.addView(Kit.group(this) {
-                addView(Kit.navRow(context, R.drawable.ic_l_assist, "Make Parachute your assistant", "Then holding the power button opens it anywhere") { startActivity(AssistService.settingsIntent()) })
-            }, Kit.lp(top = dp(this, 16)))
-        }
+        offer()
         // Everything is set up, but the last task ran into a wall (the key was refused, no connection): say that.
         standing = if (!allSet) null else if (!Problems.online(this)) Problems.noNetwork else Problems.last(this)?.takeIf { it.kind != dev.parachute.android.app.Problem.Kind.NO_NETWORK }
         val fine = allSet && standing == null
         val tone = if (fine) R.color.ok else R.color.warn
         statusLine.text = when {
-            fine -> "Ready · microphone, accessibility and AI key are set"
-            allSet -> standing?.title + (if (standing?.where == dev.parachute.android.app.Problem.Where.MODEL) ". Tap to fix." else ". " + standing?.fix)
-            else -> missing.first() + (if (missing.size > 1) " · ${missing.size - 1} more" else "") + ". Tap to fix."
+            fine -> "Ready"
+            allSet -> standing?.title + (if (standing?.where == dev.parachute.android.app.Problem.Where.MODEL) " · Tap to fix" else "")
+            else -> missing.first() + (if (missing.size > 1) " and ${missing.size - 1} more" else "") + " · Tap to fix"
         }
+        statusRow.isClickable = !allSet || standing?.where == dev.parachute.android.app.Problem.Where.MODEL
         // Green only on the mark; the words stay in the text colour (a warning keeps its colour, it is a call to act).
         statusLine.setTextColor(Kit.col(this, if (fine) R.color.on_surface else tone))
         statusIcon.setImageResource(if (fine) R.drawable.ic_l_ok else R.drawable.ic_l_alert)
         statusIcon.imageTintList = android.content.res.ColorStateList.valueOf(Kit.col(this, tone))
         showState(UiBus.current)
     }
+
+    /**
+     * What would make a ready phone better, one card at a time: the notifications (progress and Stop), then the
+     * power button. Asked for here, by a tap, and not by a system dialog that jumps up when the app opens. Drawn
+     * only when it changes, so a finger or TalkBack does not lose the card under it.
+     */
+    private fun offer() {
+        val notes = getSystemService(android.app.NotificationManager::class.java).areNotificationsEnabled()
+        val now = if (!allSet) "" else if (!notes) "notifications" else if (!AssistService.held(this)) "assistant" else ""
+        if (now == offered) return
+        offered = now
+        setup.removeAllViews()
+        val row = when (now) {
+            "notifications" -> Kit.navRow(this, R.drawable.ic_l_bell, "Turn on notifications", "See what it is doing and stop it from any app") { askNotifications() }
+            "assistant" -> Kit.navRow(this, R.drawable.ic_l_assist, "Open it with the power button", "Make Parachute your digital assistant") { runCatching { startActivity(AssistService.settingsIntent()) } }
+            else -> return
+        }
+        setup.addView(Kit.group(this) { addView(row) }, Kit.lp(top = dp(this, 16)))
+    }
+
+    private fun askNotifications() {
+        val settings = Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, packageName)
+        // Android shows its dialog only until it was refused twice; after that only the settings page helps.
+        val prefs = getSharedPreferences("app", MODE_PRIVATE)
+        if (Build.VERSION.SDK_INT >= 33 && (!prefs.getBoolean("asked_notify", false) || shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS))) {
+            prefs.edit().putBoolean("asked_notify", true).apply()
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIFY)
+        } else runCatching { startActivity(settings) }
+    }
+
+    /** One permission is off again: its own explanation. A phone that is not set up: the setup. */
+    private fun fixSetup() {
+        val mic = granted(Manifest.permission.RECORD_AUDIO)
+        val access = PhoneUseAccessibilityService.instance != null
+        val key = SettingsStore(this).load().ready
+        when {
+            key && mic && !access -> PermissionActivity.show(this, PermissionActivity.ACCESSIBILITY)
+            key && access && !mic -> askMicrophone()
+            else -> startActivity(Intent(this, OnboardingActivity::class.java).putExtra("step", if (mic && access) 3 else -1))
+        }
+    }
+
+    private fun askMicrophone() = requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_MIC)
 
     private fun granted(permission: String) = checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
 
@@ -300,8 +332,7 @@ class MainActivity : Activity(), TaskRunner.Listener {
         when {
             TaskRunner.running -> { dev.parachute.android.assist.PlanCheck.answer(false); TaskRunner.stop() }
             // Not set up yet: straight to the step that is missing, instead of an assistant that can only say so.
-            !allSet && AssistantService.testAudio == null -> startActivity(Intent(this, OnboardingActivity::class.java).putExtra("step", if (granted(Manifest.permission.RECORD_AUDIO) && PhoneUseAccessibilityService.instance != null) 3 else -1))
-            AssistantService.testAudio == null && !granted(Manifest.permission.RECORD_AUDIO) -> requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_MIC)
+            !allSet && AssistantService.testAudio == null -> fixSetup()
             AssistantService.isOpen -> UiBus.act(dev.parachute.android.ui.UiAction.TapToTalk)
             else -> AssistantService.open(this, "app")
         }
@@ -310,7 +341,9 @@ class MainActivity : Activity(), TaskRunner.Listener {
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         showSetup()
-        if (requestCode == REQ_MIC && grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) toggleAssistant()
+        if (requestCode != REQ_MIC || grantResults.isEmpty()) return
+        // Refused, now or for good (then Android shows no dialog at all): say what it is for and where it is.
+        if (grantResults[0] == PackageManager.PERMISSION_GRANTED) toggleAssistant() else PermissionActivity.show(this, PermissionActivity.MICROPHONE)
     }
 
     private fun runTyped() {
@@ -322,25 +355,11 @@ class MainActivity : Activity(), TaskRunner.Listener {
         AssistantService.task(this, text)
     }
 
-    private fun showLast() {
-        val lines = TaskRunner.lines()
-        log.text = lines.joinToString("\n")
-        val end = lines.lastOrNull { it.startsWith("DONE") || it.startsWith("NOT DONE") || it.startsWith("STOPPED") }
-        lastRun.visibility = if (lines.isEmpty()) View.GONE else View.VISIBLE
-        // "DONE: …" is the log's wording; here it is a sentence.
-        val last = end ?: lines.firstOrNull().orEmpty()
-        val task = lines.firstOrNull { it.startsWith("task: ") }?.removePrefix("task: ").orEmpty()
-        // The log's reason ("why: …") only tells how the run ended; the words shown are the core's sentence.
-        val why = lines.lastOrNull { it.startsWith("why: ") }?.removePrefix("why: ").orEmpty()
-        lastSummary.text = when {
-            last.startsWith("NOT DONE") -> Kit.humanResult(false, false, why, text = last.substringAfter(":"))
-            last.startsWith("DONE") -> Kit.humanResult(true, false, "", task, text = last.substringAfter(":"))
-            last.startsWith("STOPPED") -> "Stopped"
-            else -> last.removePrefix("task: ")
-        }
-    }
-
-    /** The last three different requests (files/runs.jsonl, written by TaskRunner) as rows: request, then time and result; a tap runs it again. */
+    /**
+     * The last three different requests (files/runs.jsonl, written by TaskRunner): request, then time and result. A
+     * tap opens the row with the whole result; only the round button and "Run again" run it, so a request like
+     * "Delete the alarm" cannot start by a stray tap. Without any run yet: three things to try.
+     */
     private fun showRecent() {
         recent.removeAllViews()
         // One row per request (its newest run), so asking the same thing three times does not fill the list with one line.
@@ -348,29 +367,68 @@ class MainActivity : Activity(), TaskRunner.Listener {
             java.io.File(filesDir, "runs.jsonl").readLines().takeLast(30).reversed().map { JSONObject(it) }
                 .distinctBy { it.optString("task").lowercase().filter { c -> c.isLetterOrDigit() } }.take(3)
         }.getOrDefault(emptyList())
-        if (runs.isEmpty()) return
-        recent.addView(Kit.label(this, "Recent"), Kit.lp(top = dp(this, 20), start = dp(this, 16), bottom = dp(this, 8)))
+        Kit.section(recent, if (runs.isEmpty()) "Try saying" else "Recent")
         recent.addView(Kit.group(this) {
+            if (runs.isEmpty()) for (idea in listOf("Set a timer for 5 minutes", "Turn on dark theme", "What is my battery level?")) {
+                // Into the box, not straight to work: the user reads it, changes it, sends it.
+                addView(Kit.line(context, R.drawable.ic_l_wave, "“$idea”") { task.setText(idea); task.requestFocus(); task.setSelection(idea.length); Kit.scroller(recent)?.smoothScrollTo(0, 0) })
+            }
             for (run in runs) {
-                val ok = run.optBoolean("ok")
-                val stopped = run.optBoolean("stopped")
-                val task = run.optString("task")
-                val icon = if (ok) R.drawable.ic_l_ok else if (stopped) R.drawable.ic_l_minus else R.drawable.ic_l_alert
-                // One line here: the short form of a refusal (the Last run card below has the whole sentence).
-                val what = Kit.humanResult(ok, stopped, run.optString("summary"), task, run.optString("text")).let { if (it.startsWith("Not done · you said no")) "Not done · you said no" else it }
-                val detail = listOfNotNull(Kit.ago(run.optLong("at")), what).joinToString(" · ")
-                addView(Kit.line(context, icon, task.replaceFirstChar { it.uppercase() }, detail, Kit.icon(context, R.drawable.ic_l_replay, R.color.on_surface_variant, 20),
-                    iconTint = if (ok) R.color.ok else if (stopped) R.color.on_surface_variant else R.color.warn) { AssistantService.task(context, task) }.apply {
-                    contentDescription = "Run again: $task"
-                    (findViewWithTag<TextView>("title"))?.apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
-                    // The result is what the row is for: it gets two lines, so an answer or a question is not cut.
-                    (findViewWithTag<TextView>("sub"))?.apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END }
-                })
+                val more = details(run, newest = run === runs.first())
+                val row = recentRow(run) {
+                    Kit.morph(this)
+                    openRun = if (more.visibility == View.VISIBLE) 0L else run.optLong("at")
+                    more.visibility = if (more.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+                }
+                addView(row)
+                addView(more)
             }
         })
     }
 
-    override fun onLine(line: String) = showLast()
+    private fun recentRow(run: JSONObject, onOpen: () -> Unit): View {
+        val ok = run.optBoolean("ok")
+        val stopped = run.optBoolean("stopped")
+        val request = run.optString("task")
+        val icon = if (ok) R.drawable.ic_l_ok else if (stopped) R.drawable.ic_l_minus else R.drawable.ic_l_alert
+        // One line here: the short form of a refusal (the open row has the whole sentence).
+        val what = Kit.humanResult(ok, stopped, run.optString("summary"), request, run.optString("text")).let { if (it.startsWith("Not done · you said no")) "Not done · you said no" else it }
+        val detail = listOfNotNull(Kit.ago(run.optLong("at"))?.replaceFirstChar { it.uppercase() }, what).joinToString(" · ")
+        val again = Kit.iconButton(this, R.drawable.ic_l_replay, "Run again: $request", R.color.on_surface_variant) { AssistantService.task(this, request) }
+        return Kit.line(this, icon, request.replaceFirstChar { it.uppercase() }, detail, again,
+            iconTint = if (ok) R.color.ok else if (stopped) R.color.on_surface_variant else R.color.warn, onClick = onOpen).apply {
+            setPadding(paddingLeft, paddingTop, dp(context, 4), paddingBottom)
+            (findViewWithTag<TextView>("title"))?.apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
+            (findViewWithTag<TextView>("sub"))?.apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
+        }
+    }
+
+    /** The open part of a Recent row: the whole request and result, "Run again", and for the last run its steps. */
+    private fun details(run: JSONObject, newest: Boolean): View = Kit.pad(this) {
+        val request = run.optString("task")
+        val said = run.optString("text").ifBlank { Kit.humanResult(run.optBoolean("ok"), run.optBoolean("stopped"), run.optString("summary"), request) }
+        val steps = if (newest) TaskRunner.lines().filterNot { it.startsWith("timing ") } else emptyList()
+        addView(Kit.text(context, request.replaceFirstChar { it.uppercase() }, 16f), Kit.lp(start = dp(context, 44)))
+        addView(Kit.soft(context, said).apply { setTextIsSelectable(true) }, Kit.lp(top = dp(context, 4), start = dp(context, 44)))
+        val log = Kit.text(context, steps.joinToString("\n"), 12f, R.color.on_surface_variant).apply { typeface = Typeface.MONOSPACE; setTextIsSelectable(true); visibility = View.GONE }
+        addView(Kit.row(context) {
+            addView(Kit.smallButton(context, "Run again", primary = false) { AssistantService.task(context, request) })
+            if (steps.size > 1) addView(Kit.textButton(context, "Show steps") {}.apply {
+                textSize = 14f
+                minHeight = dp(context, 48)
+                setPadding(dp(context, 16), 0, dp(context, 16), 0)
+                setOnClickListener {
+                    val show = log.visibility == View.GONE
+                    log.visibility = if (show) View.VISIBLE else View.GONE
+                    text = if (show) "Hide steps" else "Show steps"
+                }
+            }, Kit.lp(Kit.WRAP, Kit.WRAP, start = dp(context, 4)))
+        }, Kit.lp(top = dp(context, 8), start = dp(context, 44)))
+        addView(log, Kit.lp(top = dp(context, 8), start = dp(context, 44)))
+        visibility = if (openRun != 0L && openRun == run.optLong("at")) View.VISIBLE else View.GONE
+    }
+
+    override fun onLine(line: String) = Unit
 
     override fun onRunning(running: Boolean) {
         showState(UiBus.current)
@@ -378,7 +436,7 @@ class MainActivity : Activity(), TaskRunner.Listener {
         if (running) moveTaskToBack(true)
     }
 
-    override fun onResult(result: JSONObject) { showLast(); showRecent() }
+    override fun onResult(result: JSONObject) = showRecent()
 
     /** Test hook: type [text] and press Run. */
     fun runForTest(text: String) {

@@ -73,6 +73,12 @@ object Kit {
     /** A section label: 13 sp medium in the accent, sentence case. */
     fun label(c: Context, s: CharSequence) = text(c, s, 14f, R.color.primary, medium = true)
 
+    /** The label above a group, in line with the screen's title; TalkBack jumps from one to the next. [first]: right under the title. */
+    fun section(parent: LinearLayout, s: CharSequence, first: Boolean = false) {
+        val c = parent.context
+        parent.addView(label(c, s).apply { isAccessibilityHeading = true }, lp(top = dp(c, if (first) 0 else 24), start = dp(c, 8), end = dp(c, 8), bottom = dp(c, 8)))
+    }
+
     /** Supporting text: 14 sp in on_surface at 86 %. */
     fun soft(c: Context, s: CharSequence, sizeSp: Float = 14f) = text(c, s, sizeSp).apply { setTextColor(alpha(col(c, R.color.on_surface), 0.86f)) }
 
@@ -207,7 +213,7 @@ object Kit {
             isSingleLine = true
             textSize = 16f
             setTextColor(col(c, R.color.on_surface))
-            setHintTextColor(alpha(col(c, R.color.on_surface), 0.45f))
+            setHintTextColor(alpha(col(c, R.color.on_surface), 0.6f))
             inputType = if (secret) InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
             else InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
             typeface = Typeface.DEFAULT // A password field would otherwise show its hint in monospace.
@@ -274,7 +280,20 @@ object Kit {
     /** Title, an optional line under it, and a switch. The whole row toggles. */
     fun switchRow(c: Context, titleText: String, sub: String?, checked: Boolean, icon: Int? = null, onChange: (Boolean) -> Unit): LinearLayout {
         val sw = Toggle(c).apply { isChecked = checked; this.onChange = onChange }
-        return line(c, icon, titleText, sub, sw) { sw.performClick() }
+        // To TalkBack and the keyboard the row is one switch, not a button with an unnamed one inside.
+        sw.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        sw.isFocusable = false
+        return line(c, icon, titleText, sub, sw) { sw.performClick() }.apply {
+            accessibilityDelegate = object : View.AccessibilityDelegate() {
+                override fun onInitializeAccessibilityNodeInfo(host: View, info: android.view.accessibility.AccessibilityNodeInfo) {
+                    super.onInitializeAccessibilityNodeInfo(host, info)
+                    info.className = "android.widget.Switch"
+                    info.isCheckable = true
+                    @Suppress("DEPRECATION")
+                    info.isChecked = sw.isChecked
+                }
+            }
+        }
     }
 
     /** A row that leads somewhere. */
@@ -287,9 +306,10 @@ object Kit {
             val on = id == now
             v.setBackgroundColor(if (on) col(c, R.color.primary_container) else 0)
             v.setTextColor(col(c, if (on) R.color.on_primary_container else R.color.on_surface))
+            v.isSelected = on
         }
         return row(c) {
-            background = round(0, dp(c, 20).toFloat(), dp(c, 1), col(c, R.color.outline))
+            background = round(0, dp(c, 24).toFloat(), dp(c, 1), col(c, R.color.outline))
             clipToOutline = true
             showDividers = LinearLayout.SHOW_DIVIDER_MIDDLE
             dividerDrawable = GradientDrawable().apply { setSize(dp(c, 1), 1); setColor(col(c, R.color.outline)) }
@@ -300,7 +320,7 @@ object Kit {
                     setOnClickListener { paint(id); onSelect(id) }
                 }
                 cells.add(id to v)
-                addView(v, lp(0, dp(c, 40), 1f))
+                addView(v, lp(0, dp(c, 48), 1f))
             }
             paint(selected)
         }
@@ -351,7 +371,7 @@ object Kit {
             // its bar below the pill while the pill is shown, so the arrow can always be reached.
             if (back) addView(pillSpace(a))
             addView(bar)
-            if (titleText != null) addView(display(a, titleText), lp(top = dp(a, 4), start = dp(a, 24), end = dp(a, 24), bottom = dp(a, 16)))
+            if (titleText != null) addView(display(a, titleText).apply { isAccessibilityHeading = true }, lp(top = dp(a, 4), start = dp(a, 24), end = dp(a, 24), bottom = dp(a, 16)))
             addView(content)
         }
         val scroll = ScrollView(a).apply {
@@ -383,7 +403,14 @@ object Kit {
         }
     }
 
-    /** True when the phone's "Remove animations" is on, or the app's own switch. */
+    /** Fades between two layouts of [parent] (a row opens or closes). Call it before the change. */
+    fun morph(parent: ViewGroup) {
+        if (!reduceMotion(parent.context)) android.transition.TransitionManager.beginDelayedTransition(parent, android.transition.AutoTransition().setDuration(180).setOrdering(android.transition.TransitionSet.ORDERING_TOGETHER))
+    }
+
+    /** The scroller of the screen [content] belongs to ([screen]). */
+    fun scroller(content: View): ScrollView? = generateSequence(content.parent) { it.parent }.filterIsInstance<ScrollView>().firstOrNull()
+
     /**
      * A run's result as one line for a list: [text] is the core's sentence for the person (`Outcome::user_text`),
      * [summary] the log's words, which only tell here how a run ended. Runs saved by an older version have no [text];
@@ -431,6 +458,7 @@ object Kit {
         }
     }
 
+    /** True when the phone's "Remove animations" is on, or the app's own switch. */
     fun reduceMotion(c: Context, settings: AppSettings? = null): Boolean =
         settings?.reduceMotion == true || !ValueAnimator.areAnimatorsEnabled() ||
             Settings.Global.getFloat(c.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
