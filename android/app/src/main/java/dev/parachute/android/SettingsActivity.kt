@@ -12,7 +12,8 @@ import dev.parachute.android.assist.AssistService
 import kotlin.concurrent.thread
 
 /**
- * Settings: the model, the checker, voice and turn detection, plan-check, the look, and the ways in.
+ * Settings (LAB/design/spec.md §6.3): model (with plan-check), checker, voice and turn detection, safety, look,
+ * calling Parachute, self-test and help.
  * Everything is saved when the screen is left (and before a model test). Keys are shown as dots and stored sealed
  * ([SettingsStore]).
  */
@@ -43,6 +44,8 @@ class SettingsActivity : Activity() {
             status = Kit.body(context, "").apply { setTextIsSelectable(true) }
             addView(status, Kit.lp(top = dp(context, 12)))
             addView(Kit.tonalButton(context, "Test the model", R.drawable.ic_play) { test() }, Kit.lp(Kit.WRAP, Kit.WRAP, top = dp(context, 6)))
+            addView(Kit.divider(context))
+            addView(Kit.switchRow(context, "Check the plan with me first", "Parachute says its plan in a sentence and waits for your yes.", s.planCheck) { s = s.copy(planCheck = it) })
         }
         section(root, "CHECKER") {
             addView(Kit.body(context, "After the work, a second look decides whether the task is really done."))
@@ -52,17 +55,26 @@ class SettingsActivity : Activity() {
         section(root, "VOICE") {
             addView(Kit.switchRow(context, "Speak answers", "Says “On it” and the result out loud.", s.speak) { s = s.copy(speak = it) })
             addView(Kit.switchRow(context, "Keep listening", "After a task, listen for the next request without a tap.", s.keepListening) { s = s.copy(keepListening = it) })
-            addView(Kit.text(context, "Turn detection", 16f), Kit.lp(top = dp(context, 12)))
+            addView(Kit.switchRow(context, "Barge-in", "Talking while Parachute speaks stops its speech.", s.bargeIn) { s = s.copy(bargeIn = it) })
+            addView(Kit.divider(context))
+            addView(Kit.text(context, "Turn detection", 15f, medium = true))
             val hint = Kit.body(context, turnHint(s.turn))
             addView(Kit.segmented(context, TurnPreset.values().map { it.id to it.label }, s.turn) { s = s.copy(turn = it); hint.text = turnHint(it) }, Kit.lp(top = dp(context, 10)))
             addView(hint, Kit.lp(top = dp(context, 8)))
+            addView(Kit.divider(context))
+            addView(Kit.text(context, "Microphone", 15f, medium = true))
+            addView(dev.parachute.android.app.MicMeter(context), Kit.lp(top = dp(context, 10)))
             elevenKey = Kit.field(this, "ElevenLabs key", s.elevenKey, "none: the phone's own speech", secret = true, helper = "Optional. Scribe listens and Flash speaks instead of the phone's engines.")
         }
-        section(root, "PLAN CHECK") {
-            addView(Kit.switchRow(context, "Ask before starting", "Parachute says its plan in a sentence and waits for your yes. Risky steps always ask, with or without this.", s.planCheck) { s = s.copy(planCheck = it) })
+        section(root, "SAFETY") {
+            addView(Kit.text(context, "Always asks first", 15f, medium = true))
+            addView(Kit.text(context, "Sending, posting, paying, buying, deleting, calling and installing wait for your Allow on the pill. No answer means no.", 13f, R.color.on_surface_variant), Kit.lp(top = dp(context, 4)))
+            addView(Kit.divider(context))
+            addView(Kit.text(context, "Stop", 15f, medium = true))
+            addView(Kit.text(context, "The red button on the pill, Stop in the notification, or the tile. Back does not stop: it belongs to the app underneath.", 13f, R.color.on_surface_variant), Kit.lp(top = dp(context, 4)))
         }
         section(root, "LOOK") {
-            addView(Kit.text(context, "Theme", 16f))
+            addView(Kit.text(context, "Theme", 15f, medium = true))
             addView(Kit.segmented(context, listOf("system" to "System", "light" to "Light", "dark" to "Dark"), s.theme) {
                 s = s.copy(theme = it)
                 save()
@@ -72,7 +84,7 @@ class SettingsActivity : Activity() {
             addView(Kit.switchRow(context, "Reduce motion", "A still gradient and a steady glow. Also follows the phone's “Remove animations”.", s.reduceMotion) { s = s.copy(reduceMotion = it) }, Kit.lp(top = dp(context, 8)))
         }
         assistant = Kit.body(this, "")
-        section(root, "WAYS IN", pad = 8) {
+        section(root, "CALLING PARACHUTE", pad = 8) {
             addView(Kit.navRow(context, R.drawable.ic_assistant, "Digital assistant", "Long-press power or swipe from a corner to open Parachute.") { startActivity(AssistService.settingsIntent()) })
             addView(assistant, Kit.lp(start = dp(context, 72), bottom = dp(context, 8)))
             addView(Kit.navRow(context, R.drawable.ic_accessibility, "Accessibility service", "Needed to see and tap. Turn it off to take all access away.") { startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)) })

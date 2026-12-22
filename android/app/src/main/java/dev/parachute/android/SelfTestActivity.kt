@@ -32,8 +32,10 @@ import kotlin.math.abs
  * says in plain words what works and what does not.
  *
  * 1. the Rust core loads, 2. the accessibility service is on, 3. the microphone opens and gives sound,
- * 4. the phone speaks, 5. the phone hears words, 6. a fixed program runs through the core's "do" request:
- * open Settings, wait for its screen, go Home (the same path a real task takes, without a model deciding).
+ * 4. the phone speaks, 5. the phone hears words, 6. the core reads the screen (node count), 7. a fixed program
+ * runs through the core's "do" request: open Settings, wait for its screen, go Home (the same path a real task
+ * takes, without a model deciding), 8. the ways in (assistant role). The model is not part of this test; Settings
+ * has "Test the model" for that.
  */
 class SelfTestActivity : Activity() {
     private enum class Mark { WAITING, RUNNING, PASS, WARN, FAIL }
@@ -56,10 +58,12 @@ class SelfTestActivity : Activity() {
             Check("Microphone", "Opens and gives sound.", ::microphone),
             Check("Speaking", "The phone says a short line.", ::speaking),
             Check("Hearing", "Say a few words when this step runs.", ::hearing),
+            Check("Screen reading", "Reads the screen through the core.", ::reading),
             Check("Screen control", "Opens Settings, waits for it, goes Home.", ::program),
+            Check("Ways in", "The assistant role and the tile.", ::waysIn),
         )
         val root = Kit.screen(this, "Self-test")
-        summary = Kit.body(this, "Six checks, about 30 seconds. No AI and no key are used: this tests the phone, the permissions and Parachute's own engine.").apply { textSize = 16f }
+        summary = Kit.body(this, "Eight checks, about 30 seconds. No AI and no key are used (the model is skipped): this tests the phone, the permissions and Parachute's own engine.").apply { textSize = 16f }
         root.addView(summary, Kit.lp(start = dp(this, 8), end = dp(this, 8), bottom = dp(this, 16)))
         root.addView(Kit.card(this, padDp = 8) {
             for ((i, c) in checks.withIndex()) addView(row(i + 1, c))
@@ -206,7 +210,7 @@ class SelfTestActivity : Activity() {
         main.post {
             voice = VoiceInput(this, { state, text ->
                 when (state) {
-                    VoiceInput.State.LISTENING -> main.post { mark(4, Mark.RUNNING, if (text == "Listening…") "Listening: say a few words now…" else "Hearing: $text") }
+                    VoiceInput.State.LISTENING -> main.post { mark(HEARING, Mark.RUNNING, if (text == "Listening…") "Listening: say a few words now…" else "Hearing: $text") }
                     VoiceInput.State.ERROR -> {
                         result = if (text.startsWith("Didn't")) Mark.WARN to "The recognizer works, but heard no words. Run again and speak."
                         else Mark.FAIL to text
@@ -223,6 +227,22 @@ class SelfTestActivity : Activity() {
         main.post { voice?.cancel() }
         return result
     }
+
+    /** The core's "tree" request: the screen as the agent would see it. Passes when it has nodes. */
+    private fun reading(): Pair<Mark, String> {
+        if (PhoneUseAccessibilityService.instance == null) return Mark.FAIL to "Needs the accessibility service."
+        val t0 = SystemClock.uptimeMillis()
+        val reply = JSONObject(Core.nativeRun(AndroidHost.shared, JSONObject().put("op", "tree").put("limit", 300).toString()))
+        if (!reply.optBoolean("ok")) return Mark.FAIL to "Could not read the screen: ${why(reply)}"
+        val lines = reply.optString("view").lines().count { it.isNotBlank() }
+        return if (lines > 1) Mark.PASS to "Read $lines lines of this screen in ${SystemClock.uptimeMillis() - t0} ms."
+        else Mark.WARN to "The screen read came back empty."
+    }
+
+    /** Not required, so never a failure: says how Parachute can be opened from outside the app. */
+    private fun waysIn(): Pair<Mark, String> =
+        if (dev.parachute.android.assist.AssistService.held(this)) Mark.PASS to "Parachute is the phone's digital assistant: hold power or swipe from a corner."
+        else Mark.WARN to "Another app is the digital assistant. Use the tile or the app, or choose Parachute in Settings."
 
     /** A fixed program through the core's "do" request: no model decides anything. */
     private fun program(): Pair<Mark, String> {
@@ -243,6 +263,8 @@ class SelfTestActivity : Activity() {
         (reply.optJSONObject("failure")?.toString() ?: reply.optString("error", "unknown")).take(160)
 
     private companion object {
+        /** The row of the hearing check, which shows live what it hears. */
+        const val HEARING = 4
         const val OPEN_SETTINGS = """{"version":1,"steps":[{"open":"com.android.settings"},
             {"wait_until":{"test":{"window":"com.android.settings"},"timeout_ms":8000,"stable_ms":300}}],
             "goal":{"window":"com.android.settings"}}"""

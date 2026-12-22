@@ -37,6 +37,8 @@ class MainActivity : Activity(), TaskRunner.Listener {
     private lateinit var heroButton: ImageView
     private lateinit var heroTitle: TextView
     private lateinit var heroSub: TextView
+    private lateinit var statusLine: TextView
+    private lateinit var recent: LinearLayout
     private lateinit var task: EditText
     private lateinit var setup: LinearLayout
     private lateinit var lastRun: LinearLayout
@@ -56,8 +58,13 @@ class MainActivity : Activity(), TaskRunner.Listener {
         val root = Kit.screen(this, null, back = false, leading = {
             addView(Kit.icon(context, R.drawable.ic_parachute, R.color.on_surface, 24), Kit.lp(dp(context, 24), dp(context, 24), start = dp(context, 20)))
             addView(Kit.text(context, "Parachute", 20f, medium = true), Kit.lp(Kit.WRAP, Kit.WRAP, start = dp(context, 10)))
+        }, actions = {
+            statusLine = Kit.text(context, "", 13f, R.color.ok, medium = true).apply {
+                setPadding(dp(context, 12), dp(context, 6), dp(context, 12), dp(context, 6))
+            }
+            addView(statusLine, Kit.lp(Kit.WRAP, Kit.WRAP, end = dp(context, 16)))
         })
-        root.addView(hero(), Kit.lp(Kit.MATCH, dp(this, 320)))
+        root.addView(hero(), Kit.lp(Kit.MATCH, dp(this, 288)))
         root.addView(taskBox(), Kit.lp(top = dp(this, 12)))
         setup = Kit.column(this)
         root.addView(setup)
@@ -66,10 +73,12 @@ class MainActivity : Activity(), TaskRunner.Listener {
             addView(Kit.navRow(context, R.drawable.ic_settings, "Settings", "Model, checker, voice, turn detection, look") { open(SettingsActivity::class.java) })
             addView(Kit.navRow(context, R.drawable.ic_help, "Help", "What to say, how to open and stop Parachute") { open(HelpActivity::class.java) })
         }, Kit.lp(top = dp(this, 12)))
-        lastSummary = Kit.text(this, "", 15f)
+        recent = Kit.column(this)
+        root.addView(recent)
+        lastSummary = Kit.text(this, "", 14f)
         log = Kit.text(this, "", 12f, R.color.on_surface_variant).apply { typeface = Typeface.MONOSPACE; setTextIsSelectable(true); visibility = View.GONE }
         lastRun = Kit.card(this) {
-            addView(Kit.label(context, "LAST RUN"))
+            addView(Kit.label(context, "LAST RUN, STEP BY STEP"))
             addView(lastSummary, Kit.lp(top = dp(context, 8)))
             addView(Kit.textButton(context, "Show the log") { log.visibility = if (log.visibility == View.GONE) View.VISIBLE else View.GONE }.apply { setPadding(0, 0, 0, 0); minHeight = dp(context, 40) }, Kit.lp(Kit.WRAP, Kit.WRAP))
             addView(log)
@@ -90,11 +99,11 @@ class MainActivity : Activity(), TaskRunner.Listener {
     private fun hero(): View {
         aurora = Aurora(this)
         heroButton = ImageView(this).apply {
-            setImageResource(R.drawable.ic_mic)
+            setImageResource(R.drawable.ic_parachute)
             imageTintList = android.content.res.ColorStateList.valueOf(Kit.col(context, R.color.bg))
-            val p = dp(context, 30)
+            val p = dp(context, 22)
             setPadding(p, p, p, p)
-            background = Kit.pressable(context, Kit.col(context, R.color.on_surface), 48, Kit.col(context, R.color.bg))
+            background = Kit.pressable(context, Kit.col(context, R.color.on_surface), 40, Kit.col(context, R.color.bg))
             elevation = dp(context, 6).toFloat()
             contentDescription = "Talk to Parachute"
             setOnClickListener { toggleAssistant() }
@@ -109,8 +118,8 @@ class MainActivity : Activity(), TaskRunner.Listener {
             addView(View(context).apply { setBackgroundColor(Kit.alpha(Kit.col(context, R.color.surface), 0.22f)) }, FrameLayout.LayoutParams(Kit.MATCH, Kit.MATCH))
             addView(Kit.column(context) {
                 gravity = Gravity.CENTER_HORIZONTAL
-                addView(heroButton, LinearLayout.LayoutParams(dp(context, 96), dp(context, 96)))
-                addView(heroTitle, Kit.lp(top = dp(context, 22)))
+                addView(heroButton, LinearLayout.LayoutParams(dp(context, 80), dp(context, 80)))
+                addView(heroTitle, Kit.lp(top = dp(context, 18)))
                 addView(heroSub, Kit.lp(top = dp(context, 6)))
             }, FrameLayout.LayoutParams(Kit.MATCH, Kit.WRAP, Gravity.CENTER).apply { setMargins(dp(context, 28), 0, dp(context, 28), 0) })
         }
@@ -119,7 +128,7 @@ class MainActivity : Activity(), TaskRunner.Listener {
     /** "Or type it": a pill-shaped box with a send button. */
     private fun taskBox(): View {
         task = EditText(this).apply {
-            hint = "Or type what you want done"
+            hint = "Type instead"
             textSize = 16f
             background = null
             maxLines = 4
@@ -157,6 +166,7 @@ class MainActivity : Activity(), TaskRunner.Listener {
         UiBus.addStateListener(states)
         AssistantService.onChanged.add(sessionChanged)
         showLast()
+        showRecent()
     }
 
     override fun onResume() {
@@ -184,7 +194,7 @@ class MainActivity : Activity(), TaskRunner.Listener {
         var title = if (open) "Ready" else "Talk to Parachute"
         var sub = if (open) "The pill stays on top of your apps. Tap to talk, or just speak."
         else "Tap, long-press the power button, or use the tile. It stays on top until you close it."
-        var icon = R.drawable.ic_mic
+        var icon = R.drawable.ic_parachute
         var level = 0f
         var speed = 0.25f
         var intensity = if (open) 0.85f else 0.7f
@@ -202,6 +212,8 @@ class MainActivity : Activity(), TaskRunner.Listener {
         heroTitle.text = title
         heroSub.text = sub
         heroButton.setImageResource(icon)
+        val p = dp(this, if (icon == R.drawable.ic_stop) 26 else 22)
+        heroButton.setPadding(p, p, p, p)
         heroButton.contentDescription = if (icon == R.drawable.ic_stop) "Stop" else "Talk to Parachute"
         aurora.level = level
         aurora.speed = speed
@@ -226,6 +238,10 @@ class MainActivity : Activity(), TaskRunner.Listener {
                 addView(Kit.navRow(context, R.drawable.ic_assistant, "Make Parachute your assistant", "Then a long press on the power button opens it anywhere.") { startActivity(AssistService.settingsIntent()) })
             }, Kit.lp(top = dp(this, 12)))
         }
+        statusLine.text = if (missing.isEmpty()) "●  Ready" else "●  Setup needed"
+        val tone = Kit.col(this, if (missing.isEmpty()) R.color.ok else R.color.warn)
+        statusLine.setTextColor(tone)
+        statusLine.background = Kit.round(Kit.alpha(tone, 0.12f), dp(this, 16).toFloat())
         showState(UiBus.current)
     }
 
@@ -264,6 +280,35 @@ class MainActivity : Activity(), TaskRunner.Listener {
         lastSummary.text = end ?: lines.firstOrNull().orEmpty()
     }
 
+    /** The last runs (files/runs.jsonl, written by TaskRunner) as cards: result and request; a tap runs it again. */
+    private fun showRecent() {
+        recent.removeAllViews()
+        val runs = runCatching { java.io.File(filesDir, "runs.jsonl").readLines().takeLast(3).reversed().map { JSONObject(it) } }.getOrDefault(emptyList())
+        if (runs.isEmpty()) return
+        recent.addView(Kit.label(this, "RECENT"), Kit.lp(top = dp(this, 20), start = dp(this, 20), bottom = dp(this, 8)))
+        recent.addView(Kit.card(this, padDp = 8) {
+            for (run in runs) {
+                val ok = run.optBoolean("ok")
+                val stopped = run.optBoolean("stopped")
+                val task = run.optString("task")
+                addView(Kit.row(context) {
+                    minimumHeight = dp(context, 64)
+                    setPadding(dp(context, 12), dp(context, 10), dp(context, 12), dp(context, 10))
+                    background = Kit.pressable(context, 0, 16)
+                    addView(Kit.badge(context, if (ok) R.drawable.ic_check else if (stopped) R.drawable.ic_stop else R.drawable.ic_warn, 36,
+                        R.color.surface_high, if (ok) R.color.ok else if (stopped) R.color.on_surface_variant else R.color.warn))
+                    addView(Kit.column(context) {
+                        addView(Kit.text(context, task, 15f, medium = true).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
+                        addView(Kit.text(context, if (stopped) "Stopped" else run.optString("summary"), 13f, R.color.on_surface_variant).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END }, Kit.lp(top = dp(context, 2)))
+                    }, Kit.lp(0, Kit.WRAP, 1f, start = dp(context, 14), end = dp(context, 8)))
+                    addView(Kit.icon(context, R.drawable.ic_replay, R.color.on_surface_variant, 20))
+                    contentDescription = "Run again: $task"
+                    setOnClickListener { AssistantService.task(context, task) }
+                })
+            }
+        })
+    }
+
     override fun onLine(line: String) = showLast()
 
     override fun onRunning(running: Boolean) {
@@ -272,7 +317,7 @@ class MainActivity : Activity(), TaskRunner.Listener {
         if (running) moveTaskToBack(true)
     }
 
-    override fun onResult(result: JSONObject) = showLast()
+    override fun onResult(result: JSONObject) { showLast(); showRecent() }
 
     /** Test hook: type [text] and press Run. */
     fun runForTest(text: String) {

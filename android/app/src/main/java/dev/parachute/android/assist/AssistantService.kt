@@ -55,8 +55,29 @@ class AssistantService : Service(), TaskRunner.Listener {
     private var lastActivityAt = 0L
     private var opened = false
     private var prewarmedAt = -PREWARM_EVERY_MS
+    private var bargeInOn = true
 
     private val actions = UiBus.ActionListener { onAction(it) }
+
+    /** The notification says what the pill says. */
+    private val states = UiBus.StateListener { state ->
+        val title = when (state) {
+            is UiState.Listening -> "Listening"
+            is UiState.Heard -> "On it"
+            is UiState.Plan -> "Waiting for your answer"
+            is UiState.Approval -> "Waiting for your answer"
+            is UiState.Working -> "Working: ${state.title}".take(60)
+            is UiState.Done -> if (state.ok) "Done" else "Not done"
+            is UiState.Error -> "Something is missing"
+            else -> "Ready"
+        }
+        if (title != shownTitle && live === this && state !is UiState.Hidden && state !is UiState.ActingAt) {
+            shownTitle = title
+            runCatching { getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification(this, title, TaskRunner.running)) }
+            ParachuteTile.refresh(this)
+        }
+    }
+    private var shownTitle = ""
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -64,6 +85,7 @@ class AssistantService : Service(), TaskRunner.Listener {
         super.onCreate()
         voice = VoiceInput(this, ::onVoiceState, ::onHeard, ::onLevel)
         UiBus.addActionListener(actions)
+        UiBus.addStateListener(states)
         TaskRunner.addListener(this)
         Speaker.warm(this)
         live = this
@@ -74,6 +96,7 @@ class AssistantService : Service(), TaskRunner.Listener {
         foreground()
         when (intent?.action) {
             ACTION_CLOSE -> { dismiss(); return START_NOT_STICKY }
+            ACTION_STOP -> { TaskRunner.stop(); return START_NOT_STICKY }
             ACTION_TASK -> {
                 open(listen = false)
                 intent.getStringExtra(EXTRA_TEXT)?.let { startTask(it, null) }
@@ -89,6 +112,7 @@ class AssistantService : Service(), TaskRunner.Listener {
 
     override fun onDestroy() {
         UiBus.removeActionListener(actions)
+        UiBus.removeStateListener(states)
         TaskRunner.removeListener(this)
         voice.cancel()
         main.removeCallbacksAndMessages(null)
@@ -109,7 +133,7 @@ class AssistantService : Service(), TaskRunner.Listener {
                 granted() -> ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
                 else -> ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
             }
-            startForeground(NOTIFICATION_ID, notification(this), type)
+            startForeground(NOTIFICATION_ID, notification(this, shownTitle.ifEmpty { "Ready" }, TaskRunner.running), type)
         } catch (e: Exception) {
             Log.w(TAG, "foreground refused: ${e.javaClass.simpleName}")
         }
@@ -129,6 +153,11 @@ class AssistantService : Service(), TaskRunner.Listener {
     /** Opens the microphone for one request. [quietMs]: keep what the pill shows for this long unless speech starts. */
     private fun listen(quietMs: Long = 0) {
         if (busy()) return
+        if (!bargeInOn && Speaker.speaking != null && !PlanCheck.pending) {
+            // Barge-in is off: the microphone opens when Parachute has finished speaking.
+            main.postDelayed({ if (live === this && !voice.listening) listen(quietMs) }, 300)
+            return
+        }
         val audio = testAudio
         testAudio = null
         if (audio == null && !granted()) {
@@ -145,7 +174,9 @@ class AssistantService : Service(), TaskRunner.Listener {
             prewarmedAt = now
             TaskRunner.prewarm(this)
         }
-        voice.start(SettingsStore(this).load(), audio)
+        val settings = SettingsStore(this).load()
+        bargeInOn = settings.bargeIn
+        voice.start(settings, audio)
     }
 
     /** A task is acting: the microphone stays closed, except for the yes or no to a plan. */
@@ -178,6 +209,7 @@ class AssistantService : Service(), TaskRunner.Listener {
      */
     private fun bargeIn(words: String) {
         val line = Speaker.speaking ?: return
+        if (!bargeInOn) return
         if (Echo.isEcho(words, line)) return
         Log.i(TAG, "barge-in: speech stops")
         Speaker.stop()
@@ -262,6 +294,9 @@ class AssistantService : Service(), TaskRunner.Listener {
     }
 
     override fun onRunning(running: Boolean) {
+        shownTitle = "" // The Stop action comes and goes with the task: draw the notification again.
+        states.onState(UiBus.current)
+        ParachuteTile.refresh(this)
         if (running) {
             voice.cancel()
             return
@@ -324,6 +359,7 @@ class AssistantService : Service(), TaskRunner.Listener {
         private const val NOTIFICATION_ID = 3
         const val ACTION_OPEN = "dev.parachute.android.assist.OPEN"
         const val ACTION_CLOSE = "dev.parachute.android.assist.CLOSE"
+        const val ACTION_STOP = "dev.parachute.android.assist.STOP"
         const val ACTION_TASK = "dev.parachute.android.assist.TASK"
         const val EXTRA_SOURCE = "source"
         const val EXTRA_TEXT = "text"
@@ -386,17 +422,18 @@ class AssistantService : Service(), TaskRunner.Listener {
             },
         )
 
-        /** Quiet and ongoing: says that Parachute is open, opens the app on tap, and closes the session. */
-        private fun notification(c: Context): Notification {
+        /** Quiet and ongoing: the state as its title, opens the app on tap; actions Stop (while working) and Close. */
+        private fun notification(c: Context, title: String, working: Boolean): Notification {
             val open = PendingIntent.getActivity(c, 10, Intent(c, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
-            val close = PendingIntent.getService(
-                c, 11, Intent(c, AssistantService::class.java).setAction(ACTION_CLOSE), PendingIntent.FLAG_IMMUTABLE,
+            fun service(code: Int, action: String) = PendingIntent.getService(
+                c, code, Intent(c, AssistantService::class.java).setAction(action), PendingIntent.FLAG_IMMUTABLE,
             )
-            return Notification.Builder(c, CHANNEL).setSmallIcon(R.drawable.ic_parachute)
-                .setContentTitle("Parachute is open").setContentText("Listening for your next request. Tap Close to dismiss.")
+            val b = Notification.Builder(c, CHANNEL).setSmallIcon(R.drawable.ic_parachute_small)
+                .setContentTitle(title).setContentText("Parachute is open. Close it to turn the microphone off.")
                 .setOngoing(true).setOnlyAlertOnce(true).setContentIntent(open)
-                .addAction(Notification.Action.Builder(null, "Close", close).build())
-                .build()
+            if (working) b.addAction(Notification.Action.Builder(null, "Stop", service(12, ACTION_STOP)).build())
+            b.addAction(Notification.Action.Builder(null, "Close", service(11, ACTION_CLOSE)).build())
+            return b.build()
         }
     }
 }

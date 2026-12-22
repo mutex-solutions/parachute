@@ -1,8 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- A parachute: canopy, lines and load. Drawn for this project. -->
+<!-- The canopy, Parachute's mark (LAB/design/spec.md §1.1): dome, three scallops, four cords, payload. Drawn for this project. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
-    <path android:fillColor="#FFFFFFFF" android:pathData="M12,2C6.5,2 2,6 2,11h20C22,6 17.5,2 12,2z" />
-    <path android:strokeColor="#FFFFFFFF" android:strokeWidth="1.2" android:pathData="M2.5,11L11,19M21.5,11L13,19M12,11L12,19" />
-    <path android:fillColor="#FFFFFFFF" android:pathData="M10.5,18.5h3v3.5h-3z" />
+    <path android:strokeColor="#FFFFFFFF" android:strokeWidth="1.75" android:strokeLineCap="round" android:strokeLineJoin="round"
+        android:pathData="M3.6,11.4C3.6,6.4 7.4,3 12,3C16.6,3 20.4,6.4 20.4,11.4M3.6,11.4Q6.4,9.3 9.2,11.4Q12,9.3 14.8,11.4Q17.6,9.3 20.4,11.4M3.6,11.4L12,20M20.4,11.4L12,20" />
+    <path android:strokeColor="#FFFFFFFF" android:strokeAlpha="0.55" android:strokeWidth="1.2" android:strokeLineCap="round"
+        android:pathData="M9.2,11.4L12,20M14.8,11.4L12,20" />
+    <path android:fillColor="#FFFFFFFF" android:pathData="M12,20.6m-1.7,0a1.7,1.7 0 1,0 3.4,0a1.7,1.7 0 1,0 -3.4,0" />
 </vector>

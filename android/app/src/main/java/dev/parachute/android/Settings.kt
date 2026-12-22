@@ -26,6 +26,8 @@ data class AppSettings(
     val turn: String = "normal",
     /** After a task, keep listening for the next request without a tap. */
     val keepListening: Boolean = true,
+    /** Talking while Parachute speaks stops its speech. */
+    val bargeIn: Boolean = true,
     /** Plan-check mode: say the plan and wait for yes before acting. */
     val planCheck: Boolean = false,
     /** "system", "light" or "dark". */
@@ -84,6 +86,7 @@ class SettingsStore(context: Context, private val box: SecretBox = KeystoreSecre
         speak = prefs.getBoolean("speak", true),
         turn = TurnPreset.of(prefs.getString("turn", null)).id,
         keepListening = prefs.getBoolean("keep_listening", true),
+        bargeIn = prefs.getBoolean("barge_in", true),
         planCheck = prefs.getBoolean("plan_check", false),
         theme = prefs.getString("theme", null)?.takeIf { it in setOf("light", "dark") } ?: "system",
         reduceMotion = prefs.getBoolean("reduce_motion", false),
@@ -104,6 +107,7 @@ class SettingsStore(context: Context, private val box: SecretBox = KeystoreSecre
             .putBoolean("speak", s.speak)
             .putString("turn", TurnPreset.of(s.turn).id)
             .putBoolean("keep_listening", s.keepListening)
+            .putBoolean("barge_in", s.bargeIn)
             .putBoolean("plan_check", s.planCheck)
             .putString("theme", s.theme)
             .putBoolean("reduce_motion", s.reduceMotion)

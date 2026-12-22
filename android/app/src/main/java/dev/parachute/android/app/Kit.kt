@@ -65,7 +65,8 @@ object Kit {
         setLineSpacing(0f, 1.12f)
     }
 
-    fun display(c: Context, s: CharSequence) = text(c, s, 32f).apply { letterSpacing = -0.01f }
+    /** The large screen title: 26 sp regular (spec §6.3). */
+    fun display(c: Context, s: CharSequence) = text(c, s, 26f)
     fun headline(c: Context, s: CharSequence) = text(c, s, 22f)
     fun title(c: Context, s: CharSequence) = text(c, s, 16f, medium = true)
     fun body(c: Context, s: CharSequence) = text(c, s, 14f, R.color.on_surface_variant)
@@ -76,9 +77,9 @@ object Kit {
     fun column(c: Context, block: LinearLayout.() -> Unit = {}) = LinearLayout(c).apply { orientation = LinearLayout.VERTICAL; block() }
     fun row(c: Context, block: LinearLayout.() -> Unit = {}) = LinearLayout(c).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; block() }
 
-    /** A filled card, radius 28, like a Material 3 surface container. */
+    /** A grouped card, radius 24 (spec §6.3). */
     fun card(c: Context, padDp: Int = 20, colorId: Int = R.color.surface, block: LinearLayout.() -> Unit = {}) = column(c) {
-        background = round(col(c, colorId), dp(c, 28).toFloat())
+        background = round(col(c, colorId), dp(c, 24).toFloat())
         setPadding(dp(c, padDp), dp(c, padDp), dp(c, padDp), dp(c, padDp))
         clipToOutline = true
         block()
@@ -132,8 +133,18 @@ object Kit {
         setOnClickListener { onClick() }
     }
 
+    /** The primary button: a filled pill in on_surface with the text in the background colour (spec §6.3). */
     fun filledButton(c: Context, s: String, icon: Int? = null, onClick: () -> Unit) =
-        button(c, s, col(c, R.color.primary), col(c, R.color.on_primary), icon, onClick)
+        button(c, s, col(c, R.color.on_surface), col(c, R.color.bg), icon, onClick)
+
+    /** A compact button for the end of a row. */
+    fun smallButton(c: Context, s: String, onClick: () -> Unit) =
+        button(c, s, col(c, R.color.primary_container), col(c, R.color.on_primary_container), null, onClick).apply {
+            minHeight = dp(c, 40)
+            textSize = 14f
+            setPadding(dp(c, 18), 0, dp(c, 18), 0)
+            background = pressable(c, col(c, R.color.primary_container), 20, col(c, R.color.on_primary_container))
+        }
 
     fun tonalButton(c: Context, s: String, icon: Int? = null, onClick: () -> Unit) =
         button(c, s, col(c, R.color.primary_container), col(c, R.color.on_primary_container), icon, onClick)
@@ -171,8 +182,8 @@ object Kit {
         return row(c) {
             minimumHeight = dp(c, 56)
             addView(column(c) {
-                addView(text(c, titleText, 16f))
-                if (sub != null) addView(body(c, sub), lp(top = dp(c, 2)))
+                addView(text(c, titleText, 15f, medium = true))
+                if (sub != null) addView(text(c, sub, 13f, R.color.on_surface_variant), lp(top = dp(c, 2)))
             }, lp(0, WRAP, 1f, end = dp(c, 12)))
             addView(sw)
             setOnClickListener { sw.performClick() }
@@ -221,8 +232,8 @@ object Kit {
         background = pressable(c, 0, 20)
         addView(badge(c, drawable))
         addView(column(c) {
-            addView(text(c, titleText, 16f))
-            addView(body(c, sub), lp(top = dp(c, 2)))
+            addView(text(c, titleText, 15f, medium = true))
+            addView(text(c, sub, 13f, R.color.on_surface_variant), lp(top = dp(c, 2)))
         }, lp(0, WRAP, 1f, start = dp(c, 16), end = dp(c, 8)))
         addView(icon(c, R.drawable.ic_chevron, R.color.on_surface_variant))
         setOnClickListener { onClick() }
@@ -247,7 +258,7 @@ object Kit {
         }
         val column = column(a) {
             addView(bar)
-            if (titleText != null) addView(display(a, titleText), lp(top = dp(a, 8), start = dp(a, 24), end = dp(a, 24), bottom = dp(a, 20)))
+            if (titleText != null) addView(display(a, titleText), lp(top = dp(a, 4), start = dp(a, 24), end = dp(a, 24), bottom = dp(a, 16)))
             addView(content)
         }
         val scroll = ScrollView(a).apply {
