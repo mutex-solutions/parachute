@@ -101,16 +101,19 @@ pub fn run(json: bool, skip: &[Step]) -> i32 {
         }
         lines.push(line);
     }
+    let ran = lines.iter().filter(|l| l.status != Status::Skip).count();
+    let passed = passed(&lines);
     if json {
-        println!("{}", report::json("steps", &lines));
+        println!("{}", serde_json::json!({"ok": passed, "steps": lines}));
     } else {
-        let ran = lines.iter().filter(|l| l.status != Status::Skip).count();
-        if report::all_ok(&lines) {
+        if passed {
             println!(
                 "demo passed: {ran} of {} steps ran ({})",
                 lines.len(),
                 report::summary(&lines)
             );
+        } else if ran == 0 {
+            println!("demo NOT passed: no step ran, so nothing was tested");
         } else {
             println!(
                 "demo FAILED ({}); run `parachute doctor` for the causes",
@@ -118,7 +121,12 @@ pub fn run(json: bool, skip: &[Step]) -> i32 {
             );
         }
     }
-    if report::all_ok(&lines) { 0 } else { 1 }
+    if passed { 0 } else { 1 }
+}
+
+/// A demo passes when no step failed and at least one really ran.
+fn passed(lines: &[Line]) -> bool {
+    report::all_ok(lines) && lines.iter().any(|l| l.status != Status::Skip)
 }
 
 fn indent(text: &str) -> String {
@@ -166,35 +174,27 @@ pub fn app_program(desktop_id: &str, names: &[&str]) -> String {
     .to_string()
 }
 
-/// Run a fixed program with the real runtime, as `parachute do` does.
-fn run_program(src: &str) -> Result<(LinuxBackend, u32)> {
+/// Run a fixed program with the real runtime, as `parachute do` does. The backend comes back
+/// also when the program failed: its log says what was really done.
+fn run_program(src: &str) -> Result<(LinuxBackend, Result<()>)> {
     let program = Program::parse(src).map_err(|e| anyhow!("built-in program is invalid: {e}"))?;
     let backend = LinuxBackend::new(None).context("cannot reach the accessibility bus")?;
     let mut session = Session::new(&program, backend);
     let run = session
         .run()
-        .map(|stats| stats.steps)
+        .map(|_| ())
         .map_err(|f| (f.path.clone(), f.reason, f.elapsed_ms));
-    match run {
-        Ok(steps) => Ok((session.into_backend(), steps)),
-        Err((path, reason, elapsed_ms)) => {
-            let failed_effects: Vec<String> = session
-                .backend()
-                .log
-                .iter()
-                .filter(|l| !l.ok)
-                .map(|l| format!("{}: {}", l.effect, l.note))
-                .collect();
-            bail!(
-                "the program stopped at {path} ({reason:?} after {elapsed_ms} ms){}",
-                if failed_effects.is_empty() {
-                    String::new()
-                } else {
-                    format!("; {}", failed_effects.join("; "))
-                }
-            )
-        }
-    }
+    let backend = session.into_backend();
+    let run = run.map_err(|(path, reason, elapsed_ms)| {
+        let failed: String = backend
+            .log
+            .iter()
+            .filter(|l| !l.ok)
+            .map(|l| format!("; {}: {}", l.effect, l.note))
+            .collect();
+        anyhow!("the program stopped at {path} ({reason:?} after {elapsed_ms} ms){failed}")
+    });
+    Ok((backend, run))
 }
 
 fn terminal_step() -> Outcome {
@@ -204,8 +204,8 @@ fn terminal_step() -> Outcome {
     }
     let (a, b) = sum_parts();
     let (src, marker) = terminal_program(a, b);
-    match run_program(&src) {
-        Ok(_) => Outcome::Passed(format!(
+    match run_program(&src).and_then(|(_, ran)| ran) {
+        Ok(()) => Outcome::Passed(format!(
             "ran `echo parachute-selftest-$(({a}+{b}))` in tmux session `{}` and read back {marker}",
             terminal::SESSION
         )),
@@ -215,14 +215,12 @@ fn terminal_step() -> Outcome {
 
 /// An app the app step can use: one that shows its content on the accessibility bus.
 struct DemoApp {
-    /// Desktop entry id.
+    /// Desktop entry id, which is also its Hyprland window class.
     id: &'static str,
     /// What the user calls it.
     label: &'static str,
     /// Names the app may have on the accessibility bus.
     names: &'static [&'static str],
-    /// Part of its Hyprland window class, lower case.
-    class: &'static str,
 }
 
 /// Tried in this order. Omarchy 4's own Files and Calculator (Folio, Omacalc) put
@@ -232,61 +230,83 @@ const APPS: [DemoApp; 4] = [
         id: "org.gnome.Nautilus",
         label: "Files",
         names: &["org.gnome.Nautilus", "nautilus"],
-        class: "nautilus",
     },
     DemoApp {
         id: "org.gnome.Papers",
         label: "Document Viewer",
         names: &["papers", "org.gnome.Papers"],
-        class: "papers",
     },
     DemoApp {
         id: "org.gnome.TextEditor",
         label: "Text Editor",
         names: &["gnome-text-editor", "org.gnome.TextEditor"],
-        class: "texteditor",
     },
     DemoApp {
         id: "org.gnome.Calculator",
         label: "Calculator",
         names: &["gnome-calculator", "org.gnome.Calculator"],
-        class: "calculator",
     },
 ];
 
-fn addresses() -> BTreeSet<String> {
-    hypr::clients().into_iter().map(|w| w.address).collect()
+/// The open windows. An error when Hyprland does not answer: an empty list would make every
+/// window of the user look new.
+fn windows() -> Result<Vec<hypr::Window>> {
+    let list = hypr::query("clients").context("Hyprland does not list its windows")?;
+    if !list.is_array() {
+        bail!("Hyprland does not list its windows");
+    }
+    Ok(hypr::parse_clients(&list.to_string()))
 }
 
-/// Wait for a window that was not there `before` and that `matches`.
+fn addresses() -> Result<BTreeSet<String>> {
+    Ok(windows()?.into_iter().map(|w| w.address).collect())
+}
+
+/// The one window that was not there `before` and that is `ours`. With two of them nobody can
+/// say which one the demo opened, so there is none.
+fn only_new(
+    before: &BTreeSet<String>,
+    now: Vec<hypr::Window>,
+    ours: impl Fn(&hypr::Window) -> bool,
+) -> Option<hypr::Window> {
+    let mut new = now
+        .into_iter()
+        .filter(|w| !before.contains(&w.address) && ours(w));
+    let first = new.next()?;
+    new.next().is_none().then_some(first)
+}
+
+/// Wait for a window that was not there `before` and that is `ours`.
 fn new_window(
     before: &BTreeSet<String>,
     timeout: Duration,
-    matches: impl Fn(&hypr::Window) -> bool,
+    ours: impl Fn(&hypr::Window) -> bool,
 ) -> Option<hypr::Window> {
-    let end = Instant::now() + timeout;
-    loop {
-        let found = hypr::clients()
-            .into_iter()
-            .find(|w| !before.contains(&w.address) && matches(w));
-        if found.is_some() || Instant::now() >= end {
-            return found;
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
+    let mut found = None;
+    wait_for(timeout, || {
+        found = windows().ok().and_then(|now| only_new(before, now, &ours));
+        found.is_some()
+    });
+    found
 }
 
 /// Close a window this demo opened, and wait until it is gone.
 fn close_window(w: &hypr::Window) -> Result<()> {
     hypr::dispatch(&Dispatch::Close(w.selector()))?;
-    let end = Instant::now() + Duration::from_secs(5);
-    while addresses().contains(&w.address) {
-        if Instant::now() >= end {
-            bail!("window {:?} ({}) did not close", w.title, w.class);
-        }
-        std::thread::sleep(Duration::from_millis(100));
+    if !wait_for(Duration::from_secs(5), || {
+        addresses().is_ok_and(|open| !open.contains(&w.address))
+    }) {
+        bail!("window {:?} ({}) did not close", w.title, w.class);
     }
     Ok(())
+}
+
+/// True when the program itself started the app (and did not only bring an open one to front).
+fn launched(backend: &LinuxBackend) -> bool {
+    backend
+        .log
+        .iter()
+        .any(|l| l.ok && l.effect.starts_with("open ") && l.note.starts_with("launched "))
 }
 
 fn app_step() -> Outcome {
@@ -299,18 +319,28 @@ fn app_step() -> Outcome {
             "none of GNOME Files, Document Viewer, Text Editor or Calculator is installed".into(),
         );
     };
-    let (id, label, class) = (app.id, app.label, app.class);
-    let before = addresses();
-    let ran = run_program(&app_program(id, app.names));
+    let (id, label) = (app.id, app.label);
+    let before = match addresses() {
+        Ok(b) => b,
+        Err(e) => return failed(e, "run this inside the Hyprland session"),
+    };
+    let (backend, ran) = match run_program(&app_program(id, app.names)) {
+        Ok(r) => r,
+        Err(e) => return failed(e, FIX),
+    };
     // Whatever the program did, find the window it opened and close only that one.
-    let opened = new_window(
-        &before,
-        Duration::from_secs(if ran.is_ok() { 3 } else { 0 }),
-        |w| w.class.to_lowercase().contains(class),
-    );
+    let opened = launched(&backend)
+        .then(|| {
+            new_window(
+                &before,
+                Duration::from_secs(if ran.is_ok() { 3 } else { 0 }),
+                |w| w.class.eq_ignore_ascii_case(id),
+            )
+        })
+        .flatten();
     let closed = opened.as_ref().map(close_window);
     match (ran, opened, closed) {
-        (Ok((backend, _)), Some(w), Some(Ok(()))) => {
+        (Ok(()), Some(w), Some(Ok(()))) => {
             let ui = backend.snapshot();
             let buttons = ui.nodes.iter().filter(|n| n.role == "button").count();
             Outcome::Passed(format!(
@@ -321,7 +351,9 @@ fn app_step() -> Outcome {
         }
         (Ok(_), Some(_), Some(Err(e))) => failed(e, "close the window yourself"),
         (Ok(_), None, _) | (Ok(_), Some(_), None) => failed(
-            anyhow!("{id} showed up on the accessibility bus, but Hyprland lists no new window for it"),
+            anyhow!(
+                "{id} showed up on the accessibility bus, but Hyprland does not list exactly one new window for it, so none was closed"
+            ),
             "close the window yourself if one opened",
         ),
         (Err(e), opened, _) => failed(
@@ -374,8 +406,37 @@ struct OwnSession(String);
 
 impl Drop for OwnSession {
     fn drop(&mut self) {
-        let _ = tmux(&["kill-session", "-t", &self.0]);
+        let _ = tmux(&["kill-session", "-t", &format!("={}", self.0)]);
     }
+}
+
+/// The parent of a process, from `/proc/<pid>/stat`. The name in it may hold anything, also `)`.
+fn parent_in(stat: &str) -> Option<u32> {
+    stat.rsplit_once(')')?.1.split_whitespace().nth(1)?.parse().ok()
+}
+
+/// `pid` and every process above it.
+fn with_ancestors(pid: u32) -> BTreeSet<u32> {
+    let mut all = BTreeSet::new();
+    let mut next = Some(pid);
+    while let Some(p) = next.filter(|p| *p > 1 && all.insert(*p)) {
+        next = std::fs::read_to_string(format!("/proc/{p}/stat"))
+            .ok()
+            .and_then(|s| parent_in(&s));
+    }
+    all
+}
+
+/// The processes that show the demo's session: the attached tmux client and all above it, so
+/// also the terminal whose window it runs in.
+fn shown_by(session: &OwnSession) -> BTreeSet<u32> {
+    let target = format!("={}", session.0);
+    tmux(&["list-clients", "-t", &target, "-F", "#{client_pid}"])
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| l.trim().parse().ok())
+        .flat_map(with_ancestors)
+        .collect()
 }
 
 fn wait_for(timeout: Duration, mut done: impl FnMut() -> bool) -> bool {
@@ -408,34 +469,36 @@ fn keyboard_step() -> Outcome {
             "no terminal launcher (omarchy-launch-terminal or xdg-terminal-exec)".into(),
         );
     };
-    let session = OwnSession(format!("parachute-selftest-{}", std::process::id()));
-    let before = addresses();
+    let before = match addresses() {
+        Ok(b) => b,
+        Err(e) => return failed(e, "run this inside the Hyprland session"),
+    };
+    let name = format!("parachute-selftest-{}", std::process::id());
+    // Armed only once it exists: a session of that name that was there before is not ours.
+    let session = match tmux(&["new-session", "-d", "-s", &name, "-x", "120", "-y", "30"]) {
+        Ok(_) => OwnSession(name),
+        Err(e) => return failed(e, FIX),
+    };
+    // The window is ours only when its process shows our session. Any other new window is the
+    // user's: nothing is typed into it and it is never closed.
     let opened = (|| -> Result<hypr::Window> {
-        tmux(&["new-session", "-d", "-s", &session.0, "-x", "120", "-y", "30"])?;
         // The compositor starts the terminal, so it lands in the session even when
         // this command runs from SSH or a key binding.
         hypr::dispatch(&Dispatch::Exec {
             cmd: format!("{launcher} tmux attach -t {}", session.0),
             rule: None,
         })?;
-        let attached = wait_for(Duration::from_secs(10), || {
-            tmux(&["list-clients", "-t", &session.0]).is_ok_and(|c| !c.trim().is_empty())
-        });
-        if !attached {
+        if !wait_for(Duration::from_secs(10), || !shown_by(&session).is_empty()) {
             bail!("no terminal window attached to the test session within 10 s");
         }
-        new_window(&before, Duration::from_secs(5), |_| true)
-            .context("the terminal attached, but Hyprland lists no new window")
+        let pids = shown_by(&session);
+        new_window(&before, Duration::from_secs(5), |w| pids.contains(&w.pid))
+            .context("the terminal attached, but no new window is surely its own; typed nothing")
     })();
     let window = match opened {
         Ok(w) => w,
-        Err(e) => {
-            // Close a window that did open before the failure.
-            if let Some(w) = new_window(&before, Duration::ZERO, |_| true) {
-                let _ = close_window(&w);
-            }
-            return failed(e, FIX);
-        }
+        // Ending the session also ends the terminal that shows it.
+        Err(e) => return failed(e, FIX),
     };
     let typed = type_into(&window, &session.0);
     let closed = close_window(&window);
@@ -595,5 +658,48 @@ mod tests {
     fn steps_have_distinct_ids() {
         let ids: BTreeSet<&str> = Step::ALL.iter().map(|s| s.id()).collect();
         assert_eq!(ids.len(), Step::ALL.len());
+    }
+
+    fn win(address: &str, class: &str, pid: u32) -> hypr::Window {
+        let json = format!(r#"[{{"address":"{address}","class":"{class}","title":"t","pid":{pid}}}]"#);
+        hypr::parse_clients(&json).remove(0)
+    }
+
+    #[test]
+    fn a_window_of_the_user_is_never_taken_for_our_own() {
+        let before = BTreeSet::from(["0x1".to_string()]);
+        let pids = BTreeSet::from([50]);
+        let ours = |w: &hypr::Window| pids.contains(&w.pid);
+        let new = |now| only_new(&before, now, ours).map(|w| w.address);
+        // The user opened a browser at the same moment.
+        let (theirs, own) = (win("0x2", "chromium", 9), win("0x3", "foot", 50));
+        assert_eq!(new(vec![theirs.clone(), own.clone()]), Some("0x3".into()));
+        assert_eq!(new(vec![theirs]), None);
+        // Two windows of one terminal server: nobody can tell.
+        assert_eq!(new(vec![own, win("0x4", "foot", 50)]), None);
+        assert_eq!(new(vec![win("0x1", "foot", 50)]), None);
+    }
+
+    #[test]
+    fn the_processes_above_one_are_found() {
+        assert_eq!(parent_in("42 (a) b) S 7 42 42 0"), Some(7));
+        assert_eq!(parent_in("nonsense"), None);
+        let above = with_ancestors(std::process::id());
+        assert!(above.contains(&std::process::id()));
+        assert!(above.contains(&std::os::unix::process::parent_id()));
+    }
+
+    #[test]
+    fn a_demo_without_a_step_that_ran_does_not_pass() {
+        assert!(!passed(&[]));
+        assert!(!passed(&[Line::skip("app", "no app")]));
+        assert!(passed(&[
+            Line::skip("app", "no app"),
+            Line::ok("terminal", "ran")
+        ]));
+        assert!(!passed(&[
+            Line::ok("terminal", "ran"),
+            Line::fail("app", "x", "y")
+        ]));
     }
 }

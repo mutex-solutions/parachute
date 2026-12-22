@@ -50,7 +50,16 @@ fn env(name: &str) -> Option<String> {
 
 /// The settings files of `parachute config` (config.toml and secrets.toml), when present.
 fn config_files() -> Option<Line> {
-    let config = parachute_config::Config::load().ok()?;
+    let config = match parachute_config::Config::load() {
+        Ok(c) => c,
+        Err(e) => {
+            return Some(Line::fail(
+                "config",
+                format!("{e:#}"),
+                "correct the file by hand (parachute config edit), or move it away; until then no setting in it is used",
+            ));
+        }
+    };
     if !config.paths.config.exists() && !config.paths.secrets.exists() {
         return None;
     }
@@ -76,13 +85,28 @@ fn settings_file() -> Line {
         );
     }
     let shown = path.display();
-    let count = parachute_config::Config::load().map_or(0, |c| c.legacy_count());
+    let config = parachute_config::Config::load().ok();
+    if let Some(e) = config.as_ref().and_then(|c| c.legacy_error()) {
+        return Line::fail(
+            "settings",
+            e,
+            format!("make it readable for you: chmod 600 {shown}"),
+        );
+    }
+    let count = config.as_ref().map_or(0, |c| c.legacy_count());
+    let toml = config
+        .as_ref()
+        .is_some_and(|c| c.paths.config.exists() || c.paths.secrets.exists());
     match (path.exists(), count) {
         (true, 0) => Line::ok("settings", format!("{shown}: sets nothing")),
         (true, n) => Line::ok("settings", format!("{shown}: {n} variables read")),
         (false, _) => Line::skip(
             "settings",
-            format!("no {shown}; settings come from the environment only"),
+            if toml {
+                format!("no {shown} (the older file; config.toml replaces it)")
+            } else {
+                format!("no {shown}; settings come from the environment only")
+            },
         ),
     }
 }
@@ -322,13 +346,27 @@ fn browser_name(program: &str) -> Option<&'static str> {
     })
 }
 
+/// Is `arg` the accessibility flag itself, with or without a value? A longer flag that only
+/// starts the same is not.
+fn is_a11y_flag(arg: &str) -> bool {
+    arg.strip_prefix(A11Y_FLAG)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('='))
+}
+
+/// True when a browser flags file has the flag on a line that counts.
+fn flags_file_has_it(text: &str) -> bool {
+    text.lines()
+        .filter(|l| !l.trim_start().starts_with('#'))
+        .any(|l| l.split_whitespace().any(is_a11y_flag))
+}
+
 /// The browser's name when `args` is the command line of a Chromium-family main
 /// process started without the accessibility flag.
 pub fn browser_without_flag(args: &[&str]) -> Option<&'static str> {
     let name = browser_name(args.first()?)?;
     // Renderer, GPU and utility children carry --type=...; only the main process counts.
     let child = args.iter().any(|a| a.starts_with("--type="));
-    let flagged = args.iter().any(|a| a.starts_with(A11Y_FLAG));
+    let flagged = args.iter().any(|a| is_a11y_flag(a));
     (!child && !flagged).then_some(name)
 }
 
@@ -372,12 +410,12 @@ fn browser() -> Line {
             "the running browser exposes web pages to accessibility",
         );
     }
-    let flagged = env("HOME").is_some_and(|home| {
-        ["chromium-flags.conf", "chrome-flags.conf"].iter().any(|f| {
-            std::fs::read_to_string(format!("{home}/.config/{f}"))
-                .is_ok_and(|t| t.lines().any(|l| l.trim().starts_with(A11Y_FLAG)))
-        })
-    });
+    let config = env("XDG_CONFIG_HOME")
+        .or_else(|| Some(format!("{}/.config", env("HOME")?)))
+        .unwrap_or_default();
+    let flagged = ["chromium-flags.conf", "chrome-flags.conf"]
+        .iter()
+        .any(|f| std::fs::read_to_string(format!("{config}/{f}")).is_ok_and(|t| flags_file_has_it(&t)));
     if flagged {
         Line::ok(
             "browser",
@@ -591,30 +629,80 @@ fn typesafe() -> Line {
     }
 }
 
+/// What `parachute listen` would use for speech: settings that cannot work, and whether the
+/// local server and ElevenLabs are asked at all.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Speech {
+    problems: Vec<String>,
+    local: bool,
+    eleven: bool,
+}
+
+/// `None`: speech is not set up.
+fn speech(get: &dyn Fn(&str) -> Option<String>) -> Option<Speech> {
+    let get = |k: &str| get(k).filter(|v| !v.trim().is_empty());
+    let chosen = |k: &str| get(k).is_some_and(|v| !matches!(v.trim(), "off" | "none"));
+    if get("SPEECH_BASE_URL").is_none()
+        && get("ELEVENLABS_API_KEY").is_none()
+        && !chosen("PARACHUTE_STT")
+        && !chosen("PARACHUTE_TTS")
+    {
+        return None;
+    }
+    let mut s = Speech::default();
+    let mut used = |name: Result<Option<String>, String>| match name {
+        Ok(Some(n)) if n == "local" => s.local = true,
+        Ok(Some(_)) => s.eleven = true,
+        Ok(None) => {}
+        Err(e) => s.problems.push(e),
+    };
+    let text = |e: anyhow::Error| format!("{e:#}");
+    used(
+        parachute_voice::stt::from_lookup(&get)
+            .map(|b| Some(b.name().to_string()))
+            .map_err(text),
+    );
+    used(
+        parachute_voice::tts::from_lookup(&get)
+            .map(|b| b.map(|b| b.name().to_string()))
+            .map_err(text),
+    );
+    Some(s)
+}
+
+/// The line for an answer of the local speech server.
+fn speech_server_line(host: &str, status: u16) -> Line {
+    match status {
+        401 | 403 => Line::fail(
+            "speech server",
+            format!("{host} rejects the key (HTTP {status})"),
+            "check SPEECH_API_KEY",
+        ),
+        500.. => Line::warn(
+            "speech server",
+            format!("{host} answers with an error (HTTP {status})"),
+            "look at the speech server's own log; it may still be loading its model",
+        ),
+        // Many of them have no model list: any other answer shows that it is there.
+        _ => Line::ok("speech server", format!("{host} answers (HTTP {status})")),
+    }
+}
+
 /// The speech services `parachute listen` would use.
 fn voice() -> Vec<Line> {
-    let local = env("SPEECH_BASE_URL");
-    let eleven = env("ELEVENLABS_API_KEY");
-    if local.is_none() && eleven.is_none() {
+    let Some(speech) = speech(&env) else {
         return vec![Line::skip(
             "voice",
             "not set up (optional: SPEECH_BASE_URL or ELEVENLABS_API_KEY for parachute listen)",
         )];
-    }
-    let mut lines = Vec::new();
-    if let Err(e) = parachute_voice::stt::from_env() {
-        lines.push(Line::fail(
-            "voice",
-            format!("{e:#}"),
-            "see the settings table in docs/omarchy.md",
-        ));
-    } else if let Err(e) = parachute_voice::tts::from_env() {
-        lines.push(Line::fail(
-            "voice",
-            format!("{e:#}"),
-            "see the settings table in docs/omarchy.md",
-        ));
-    }
+    };
+    let mut lines: Vec<Line> = speech
+        .problems
+        .into_iter()
+        .map(|p| Line::fail("voice", p, "see the settings table in docs/omarchy.md"))
+        .collect();
+    let local = env("SPEECH_BASE_URL").filter(|_| speech.local);
+    let eleven = env("ELEVENLABS_API_KEY").filter(|_| speech.eleven);
     if let Some(base) = local {
         let host = host_of(&base).to_string();
         let mut headers = Vec::new();
@@ -622,13 +710,7 @@ fn voice() -> Vec<Line> {
             headers.push(("authorization", format!("Bearer {key}")));
         }
         lines.push(match get(&v1_url(&base, "models"), &headers) {
-            Ok(r) if r.status == 401 || r.status == 403 => Line::fail(
-                "speech server",
-                format!("{host} rejects the key (HTTP {})", r.status),
-                "check SPEECH_API_KEY",
-            )
-            .ms(r.ms),
-            Ok(r) => Line::ok("speech server", format!("{host} answers (HTTP {})", r.status)).ms(r.ms),
+            Ok(r) => speech_server_line(&host, r.status).ms(r.ms),
             Err(e) => Line::fail(
                 "speech server",
                 format!("{host} does not answer: {e}"),
@@ -779,5 +861,48 @@ mod tests {
         );
         assert_eq!(host_of("http://127.0.0.1:8000"), "127.0.0.1:8000");
         assert_eq!(host_of("localhost:9"), "localhost:9");
+    }
+
+    #[test]
+    fn only_the_exact_flag_on_a_live_line_counts() {
+        assert!(flags_file_has_it(
+            "--foo\n --force-renderer-accessibility --bar\n"
+        ));
+        assert!(flags_file_has_it("--force-renderer-accessibility=complete"));
+        assert!(!flags_file_has_it("# --force-renderer-accessibility\n"));
+        assert!(!flags_file_has_it("--force-renderer-accessibility-off\n"));
+        assert_eq!(
+            browser_without_flag(&["chromium", "--force-renderer-accessibility-off"]),
+            Some("Chromium")
+        );
+    }
+
+    #[test]
+    fn only_the_chosen_speech_services_are_checked() {
+        let look = |pairs: &'static [(&'static str, &'static str)]| {
+            speech(&move |k| pairs.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string()))
+        };
+        assert_eq!(look(&[]), None);
+        assert_eq!(look(&[("PARACHUTE_TTS", "off")]), None);
+        // ElevenLabs is chosen for both: a dead local server is no failure.
+        let both = look(&[
+            ("SPEECH_BASE_URL", "http://127.0.0.1:9"),
+            ("ELEVENLABS_API_KEY", "k"),
+            ("PARACHUTE_STT", "elevenlabs"),
+            ("PARACHUTE_TTS", "elevenlabs"),
+        ])
+        .unwrap();
+        assert!(both.eleven && !both.local && both.problems.is_empty(), "{both:?}");
+        // Chosen, but its address is missing: that is said, not skipped.
+        let half = look(&[("PARACHUTE_STT", "local")]).unwrap();
+        assert_eq!(half.problems.len(), 1, "{half:?}");
+    }
+
+    #[test]
+    fn a_speech_server_with_an_error_is_not_ok() {
+        assert_eq!(speech_server_line("h", 200).status, Status::Ok);
+        assert_eq!(speech_server_line("h", 404).status, Status::Ok);
+        assert_eq!(speech_server_line("h", 401).status, Status::Fail);
+        assert_eq!(speech_server_line("h", 503).status, Status::Warn);
     }
 }
