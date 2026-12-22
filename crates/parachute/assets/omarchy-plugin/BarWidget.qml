@@ -39,6 +39,8 @@ BarWidget {
   readonly property bool done: phase === "done"
   readonly property bool failed: phase === "error"
   readonly property bool still: Style.reduceMotion
+  // States that show a badge at the mark's lower right.
+  readonly property bool badged: phase !== "idle" && phase !== "working"
 
   readonly property var phases: ["idle", "listening", "thinking", "working", "asking", "done", "error"]
 
@@ -229,6 +231,9 @@ BarWidget {
   // same in every state; the colour and a small badge at the lower right say
   // what Parachute is doing (dot: listening, three dots: thinking, ring:
   // asking, tick: done, "!": error; working has no badge, the dome breathes).
+  // While a badge shows, the mark tucks up and to the left so the badge has a
+  // corner of its own and never touches the cords. Listening also hollows the
+  // canopy, so it cannot be mistaken for working (same colour, filled).
   // The bar scales the mark to its icon size from the frame below, which never
   // changes, so the moving parts do not make the icon jump.
   Component {
@@ -243,8 +248,8 @@ BarWidget {
 
       readonly property real stroke: 2
       // The badge's centre.
-      readonly property real bx: 19.6
-      readonly property real by: 19.6
+      readonly property real bx: 19.8
+      readonly property real by: 19.8
 
       ShapePath {
         strokeWidth: -1
@@ -257,15 +262,16 @@ BarWidget {
         width: 24
         height: 24
         preferredRendererType: Shape.CurveRenderer
-        transformOrigin: Item.Center
-        scale: root.phase === "working" ? 0.97 + 0.06 * root.breath : 1
+        transformOrigin: root.badged ? Item.TopLeft : Item.Center
+        scale: root.badged ? 0.82 : (root.phase === "working" ? 0.97 + 0.06 * root.breath : 1)
 
         // The canopy: a dome over three scallops. Filled, because an outline
         // this small turns to mush.
         ShapePath {
-          strokeWidth: root.outlined ? 2 : 1
+          strokeWidth: root.listening ? 1.8 : (root.outlined ? 2 : 1)
           strokeColor: root.paint
-          fillColor: root.outlined ? Qt.rgba(root.paint.r, root.paint.g, root.paint.b, 0.28) : root.paint
+          fillColor: root.listening ? "transparent"
+            : (root.outlined ? Qt.rgba(root.paint.r, root.paint.g, root.paint.b, 0.28) : root.paint)
           joinStyle: ShapePath.RoundJoin
           PathSvg { path: "M 2 12.5 A 10 10 0 0 1 22 12.5 Q 18.67 10.1 15.33 12.5 Q 12 10.1 8.67 12.5 Q 5.33 10.1 2 12.5 Z" }
         }
@@ -296,19 +302,19 @@ BarWidget {
         preferredRendererType: Shape.CurveRenderer
         visible: root.done || root.failed
         ShapePath {
-          strokeWidth: 1.9
+          strokeWidth: 2.4
           strokeColor: root.paint
           fillColor: "transparent"
           capStyle: ShapePath.RoundCap
           joinStyle: ShapePath.RoundJoin
-          PathSvg { path: root.failed ? "M 19.6 15.2 L 19.6 19.4 M 19.6 22.6 L 19.6 22.61" : "M 16.4 19.8 L 18.6 22 L 22.6 17" }
+          PathSvg { path: root.failed ? "M 19.8 14.6 L 19.8 19.2 M 19.8 22.6 L 19.8 22.61" : "M 15.4 19.4 L 18.2 22.4 L 22.8 16.2" }
         }
       }
 
       // Listening: a dot that pulses. Asking: a ring (a different shape, so it
       // reads without colour too).
       Rectangle {
-        readonly property real r: root.asking ? 2.7 : 2.1 + 0.7 * root.breath
+        readonly property real r: root.asking ? 3.9 : 3.3 + 0.7 * root.breath
         visible: root.listening || root.asking
         x: frame.bx - r
         y: frame.by - r
@@ -316,7 +322,7 @@ BarWidget {
         height: 2 * r
         radius: r
         color: root.asking ? "transparent" : root.paint
-        border.width: root.asking ? 1.5 : 0
+        border.width: root.asking ? 2 : 0
         border.color: root.paint
       }
 
@@ -326,11 +332,11 @@ BarWidget {
         Rectangle {
           required property int index
           visible: root.phase === "thinking"
-          x: 15.2 + 3.1 * index
-          y: frame.by - 1
-          width: 2
-          height: 2
-          radius: 1
+          x: 12.6 + 3.9 * index
+          y: 19
+          width: 3.2
+          height: 3.2
+          radius: 1.6
           color: root.paint
           opacity: root.moving ? 0.45 + 0.55 * Math.max(0, Math.cos((root.orbit - index / 3) * 2 * Math.PI)) : 1
         }
