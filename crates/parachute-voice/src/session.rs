@@ -135,6 +135,11 @@ impl Ear {
         self.shared.verdict.lock().ok().and_then(|mut v| v.take())
     }
 
+    /// A handle another thread can ask about the work in progress.
+    pub fn watch(&self) -> WorkWatch {
+        WorkWatch(self.shared.clone())
+    }
+
     /// What was heard during work and ignored, for the log.
     pub fn take_ignored(&self) -> Vec<String> {
         self.shared
@@ -163,6 +168,21 @@ impl Ear {
     }
 }
 
+/// What the user did during the work so far, readable from any thread.
+#[derive(Clone)]
+pub struct WorkWatch(Arc<Shared>);
+
+impl WorkWatch {
+    /// True when the user went on with the request: the run is cancelled to be
+    /// started again with all of it, not stopped.
+    pub fn continued(&self) -> bool {
+        self.0
+            .verdict
+            .lock()
+            .is_ok_and(|v| matches!(*v, Some(WorkVerdict::Continuation(_))))
+    }
+}
+
 impl Shared {
     fn at_work(&self, h: &Heard, cancel: &AtomicBool) {
         if h.text.is_empty() {
@@ -178,13 +198,14 @@ impl Shared {
         };
         match verdict {
             Some(v) => {
-                cancel.store(true, Ordering::SeqCst);
+                // The verdict first: whoever sees the flag must find the reason.
                 if let Ok(mut slot) = self.verdict.lock() {
                     // A stop outranks a continuation heard before it.
                     if *slot != Some(WorkVerdict::Stopped) {
                         *slot = Some(v);
                     }
                 }
+                cancel.store(true, Ordering::SeqCst);
             }
             None => {
                 if let Ok(mut i) = self.ignored.lock() {

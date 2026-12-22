@@ -10,6 +10,7 @@ mod envfile;
 mod listen;
 mod mcp;
 mod report;
+mod stoppable;
 
 #[derive(Parser)]
 #[command(
@@ -413,7 +414,7 @@ pub(crate) fn run_agent<P: parachute_core::agent::Platform + ?Sized>(
     // The final check uses a faster model than the planner: PARACHUTE_CHECK_MODEL, else a known
     // fast model on the same endpoint (falling back to the planner if it is not served there).
     // PARACHUTE_CHECK_MODEL=planner checks with the planner itself.
-    let check_model: Option<Box<dyn Model>> = match std::env::var("PARACHUTE_CHECK_MODEL") {
+    let check_model: Option<Box<dyn Model + Send + Sync>> = match std::env::var("PARACHUTE_CHECK_MODEL") {
         Ok(m) if m.trim() == "planner" => None,
         Ok(m) if !m.trim().is_empty() => Some(Box::new(HttpModel::from_env(Some(m.trim()))?)),
         _ => match default_check_model(&model.base_url, &model.model) {
@@ -424,9 +425,18 @@ pub(crate) fn run_agent<P: parachute_core::agent::Platform + ?Sized>(
             None => None,
         },
     };
+    // In a session the user can stop the work: no call may outlast the stop.
+    let stoppable = |m: Box<dyn Model + Send + Sync>| -> Box<dyn Model> {
+        match &extras.cancel {
+            Some(c) => Box::new(stoppable::Stoppable::new(m, c.clone())),
+            None => m,
+        }
+    };
+    let check_model = check_model.map(&stoppable);
+    let planner = stoppable(Box::new(HttpModel::from_env(Some(&model.model))?));
     let mut jev = decider::Jev::from_env();
     let mut model_decider = decider::ModelDecider {
-        model: check_model.as_deref().unwrap_or(&model),
+        model: check_model.as_deref().unwrap_or(&*planner),
     };
     let mut deciders: Vec<&mut dyn decider::Decider> = Vec::new();
     if let Some(j) = jev.as_mut() {
@@ -443,7 +453,7 @@ pub(crate) fn run_agent<P: parachute_core::agent::Platform + ?Sized>(
         },
         max_turns,
         verbose,
-        cancel: extras.cancel,
+        cancel: extras.cancel.clone(),
         // PARACHUTE_STREAM=0 waits for each whole reply before running its steps.
         stream: std::env::var("PARACHUTE_STREAM").map_or(true, |v| v.trim() != "0"),
         // PARACHUTE_TARGET_MAPS=0 hides the maps of apps the task names.
@@ -463,19 +473,21 @@ pub(crate) fn run_agent<P: parachute_core::agent::Platform + ?Sized>(
     );
     // PARACHUTE_PLAN_MODEL: a (faster) model for the plan check's planning call.
     let plan_model = match std::env::var("PARACHUTE_PLAN_MODEL") {
-        Ok(m) if !m.trim().is_empty() && extras.plan.is_some() => Some(HttpModel::from_env(Some(m.trim()))?),
+        Ok(m) if !m.trim().is_empty() && extras.plan.is_some() => {
+            Some(stoppable(Box::new(HttpModel::from_env(Some(m.trim()))?)))
+        }
         _ => None,
     };
     let plan_always = extras.plan_always;
     let (out, plan) = agent::plan::run_task_checked(
         platform,
-        &model,
+        &*planner,
         decider,
         approver,
         extras.plan.map(|approver| agent::plan::PlanCheck {
             approver,
             always: plan_always,
-            model: plan_model.as_ref().map(|m| m as &dyn Model),
+            model: plan_model.as_deref(),
         }),
         task,
         &opts,

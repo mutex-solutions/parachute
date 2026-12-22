@@ -22,6 +22,7 @@ use parachute_voice::turn::TurnConfig;
 use parachute_voice::{device, pcm, stt, tts, utterance};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 /// Spoken as soon as the request is understood; cached on disk, so it plays at once.
@@ -323,6 +324,7 @@ pub fn run(a: ListenArgs) -> Result<i32> {
         }
         let mut task = heard.text.clone();
         let mut merge_until = heard.speech_end.filter(|_| !merge.is_zero()).map(|t| t + merge);
+        let stop_said = AtomicBool::new(false);
         let (out, plan_report, verdict) = loop {
             ctl.set(Phase::Working);
             ear.work(merge_until);
@@ -331,20 +333,41 @@ pub fn run(a: ListenArgs) -> Result<i32> {
                 ctl: &ctl,
                 say: &say,
             };
-            let (out, report) = crate::run_agent(
-                &mut platform,
-                &task,
-                "segments",
-                a.model.as_deref(),
-                &mut *approver(a.yes),
-                a.max_turns,
-                a.verbose,
-                crate::Extras {
-                    cancel: Some(sig.cancel.clone()),
-                    plan: Some(&mut plan_approver),
-                    plan_always,
-                },
-            )?;
+            // A stop is answered at once, also when the agent is inside a model call
+            // that only returns later (no step runs after the flag is set).
+            let running = AtomicBool::new(true);
+            let watch = ear.watch();
+            let (out, report) = std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    while running.load(Ordering::SeqCst) {
+                        if sig.cancelled() && !sig.dismissed() && !watch.continued() {
+                            if !stop_said.swap(true, Ordering::SeqCst) {
+                                own_voice.cut();
+                                say(STOPPED_WORK, true);
+                                eprintln!("parachute listen: stop: said so, no further step runs");
+                            }
+                            return;
+                        }
+                        std::thread::sleep(Duration::from_millis(30));
+                    }
+                });
+                let r = crate::run_agent(
+                    &mut platform,
+                    &task,
+                    "segments",
+                    a.model.as_deref(),
+                    &mut *approver(a.yes),
+                    a.max_turns,
+                    a.verbose,
+                    crate::Extras {
+                        cancel: Some(sig.cancel.clone()),
+                        plan: Some(&mut plan_approver),
+                        plan_always,
+                    },
+                );
+                running.store(false, Ordering::SeqCst);
+                r
+            })?;
             match ear.take_verdict() {
                 Some(WorkVerdict::Continuation(more)) if !sig.dismissed() => {
                     // The turn was closed too early; nothing is lost: run the whole request.
@@ -369,10 +392,18 @@ pub fn run(a: ListenArgs) -> Result<i32> {
             s.wait();
             s.take_first_sound()
         });
-        let stopped = verdict == Some(WorkVerdict::Stopped) || out.summary == parachute_core::agent::STOPPED;
+        let said_stop = stop_said.load(Ordering::SeqCst);
+        let stopped = said_stop
+            || verdict == Some(WorkVerdict::Stopped)
+            || out.summary == parachute_core::agent::STOPPED;
         let refused_plan = plan_report.as_ref().is_some_and(|p| !p.approved);
         if stopped {
-            say(STOPPED_WORK, true);
+            if !said_stop {
+                say(STOPPED_WORK, true);
+            }
+            if out.ok {
+                eprintln!("parachute listen: the stop came when the work was already done");
+            }
         } else if refused_plan {
             // "Okay, I won't." was said when the answer came; a planning failure is explained.
             if plan_report
