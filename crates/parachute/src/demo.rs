@@ -550,9 +550,7 @@ fn voice_step() -> Outcome {
     let tts = match parachute_voice::tts::from_env() {
         Ok(Some(t)) => t,
         Ok(None) => {
-            return Outcome::Skipped(
-                "No voice yet. Add a speech server or an ElevenLabs key in Settings → Voice.".into(),
-            );
+            return Outcome::Skipped("No voice yet. Choose one in Settings → Setup.".into());
         }
         Err(e) => return failed(e, FIX),
     };

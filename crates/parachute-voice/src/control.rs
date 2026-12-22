@@ -132,10 +132,14 @@ pub fn send(path: &Path, msg: &str) -> Result<Option<String>> {
         Err(_) => return Ok(None),
     };
     s.set_read_timeout(Some(Duration::from_secs(2)))?;
-    writeln!(s, "{msg}")?;
     let mut line = String::new();
-    BufReader::new(s).read_line(&mut line)?;
-    Ok(Some(line.trim().to_string()))
+    let asked = writeln!(s, "{msg}").and_then(|()| BufReader::new(s).read_line(&mut line));
+    match asked {
+        Ok(_) => Ok(Some(line.trim().to_string())),
+        // It went away while we asked.
+        Err(e) if matches!(e.kind(), ErrorKind::ConnectionReset | ErrorKind::BrokenPipe) => Ok(None),
+        Err(e) => Err(e.into()),
+    }
 }
 
 /// Held while the socket file is looked at and replaced, so that two starts at the
@@ -379,6 +383,20 @@ mod tests {
         drop(owner);
         assert!(!p.exists());
         assert_eq!(send(&p, "stop").unwrap(), None);
+    }
+
+    #[test]
+    fn an_instance_that_dies_while_asked_counts_as_gone() {
+        let p = path("dying");
+        let listener = UnixListener::bind(&p).unwrap();
+        let dying = std::thread::spawn(move || {
+            let (conn, _) = listener.accept().unwrap();
+            std::thread::sleep(Duration::from_millis(50));
+            drop(conn); // the message was never read: the other side sees a reset
+        });
+        assert_eq!(send(&p, "status").unwrap(), None);
+        dying.join().unwrap();
+        std::fs::remove_file(&p).ok();
     }
 
     #[test]

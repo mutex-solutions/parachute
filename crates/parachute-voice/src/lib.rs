@@ -4,13 +4,16 @@
 //! - [`vad`], [`early`], [`utterance`]: endpointing, speculative early speech-to-text
 //!   and transcript checks, ported from freefall.
 //! - [`stt`], [`tts`]: speech backends behind traits (an OpenAI-compatible server,
-//!   ElevenLabs), chosen with `PARACHUTE_STT` and `PARACHUTE_TTS`.
+//!   ElevenLabs, or a program on this computer through [`cmd`]), chosen with
+//!   `PARACHUTE_STT` and `PARACHUTE_TTS`.
 //! - [`hear`]: one request from audio chunks to a transcript, with timings.
 //! - [`speaker`]: a background queue of phrases to speak.
 //! - [`control`]: one instance at a time, toggled from a key binding.
 //!
 //! Nothing here knows about the agent; the `parachute listen` command joins the two.
 
+#[cfg(unix)]
+pub mod cmd;
 #[cfg(unix)]
 pub mod control;
 #[cfg(feature = "device")]

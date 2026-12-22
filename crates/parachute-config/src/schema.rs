@@ -261,7 +261,7 @@ pub const KEYS: &[Key] = &[
         "",
         Some("PARACHUTE_BASE_URL"),
         "Endpoint",
-        "Base URL of the model server. Empty: the provider's own (api.openai.com or api.anthropic.com).",
+        "Address of the model server. Empty: https://api.anthropic.com or https://api.openai.com/v1, by API style.",
         "http://localhost:11434/v1",
     ),
     k(
@@ -359,12 +359,21 @@ pub const KEYS: &[Key] = &[
     // --- voice
     k(
         "voice.stt",
-        Kind::Choice(&["auto", "local", "elevenlabs"]),
+        Kind::Choice(&["auto", "local", "elevenlabs", "command"]),
         "auto",
         Some("PARACHUTE_STT"),
         "Speech to text",
-        "`local`: an OpenAI-compatible speech server at `voice.speech_base_url`. `auto`: local when that URL is set, else ElevenLabs when its key is set.",
+        "`local`: an OpenAI-compatible speech server at `voice.speech_base_url`. `command`: a dictation tool on this computer (`voice.stt_command`). `auto`: local when that URL is set, else ElevenLabs when its key is set, else the dictation tool.",
         "local",
+    ),
+    k(
+        "voice.stt_command",
+        Kind::Text,
+        "",
+        Some("PARACHUTE_STT_COMMAND"),
+        "Dictation command",
+        "A dictation tool by name (`superwhisper`, `voxtype`, `hex`), or a command that takes a WAV file (`{file}`) and prints the words. Empty: the tool Omarchy uses.",
+        "voxtype",
     ),
     k(
         "voice.stt_model",
@@ -395,12 +404,21 @@ pub const KEYS: &[Key] = &[
     ),
     k(
         "voice.tts",
-        Kind::Choice(&["auto", "local", "elevenlabs", "off"]),
+        Kind::Choice(&["auto", "local", "elevenlabs", "command", "off"]),
         "auto",
         Some("PARACHUTE_TTS"),
         "Text to speech",
-        "Who speaks the answers. `off`: silent. `auto`: like speech to text.",
+        "Who speaks the answers. `command`: a program on this computer (`voice.tts_command`). `off`: silent. `auto`: like speech to text.",
         "off",
+    ),
+    k(
+        "voice.tts_command",
+        Kind::Text,
+        "",
+        Some("PARACHUTE_TTS_COMMAND"),
+        "Speaking command",
+        "`spd-say`, or a command that gets the text on stdin and writes WAV or raw PCM to stdout. Empty: a voice found on this computer.",
+        "espeak-ng --stdin --stdout",
     ),
     k(
         "voice.tts_model",
@@ -429,7 +447,7 @@ pub const KEYS: &[Key] = &[
         "24000",
         Some("PARACHUTE_TTS_RATE"),
         "TTS sample rate",
-        "Sample rate of the local server's raw PCM, in Hz.",
+        "Sample rate of raw PCM from the local server or the speaking command, in Hz.",
         "24000",
     ),
     k(
@@ -679,8 +697,8 @@ pub const KEYS: &[Key] = &[
         Kind::Text,
         "",
         Some("TYPESAFE_API_KEY"),
-        "TypeSafe key",
-        "For the Jev done-checker.",
+        "TypeSafe Jev key",
+        "TypeSafe Jev double-checks that a task is really done before Parachute says so. Optional, recommended.",
         "ts_...",
     ),
 ];

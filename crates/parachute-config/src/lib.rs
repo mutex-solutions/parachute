@@ -8,6 +8,7 @@
 //! - [`schema`]: every key, its type, default, valid values and environment variable.
 //! - [`store`]: load, validate, edit (keeping comments) and save; the environment the
 //!   files stand for.
+//! - [`speech`]: the dictation tools and voices already on this computer.
 //! - [`launch`]: `launch.json`, the launch overrides.
 //! - [`keys`], [`mics`]: key combinations and microphones as people read them.
 //! - [`theme`]: the current Omarchy theme, for a native look.
@@ -17,6 +18,7 @@ pub mod launch;
 pub mod legacy;
 pub mod mics;
 pub mod schema;
+pub mod speech;
 pub mod store;
 pub mod theme;
 

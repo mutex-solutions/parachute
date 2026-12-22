@@ -71,9 +71,7 @@ and open it on the phone. The app walks you through the rest;
 ## Quick start (Linux)
 
 ```sh
-parachute config set model.provider openai        # or anthropic
-parachute config set model.name gpt-6.1-terra
-parachute config set secrets.api_key              # asks for the key; it is not shown
+parachute settings                                # paste your key, press "Save and test"
 parachute run --ui "Open the Files app and go to the Downloads folder."
 parachute setup bindings                          # SUPER + ALT + P opens the assistant
 ```
@@ -118,8 +116,12 @@ assistant gesture, the Quick Settings tile or a long-press on the app icon.
 
 ### Your model, your keys
 
-Use any Anthropic Messages or OpenAI-compatible endpoint, including a local one. Set it in the Settings window
-or with `parachute config`. Every key is in the [configuration reference](docs/configuration.md).
+One setup screen on both platforms: paste a key, and Parachute finds the provider's models and picks one. For
+speech it starts with what the device has: the phone's own speech recognition and voice, or the dictation tool
+Omarchy uses. ElevenLabs, your own speech server and TypeSafe Jev (it double-checks that a task is done) are
+optional. **Save and test** says what works and what to fix; `parachute setup check` does the same in a terminal.
+
+Use any Anthropic Messages or OpenAI-compatible endpoint, including a local one. Every key is in the [configuration reference](docs/configuration.md).
 
 ### A self-test that needs no AI
 

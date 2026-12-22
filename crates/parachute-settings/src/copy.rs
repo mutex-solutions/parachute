@@ -49,6 +49,16 @@ const ROWS: &[(&str, &str, &str)] = &[
         "Transcribe early",
         "Transcribe during your last pause, so the answer comes sooner. Automatic: only for a server on your network.",
     ),
+    (
+        "voice.stt_command",
+        "Dictation program",
+        "A tool's name (superwhisper, voxtype, hex) or your own command. Empty: the tool Omarchy uses.",
+    ),
+    (
+        "voice.tts_command",
+        "Speaking program",
+        "Gets the text and gives back sound. Empty: a voice found on this computer.",
+    ),
     ("voice.tts", "Service", "What reads the answers aloud."),
     (
         "voice.tts_model",

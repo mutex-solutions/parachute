@@ -403,3 +403,69 @@ fn d12_background_warm_and_playback_bill_twice() {
         "(calls after overlapping cold requests, calls after warm hit)"
     );
 }
+
+// Backends that run a program on this computer (`parachute_voice::cmd`).
+
+/// Two recordings of the same length are transcribed at the same moment: each command
+/// must get its own file.
+#[test]
+fn e01_two_recordings_of_one_length_do_not_share_a_file() {
+    let stt = Arc::new(parachute_voice::cmd::CommandStt::new(
+        "sleep 0.3; tail -c 2 {file} | od -An -tu2",
+    ));
+    let runs: Vec<_> = [11i16, 22, 33, 44]
+        .into_iter()
+        .map(|v| {
+            let stt = stt.clone();
+            std::thread::spawn(move || (v.to_string(), stt.transcribe(&[v; 1600], 16_000)))
+        })
+        .collect();
+    for r in runs {
+        let (want, got) = r.join().unwrap();
+        assert_eq!(got.unwrap(), want);
+    }
+}
+
+/// `espeak-ng --stdout` and `sox` cannot know the length yet and write 0x7ffff000.
+#[test]
+fn e02_a_made_up_wav_length_is_an_open_end() {
+    let mut wav = pcm::wav_bytes(&[7; 800], 22_050);
+    wav[40..44].copy_from_slice(&0x7fff_f000u32.to_le_bytes());
+    let mut n = 0;
+    let r = stream_pcm(&wav[..], 24_000, &mut |_, s| {
+        n += s.len();
+        true
+    });
+    assert_eq!(n, 800);
+    assert!(r.is_ok(), "{r:?}");
+}
+
+/// `spd-say` plays the sound itself and has to be told to stop, so after a cut the
+/// speaker lets the backend end before the process may exit.
+#[test]
+fn e03_a_cut_lets_the_backend_stop_its_own_sound() {
+    struct PlaysItself(Arc<AtomicBool>);
+    impl Tts for PlaysItself {
+        fn name(&self) -> &str {
+            "plays itself"
+        }
+        fn id(&self) -> String {
+            "plays itself".into()
+        }
+        fn speak(&self, _text: &str, out: Sink) -> anyhow::Result<()> {
+            while out(24_000, &[]) {
+                std::thread::sleep(D::from_millis(40));
+            }
+            std::thread::sleep(D::from_millis(30)); // `spd-say -S`
+            self.0.store(true, SeqCst);
+            Ok(())
+        }
+    }
+    let stopped = Arc::new(AtomicBool::new(false));
+    let sp = Speaker::spawn(Box::new(|first| Ok(Box::new(NullOut(first)))));
+    sp.say(Arc::new(PlaysItself(stopped.clone())), "a long answer");
+    std::thread::sleep(D::from_millis(100));
+    sp.cut();
+    drop(sp);
+    assert!(stopped.load(SeqCst), "the voice went on after the exit");
+}

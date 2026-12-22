@@ -14,6 +14,9 @@ const KEEP: Duration = Duration::from_secs(60);
 /// A speech server that sends nothing for this long is given up on.
 const SERVER_SILENT: Duration = Duration::from_secs(20);
 
+/// After a cut, a backend gets this long to end before the next phrase.
+const BACKEND_STOPS: Duration = Duration::from_millis(250);
+
 /// The wall time of the first audible sample, shared between the speaker and its output.
 pub type FirstSound = Arc<Mutex<Option<Instant>>>;
 
@@ -274,6 +277,14 @@ impl Speaker {
                             s.end = Some(Instant::now());
                         }
                         st.busy.fetch_sub(1, Ordering::SeqCst);
+                        // A backend that plays the sound itself has to stop it before
+                        // the process may end.
+                        let until = Instant::now() + BACKEND_STOPS;
+                        while !live()
+                            && let Ok(Part::Samples(..)) =
+                                parts.recv_timeout(until.saturating_duration_since(Instant::now()))
+                        {
+                        }
                         if let Err(e) = r {
                             eprintln!("parachute: could not speak ({}): {e:#}", tts.name());
                         }

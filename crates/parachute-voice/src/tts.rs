@@ -374,6 +374,7 @@ pub fn from_lookup(lookup: Lookup) -> Result<Option<Arc<dyn Tts>>> {
         Some(c) => c,
         None if get(lookup, "SPEECH_BASE_URL").is_some() => "local".into(),
         None if get(lookup, "ELEVENLABS_API_KEY").is_some() => "elevenlabs".into(),
+        None if get(lookup, "PARACHUTE_TTS_COMMAND").is_some() => "command".into(),
         None => return Ok(None),
     };
     let model = get(lookup, "PARACHUTE_TTS_MODEL");
@@ -409,7 +410,17 @@ pub fn from_lookup(lookup: Lookup) -> Result<Option<Arc<dyn Tts>>> {
             }
             Ok(Some(Arc::new(t)))
         }
-        other => bail!("PARACHUTE_TTS must be local, elevenlabs or off (got {other:?})"),
+        #[cfg(unix)]
+        "command" => {
+            let command = get(lookup, "PARACHUTE_TTS_COMMAND")
+                .context("PARACHUTE_TTS=command needs PARACHUTE_TTS_COMMAND")?;
+            let rate = match get(lookup, "PARACHUTE_TTS_RATE") {
+                Some(r) => r.parse().context("PARACHUTE_TTS_RATE must be a number")?,
+                None => 24000,
+            };
+            Ok(Some(Arc::new(crate::cmd::CommandTts::new(&command, rate))))
+        }
+        other => bail!("PARACHUTE_TTS must be local, elevenlabs, command or off (got {other:?})"),
     }
 }
 
@@ -527,6 +538,8 @@ mod tests {
             _ => None,
         };
         assert!(from_lookup(&off).unwrap().is_none());
+        let cmd = |k: &str| (k == "PARACHUTE_TTS_COMMAND").then(|| "spd-say".to_string());
+        assert_eq!(from_lookup(&cmd).unwrap().unwrap().name(), "command");
     }
 
     #[test]

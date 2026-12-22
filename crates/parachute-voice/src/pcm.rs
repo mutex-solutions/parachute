@@ -98,6 +98,10 @@ pub fn read_wav(path: &Path) -> Result<Vec<i16>> {
 /// Sample rates a speech backend may plausibly send. Anything else is a broken header.
 pub const RATES: std::ops::RangeInclusive<u32> = 4_000..=192_000;
 
+/// Whoever writes a WAV file as a stream cannot know its length yet and puts 0,
+/// 0xFFFFFFFF, or (`espeak-ng`, `sox`) 0x7FFFF000.
+const OPEN_END: u32 = 0x7FFF_0000;
+
 /// What the start of a WAV stream says so far.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WavHeader {
@@ -153,8 +157,7 @@ pub fn wav_header(bytes: &[u8]) -> WavHeader {
                 rate,
                 channels,
                 at: body,
-                // Streaming servers write 0 or 0xFFFFFFFF for an open end.
-                len: (len != 0 && len != u32::MAX).then_some(len as usize),
+                len: (1..OPEN_END).contains(&len).then_some(len as usize),
             };
         }
         let len = len as usize;

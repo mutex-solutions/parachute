@@ -143,7 +143,7 @@ impl Results {
         mark.add_css_class(check.status.class());
         // Where this window can put it right, a button goes there.
         let fix = (check.status != Status::Ok)
-            .then(|| report::page_for(&check.id))
+            .then(|| report::page_for(&check.id, &check.detail))
             .flatten()
             .map(|(page, label)| {
                 let b = button(label);
@@ -157,7 +157,7 @@ impl Results {
         }
         if fix.is_some() {
             // The button beside it says where.
-            text = text.replace(" in Settings → Voice", "");
+            text = text.replace(" in Settings → Setup", "");
         }
         let more = check.note.clone();
         self.rows.append(&line(
