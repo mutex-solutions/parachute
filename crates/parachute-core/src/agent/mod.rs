@@ -640,13 +640,23 @@ pub fn run_task<P: Platform + ?Sized>(
                         && !answer["program"]["steps"].to_string().contains("\"shell\"");
                     if has_file {
                         log("check (runtime): file goal held on disk");
-                        return finish(End::Done, note, Some(Verdict::Confirmed), turns, calls, tin, tout);
+                        return finish(
+                            End::Done,
+                            String::new(),
+                            Some(Verdict::Confirmed),
+                            turns,
+                            calls,
+                            tin,
+                            tout,
+                        );
                     }
                     let (v, why) = verify(platform, decider, &evidence, opts, log);
                     match v {
-                        Verdict::Confirmed => return finish(End::Done, note, Some(v), turns, calls, tin, tout),
+                        // `note` is the planner's instruction for this segment, not words for the user.
+                        Verdict::Confirmed => return finish(End::Done, String::new(), Some(v), turns, calls, tin, tout),
                         Verdict::Uncertain if decider.name() == "offline" => {
-                            return finish(End::Done, format!("{note} (goal held; no independent checker)"), Some(v), turns, calls, tin, tout)
+                            log("check (offline): the goal held; no independent checker");
+                            return finish(End::Done, String::new(), Some(v), turns, calls, tin, tout)
                         }
                         _ => history.push(format!("turn {}: checker after the final segment: {why}. If the task is really complete answer done; otherwise continue.", turn + 1)),
                     }
