@@ -41,7 +41,7 @@ and `*.jks` are ignored by git).
 
 Anyone who can push a tag starts a release, and a tag can be put on any commit. Three
 things stand in the way; the first is in the workflow, the other two are repository
-settings (kept as code in the infra repository, `pulumi/github-repos/repos/parachute.yaml`):
+settings (kept as code in the infra repository):
 
 - **The commit must be on `main`**, where every change needs a reviewed pull request.
   `scripts/check-release-commit.sh` fails the first job otherwise. Somebody who can push
@@ -50,7 +50,12 @@ settings (kept as code in the infra repository, `pulumi/github-repos/repos/parac
   the job "Sign the APK" waits until a reviewer approves the run, and nothing is
   published before that. Admins cannot skip it. The secrets must not exist as repository
   secrets as well: every workflow on every branch can read those.
-- **A tag ruleset**: only the release owners can create, move or delete a tag.
+- **A tag ruleset**: only the release owners can create, move or delete a tag. It binds
+  the workflow's own token too, so push the tag yourself before you start the workflow by
+  hand with `draft=false`.
+
+Anyone with write access can still replace the files of a release that is already out,
+unless "immutable releases" is on in the repository settings.
 
 Before you approve a run, check that the tag and commit are the ones you expect and that
 the first job passed.
