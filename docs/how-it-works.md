@@ -432,6 +432,7 @@ Because each streamed step is its own session, the 120-second session clock and 
 | The program is invalid | Counts as a failed turn. The error goes into the history. |
 | Step mode, more than one action | The history says so; the model is asked again. |
 | Steps ran and the goal held | The history gets `-> ok: steps ran and the goal held`. With `finishes_task`, the done-check runs. |
+| The same steps as last turn, for the same view | The goal held, but nothing changed. Counts as a failed turn, and the model is told to do something different. |
 | A step or the goal failed | Counts as a failed turn. The failure report goes into the history. |
 | The user did not approve a risky step | The run ends at once. |
 
@@ -440,7 +441,7 @@ Each history line names what was acted on, for example `[click #54 ok (ACTION_CL
 ### 4.7 Limits and how a run ends
 
 - **Turn limit.** 12 turns by default (`--max-turns`; the Android app accepts 1 to 40).
-- **Failure counting.** Three invalid or failed segments *in a row* end the run. One good segment resets the count.
+- **Failure counting.** Three invalid or failed segments *in a row* end the run. One good segment resets the count. A segment that repeats the last one on an unchanged view counts as failed, so a plan that goes in circles ends after three repeats.
 - **Stop.** The cancel flag is checked before every turn and before every step. The policy wrapper refuses every further effect and cuts waits short.
 
 `Outcome.end` says why the run ended (`End` in `core/agent/mod.rs`). `ok` is true only for `done`.
@@ -456,6 +457,8 @@ Each history line names what was acted on, for example `[click #54 ok (ACTION_CL
 | `model_error` | The model could not be reached or answered with an error. |
 | `out_of_turns` | The turn limit was reached. |
 
+`Outcome::user_text()` gives a plain sentence for each of these, for a front end to show or speak. The `summary` of a run that went wrong is written for logs.
+
 ### 4.8 Step mode
 
 `parachute run --mode step` allows one action per program, with an optional wait. It is the slow, careful baseline: the model sees the result of every action before the next one. It is also the mode to compare segment mode against.
@@ -470,7 +473,8 @@ The policy is in `core/agent/policy.rs`. It is code, not a prompt rule. It looks
 
 1. If the user pressed Stop, refuse.
 2. Compute `risky_label(snapshot, effect)`. If it returns a label, ask the `Approver`. A "no" records the label and refuses the effect with `denied`. Nothing is sent.
-3. Otherwise pass the effect on.
+3. After a "yes", read the screen again. The effect must still earn the same label. If the button changed or went away while you were deciding, the step fails as `stale` and the model looks again.
+4. Pass the effect on.
 
 Streamed steps go through the same wrapper (`Live::run` in `core/agent/segment.rs`). After a refusal the run ends with "stopped before a risky action the user did not approve: …".
 
@@ -480,7 +484,7 @@ Streamed steps go through the same wrapper (`Live::run` in `core/agent/segment.r
 |---|---|
 | Risky clicks | A click on a node whose name or value contains one of these as a whole word or phrase: delete, remove, erase, format, uninstall, install, send, post, publish, pay, buy, purchase, checkout, check out, place order, confirm and pay, commit to buy, bid, transfer, submit order, subscribe, allow, grant, call, empty trash, factory reset, sign out, log out, discard. "Callout" and "Sender details" do not match. |
 | Permanent delete | The chord `Shift+Delete`. |
-| Enter that sends | `Enter` (also with modifiers) when the app in front is a chat app: Google Messages, Telegram, WhatsApp, Signal, Slack, Discord, Messenger, Element. |
+| Enter that sends | `Enter` (also with modifiers), or typed text with a line break in it, when the app in front is a chat app: Google Messages, Telegram, WhatsApp, Signal, Slack, Discord, Messenger, Element. |
 | Shell commands | Every `shell` step asks, unless each command on the line is on the read-only list (`ls`, `cat`, `grep`, `find`, `git status`, `cargo build`, …). These always ask: `sudo`, `rm`, `mkfs`, `dd`, `shutdown`, `reboot`, `chmod -R`, `chown -R`, pipes into `sh` or `bash`, `curl`, `wget`, `git push`, `git reset --hard`, `pacman`, `yay`, `npm publish`; a redirect into a file (`>`, `>>`, except to `/dev/null`); command substitution (`$(…)`, backticks); `find` with `-delete` or `-exec`; `env NAME=value command`; `git branch -d`. |
 
 The prompt also tells the model never to press Allow or Grant and never to delete, send, buy, post or install unless the task asks. The policy does not rely on that.
@@ -565,7 +569,7 @@ A default fast model is wrapped in `Fallback`: if the endpoint rejects it with a
 |---|---|
 | The model answers `done` | The task against a fresh view. |
 | A segment with `finishes_task` held its goal | The task plus the history of steps ("each checked by the runtime on a fresh read") plus the goal that held, against a fresh view. The steps are evidence the final screen cannot show, such as which result was opened. |
-| The same, and the goal contains a `file` predicate and no step is a `shell` step | No checker is asked. A file on disk is proof. The log says `check (runtime): file goal held on disk`. |
+| The same, and the goal can only hold if a file exists (a `file` test, alone or inside an `all`) and no step is a `shell` step | No checker is asked. A file on disk is proof. The log says `check (runtime): file goal held on disk`. |
 | **Early check.** A segment held its goal but did not claim to finish | Jev is asked on its own thread while the planner writes the next segment. Before the first step of that next reply runs, the loop waits up to 3 s for the answer. Confirmed: the run ends there; nothing of the new reply runs. Anything else: the reply is used as normal. Only Jev offers this. |
 
 When the early check ends a run, the summary is the answer of a `done` reply if one arrived, otherwise the note of the last segment.
