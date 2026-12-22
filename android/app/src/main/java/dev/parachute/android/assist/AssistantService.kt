@@ -1,0 +1,387 @@
+package dev.parachute.android.assist
+
+import android.Manifest
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.SystemClock
+import android.util.Log
+import dev.parachute.android.MainActivity
+import dev.parachute.android.R
+import dev.parachute.android.SettingsActivity
+import dev.parachute.android.SettingsStore
+import dev.parachute.android.Speaker
+import dev.parachute.android.TaskRunner
+import dev.parachute.android.VoiceTiming
+import dev.parachute.android.ui.UiAction
+import dev.parachute.android.ui.UiBus
+import dev.parachute.android.ui.UiState
+import dev.parachute.android.voice.VoiceInput
+import org.json.JSONObject
+import java.io.File
+
+/**
+ * The persistent assistant session. One opening (assistant gesture, Quick Settings tile, the app's button, the
+ * launcher shortcut) starts this foreground service; it stays up, with the pill on top of every app, until the user
+ * dismisses it.
+ *
+ * It owns voice input outside any activity: it listens, publishes what it hears on [UiBus], starts the task through
+ * [TaskRunner], and listens again when the task ends, so the next request needs no tap. Talking while Parachute
+ * speaks stops the speech (barge-in). It draws nothing itself: the overlay listens to [UiBus].
+ *
+ * Main thread only.
+ */
+class AssistantService : Service(), TaskRunner.Listener {
+    private val main = Handler(Looper.getMainLooper())
+    private lateinit var voice: VoiceInput
+    private var partial = ""
+    private var level = 0f
+    private var lastLevelAt = 0L
+
+    /** Until this time (uptime ms) a result stays on the pill: listening goes on, but silently. */
+    private var quietUntil = 0L
+
+    /** The last time the user did something; listening stops (the pill stays) after [IDLE_AFTER_MS] without it. */
+    private var lastActivityAt = 0L
+    private var opened = false
+
+    private val actions = UiBus.ActionListener { onAction(it) }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        voice = VoiceInput(this, ::onVoiceState, ::onHeard, ::onLevel)
+        UiBus.addActionListener(actions)
+        TaskRunner.addListener(this)
+        Speaker.warm(this)
+        live = this
+        notifyChanged(this)
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        foreground()
+        when (intent?.action) {
+            ACTION_CLOSE -> { dismiss(); return START_NOT_STICKY }
+            ACTION_TASK -> {
+                open(listen = false)
+                intent.getStringExtra(EXTRA_TEXT)?.let { startTask(it, null) }
+            }
+            else -> {
+                Log.i(TAG, "open from ${intent?.getStringExtra(EXTRA_SOURCE) ?: "?"}")
+                // A second opening while it listens is "I am done talking"; otherwise it (re)starts listening.
+                open(listen = true)
+            }
+        }
+        return START_NOT_STICKY
+    }
+
+    override fun onDestroy() {
+        UiBus.removeActionListener(actions)
+        TaskRunner.removeListener(this)
+        voice.cancel()
+        main.removeCallbacksAndMessages(null)
+        if (live === this) live = null
+        if (UiBus.current !is UiState.Hidden) UiBus.publish(UiState.Hidden)
+        notifyChanged(this)
+        super.onDestroy()
+    }
+
+    private fun granted() = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+
+    /** Every start must reach startForeground. The microphone type needs the permission; without it, special use. */
+    private fun foreground() {
+        channel(this)
+        try {
+            val type = when {
+                Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE -> 0
+                granted() -> ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                else -> ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            }
+            startForeground(NOTIFICATION_ID, notification(this), type)
+        } catch (e: Exception) {
+            Log.w(TAG, "foreground refused: ${e.javaClass.simpleName}")
+        }
+    }
+
+    private fun open(listen: Boolean) {
+        lastActivityAt = SystemClock.uptimeMillis()
+        if (!opened) {
+            opened = true
+            UiBus.publish(UiState.Idle)
+        }
+        if (listen && !TaskRunner.running) listen()
+    }
+
+    // ---- listening ---------------------------------------------------------------------------------------------
+
+    /** Opens the microphone for one request. [quietMs]: keep what the pill shows for this long unless speech starts. */
+    private fun listen(quietMs: Long = 0) {
+        if (busy()) return
+        val audio = testAudio
+        testAudio = null
+        if (audio == null && !granted()) {
+            UiBus.publish(UiState.Error("Allow the microphone to talk to Parachute."))
+            startActivity(Intent(this, TalkActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            return
+        }
+        partial = ""
+        level = 0f
+        quietUntil = if (quietMs > 0) SystemClock.uptimeMillis() + quietMs else 0
+        TaskRunner.prewarm(this)
+        voice.start(SettingsStore(this).load(), audio)
+    }
+
+    /** A task is acting: the microphone stays closed, except for the yes or no to a plan. */
+    private fun busy() = TaskRunner.running && !PlanCheck.pending
+
+    /** Opens the microphone for the spoken answer to a plan ([PlanCheck]). Safe from any thread. */
+    fun listenForAnswer() = main.post { if (live === this && !voice.listening) listen() }
+
+    private fun quiet() = SystemClock.uptimeMillis() < quietUntil
+
+    private fun publishListening() {
+        if (voice.listening && !quiet() && !PlanCheck.pending) UiBus.publish(UiState.Listening(level, partial))
+    }
+
+    private fun onLevel(value: Float) {
+        level = value
+        val now = SystemClock.uptimeMillis()
+        if (now - lastLevelAt >= LEVEL_EVERY_MS) {
+            lastLevelAt = now
+            publishListening()
+        }
+    }
+
+    /**
+     * The user started talking: stop Parachute's own speech. Loudness alone cannot tell the user from the
+     * loudspeaker, so it takes [words], and words that are just the echo of the line being spoken do not count.
+     */
+    private fun bargeIn(words: String) {
+        val line = Speaker.speaking ?: return
+        if (Echo.isEcho(words, line)) return
+        Log.i(TAG, "barge-in: speech stops")
+        Speaker.stop()
+    }
+
+    private fun onVoiceState(state: VoiceInput.State, text: String) {
+        when (state) {
+            VoiceInput.State.LISTENING -> {
+                val words = text.takeUnless { it == "Listening…" || it == "…" }.orEmpty()
+                if (words.isNotBlank() && !Echo.isEcho(words, Speaker.speaking ?: recentLine())) {
+                    partial = words
+                    quietUntil = 0
+                    lastActivityAt = SystemClock.uptimeMillis()
+                    bargeIn(words)
+                }
+                publishListening()
+            }
+            VoiceInput.State.TRANSCRIBING -> publishListening()
+            VoiceInput.State.ERROR -> onVoiceError(text)
+            VoiceInput.State.IDLE -> Unit
+        }
+    }
+
+    /** The line Parachute finished speaking a moment ago, whose tail the microphone may still deliver. */
+    private fun recentLine(): String =
+        if (SystemClock.uptimeMillis() - Speaker.lastSaidEndedAt < ECHO_TAIL_MS) Speaker.lastSaid else ""
+
+    private fun onVoiceError(message: String) {
+        val nothingHeard = message.startsWith("Didn't")
+        val now = SystemClock.uptimeMillis()
+        when {
+            PlanCheck.pending -> listenLater(300)
+            // Silence is not an error in an open session: keep listening for a while, then rest (the pill stays).
+            nothingHeard && now - lastActivityAt < IDLE_AFTER_MS -> listenLater(250, keepQuiet = true)
+            nothingHeard -> if (!quiet()) UiBus.publish(UiState.Idle) else main.postDelayed({ if (!voice.listening && !TaskRunner.running) UiBus.publish(UiState.Idle) }, quietUntil - now)
+            else -> {
+                UiBus.publish(UiState.Error(message))
+                main.postDelayed({ if (!voice.listening && !TaskRunner.running && UiBus.current is UiState.Error) UiBus.publish(UiState.Idle) }, ERROR_SHOWN_MS)
+            }
+        }
+    }
+
+    private fun listenLater(delayMs: Long, keepQuiet: Boolean = false) {
+        val left = if (keepQuiet) (quietUntil - SystemClock.uptimeMillis()).coerceAtLeast(0) else 0
+        main.postDelayed({ if (live === this && !voice.listening && !busy()) listen(left) }, delayMs)
+    }
+
+    private fun onHeard(text: String, timing: VoiceTiming) {
+        lastActivityAt = SystemClock.uptimeMillis()
+        if (Echo.isEcho(text, Speaker.speaking ?: recentLine())) {
+            Log.i(TAG, "heard only my own voice; listening again")
+            listenLater(200, keepQuiet = true)
+            return
+        }
+        Speaker.stop()
+        if (PlanCheck.pending) {
+            when (PlanCheck.spoken(text)) {
+                true -> PlanCheck.answer(true)
+                false -> PlanCheck.answer(false)
+                null -> listenLater(200) // Neither yes nor no: ask again by listening on; the plan stays on the pill.
+            }
+            return
+        }
+        UiBus.publish(UiState.Heard(text))
+        startTask(text, timing)
+    }
+
+    // ---- tasks -------------------------------------------------------------------------------------------------
+
+    private fun startTask(text: String, timing: VoiceTiming?) {
+        voice.cancel()
+        if (!TaskRunner.start(this, text, timing)) {
+            // The setup is incomplete, or a task is already running: say why, in the runner's own words.
+            val why = TaskRunner.lines().lastOrNull() ?: "Could not start."
+            UiBus.publish(UiState.Error(why))
+            main.postDelayed({ if (UiBus.current is UiState.Error && !TaskRunner.running) UiBus.publish(UiState.Idle) }, ERROR_SHOWN_MS)
+        }
+    }
+
+    override fun onRunning(running: Boolean) {
+        if (running) {
+            voice.cancel()
+            return
+        }
+        lastActivityAt = SystemClock.uptimeMillis()
+        // The task ended. The overlay shows the result; listen for the next request under it (and for barge-in
+        // while the result is spoken), and take the pill back to Listening after a moment.
+        if (SettingsStore(this).load().keepListening) {
+            listenLater(RESULT_BEFORE_LISTEN_MS)
+            quietUntil = SystemClock.uptimeMillis() + RESULT_SHOWN_MS
+            main.postDelayed({ publishListening() }, RESULT_SHOWN_MS + 50)
+        } else {
+            main.postDelayed({ if (!voice.listening && !TaskRunner.running) UiBus.publish(UiState.Idle) }, RESULT_SHOWN_MS)
+        }
+    }
+
+    override fun onResult(result: JSONObject) {
+        // The app without the new overlay (or with accessibility off) still gets a state for the end of the run.
+        val now = UiBus.current
+        if (now is UiState.Heard || now is UiState.Working) {
+            UiBus.publish(UiState.Done(result.optBoolean("ok"), result.optString("summary")))
+        }
+    }
+
+    // ---- the user's choices on the pill ------------------------------------------------------------------------
+
+    private fun onAction(action: UiAction) {
+        lastActivityAt = SystemClock.uptimeMillis()
+        when (action) {
+            UiAction.TapToTalk -> when {
+                TaskRunner.running -> Unit
+                voice.listening && !quiet() -> { voice.stop() }
+                else -> { Speaker.stop(); listen() }
+            }
+            UiAction.Stop -> TaskRunner.stop()
+            UiAction.Dismiss -> dismiss()
+            UiAction.OpenSettings -> startActivity(Intent(this, SettingsActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            is UiAction.PlanAnswer -> PlanCheck.answer(action.go)
+            is UiAction.Answer -> Unit // The approval is answered by whoever asked (TaskRunner's host).
+        }
+    }
+
+    private fun dismiss() {
+        Log.i(TAG, "dismissed")
+        PlanCheck.answer(false)
+        TaskRunner.stop()
+        Speaker.stop()
+        voice.cancel()
+        main.removeCallbacksAndMessages(null)
+        UiBus.publish(UiState.Hidden)
+        if (live === this) live = null
+        notifyChanged(this)
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
+    companion object {
+        private const val TAG = "ParachuteAssistant"
+        private const val CHANNEL = "assistant"
+        private const val NOTIFICATION_ID = 3
+        const val ACTION_OPEN = "dev.parachute.android.assist.OPEN"
+        const val ACTION_CLOSE = "dev.parachute.android.assist.CLOSE"
+        const val ACTION_TASK = "dev.parachute.android.assist.TASK"
+        const val EXTRA_SOURCE = "source"
+        const val EXTRA_TEXT = "text"
+
+        /** Levels are published at most this often: enough for a smooth meter, cheap for the overlay. */
+        private const val LEVEL_EVERY_MS = 66L
+        private const val ECHO_TAIL_MS = 1_500L
+
+        /** A result stays on the pill this long before it goes back to Listening. */
+        private const val RESULT_SHOWN_MS = 6_000L
+        private const val RESULT_BEFORE_LISTEN_MS = 400L
+        private const val ERROR_SHOWN_MS = 4_000L
+
+        /** Without a word for this long, the microphone closes; the pill stays and a tap listens again. */
+        private const val IDLE_AFTER_MS = 45_000L
+
+        /** The open session, or null. */
+        @Volatile var live: AssistantService? = null
+            private set
+        val isOpen: Boolean get() = live != null
+
+        /** A WAV file used in place of the microphone for the next listen. Set only by the debug build's receiver. */
+        @Volatile var testAudio: File? = null
+
+        /** Called when the session opens or closes (the Quick Settings tile and the app's home screen listen). */
+        @Volatile var onChanged: MutableList<() -> Unit> = java.util.concurrent.CopyOnWriteArrayList()
+
+        private fun notifyChanged(context: Context) {
+            onChanged.forEach { runCatching { it() } }
+            ParachuteTile.refresh(context)
+        }
+
+        /**
+         * Opens the session (or, if it is open, listens again). Must be called while the app may start a
+         * foreground service: from an activity on screen, the assistant session, or the tile's trampoline.
+         */
+        fun open(context: Context, source: String) = start(context, Intent(context, AssistantService::class.java).setAction(ACTION_OPEN).putExtra(EXTRA_SOURCE, source))
+
+        /** Runs a typed task inside the session, so the pill and the follow-up listening are the same as for a spoken one. */
+        fun task(context: Context, text: String) = start(context, Intent(context, AssistantService::class.java).setAction(ACTION_TASK).putExtra(EXTRA_TEXT, text))
+
+        fun close(context: Context) {
+            if (live != null) start(context, Intent(context, AssistantService::class.java).setAction(ACTION_CLOSE))
+        }
+
+        private fun start(context: Context, intent: Intent): Boolean = try {
+            context.startForegroundService(intent)
+            true
+        } catch (e: Exception) {
+            Log.w(TAG, "session not started: ${e.javaClass.simpleName}")
+            false
+        }
+
+        private fun channel(c: Context) = c.getSystemService(NotificationManager::class.java).createNotificationChannel(
+            NotificationChannel(CHANNEL, "Assistant", NotificationManager.IMPORTANCE_LOW).apply {
+                description = "Shown while Parachute is open and may listen"
+                setShowBadge(false)
+            },
+        )
+
+        /** Quiet and ongoing: says that Parachute is open, opens the app on tap, and closes the session. */
+        private fun notification(c: Context): Notification {
+            val open = PendingIntent.getActivity(c, 10, Intent(c, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+            val close = PendingIntent.getService(
+                c, 11, Intent(c, AssistantService::class.java).setAction(ACTION_CLOSE), PendingIntent.FLAG_IMMUTABLE,
+            )
+            return Notification.Builder(c, CHANNEL).setSmallIcon(R.drawable.ic_parachute)
+                .setContentTitle("Parachute is open").setContentText("Listening for your next request. Tap Close to dismiss.")
+                .setOngoing(true).setOnlyAlertOnce(true).setContentIntent(open)
+                .addAction(Notification.Action.Builder(null, "Close", close).build())
+                .build()
+        }
+    }
+}

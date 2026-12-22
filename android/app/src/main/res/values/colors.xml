@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The app's colour roles. These are the brand fallback (Android 11); values-v31 maps them to Material You. -->
+<resources>
+    <color name="bg">#FFFBFAFE</color>
+    <color name="surface">#FFF2F0F8</color>
+    <color name="surface_high">#FFE6E2F1</color>
+    <color name="on_surface">#FF1B1B22</color>
+    <color name="on_surface_variant">#FF5A5868</color>
+    <color name="primary">#FF5B46E0</color>
+    <color name="on_primary">#FFFFFFFF</color>
+    <color name="primary_container">#FFE5DEFF</color>
+    <color name="on_primary_container">#FF1A0A63</color>
+    <color name="outline">#FFCBC7D8</color>
+    <color name="ok">#FF1F9D57</color>
+    <color name="bad">#FFC7253E</color>
+    <color name="warn">#FFB97400</color>
+    <!-- The smoky gradient (LAB/design/tokens.md): the same three on both platforms. -->
+    <color name="smoke_a">#FF5B46E0</color>
+    <color name="smoke_b">#FFD6408A</color>
+    <color name="smoke_c">#FF0E9BB8</color>
+    <color name="smoke_d">#FFD9822B</color>
+</resources>

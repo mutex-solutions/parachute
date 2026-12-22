@@ -1,108 +1,126 @@
 package dev.parachute.android
 
 import android.app.Activity
+import android.content.Intent
 import android.os.Bundle
-import android.text.InputType
-import android.widget.Button
-import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
-import android.widget.RadioButton
-import android.widget.RadioGroup
-import android.widget.ScrollView
 import android.widget.TextView
-import org.json.JSONObject
+import dev.parachute.android.app.Kit
+import dev.parachute.android.app.Kit.dp
+import dev.parachute.android.assist.AssistService
 import kotlin.concurrent.thread
 
-/** Model, checker and voice settings. Keys are shown as dots and stored sealed ([SettingsStore]). */
+/**
+ * Settings: the model, the checker, voice and turn detection, plan-check, the look, and the ways in.
+ * Everything is saved when the screen is left (and before a model test). Keys are shown as dots and stored sealed
+ * ([SettingsStore]).
+ */
 class SettingsActivity : Activity() {
     private lateinit var store: SettingsStore
-    private lateinit var api: RadioGroup
+    private lateinit var s: AppSettings
     private lateinit var baseUrl: EditText
     private lateinit var key: EditText
     private lateinit var model: EditText
     private lateinit var checkModel: EditText
     private lateinit var jevKey: EditText
     private lateinit var elevenKey: EditText
-    private lateinit var speak: CheckBox
     private lateinit var status: TextView
+    private lateinit var assistant: TextView
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         store = SettingsStore(this)
-        val s = store.load()
-        val pad = (16 * resources.displayMetrics.density).toInt()
-        val form = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(pad, pad, pad, pad) }
-        fun label(text: String) = form.addView(TextView(this).apply { this.text = text; textSize = 13f; setPadding(0, pad / 2, 0, 0) })
-        fun field(title: String, value: String, hint: String, secret: Boolean = false): EditText {
-            label(title)
-            return EditText(this).apply {
-                setText(value)
-                this.hint = hint
-                isSingleLine = true
-                inputType = if (secret) InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-                else InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-                form.addView(this)
-            }
+        s = store.load()
+        val root = Kit.screen(this, "Settings")
+
+        section(root, "MODEL") {
+            addView(Kit.body(context, "Parachute calls the model straight from this phone, with your key."))
+            addView(Kit.segmented(context, listOf("anthropic" to "Anthropic", "openai" to "OpenAI-compatible"), s.api) { s = s.copy(api = it) }, Kit.lp(top = dp(context, 14)))
+            key = Kit.field(this, "API key", s.key, "required", secret = true)
+            model = Kit.field(this, "Model", s.model, "model id, required")
+            baseUrl = Kit.field(this, "Base URL", s.baseUrl, "the provider's own", helper = "Optional. https://…, or http:// for a host on your own network.")
+            status = Kit.body(context, "").apply { setTextIsSelectable(true) }
+            addView(status, Kit.lp(top = dp(context, 12)))
+            addView(Kit.tonalButton(context, "Test the model", R.drawable.ic_play) { test() }, Kit.lp(Kit.WRAP, Kit.WRAP, top = dp(context, 6)))
         }
-        form.addView(TextView(this).apply { text = "Settings"; textSize = 22f })
-        label("Model API")
-        api = RadioGroup(this).apply {
-            orientation = RadioGroup.HORIZONTAL
-            addView(RadioButton(this@SettingsActivity).apply { id = ID_ANTHROPIC; text = "Anthropic Messages" })
-            addView(RadioButton(this@SettingsActivity).apply { id = ID_OPENAI; text = "OpenAI chat" })
-            check(if (s.api == "openai") ID_OPENAI else ID_ANTHROPIC)
+        section(root, "CHECKER") {
+            addView(Kit.body(context, "After the work, a second look decides whether the task is really done."))
+            checkModel = Kit.field(this, "Checker model", s.checkModel, "same as the model", helper = "Optional. A faster model for the final check.")
+            jevKey = Kit.field(this, "TypeSafe Jev key", s.jevKey, "none", secret = true, helper = "Optional. With a key, Jev checks first.")
         }
-        form.addView(api)
-        baseUrl = field("Base URL (empty = the provider's own; plain http only for hosts on your network)", s.baseUrl, "https://…  or  http://192.168.1.10:8317")
-        key = field("API key", s.key, "required", secret = true)
-        model = field("Model", s.model, "model id, required")
-        checkModel = field("Checker model (optional, a faster one for the final check)", s.checkModel, "same as the model")
-        jevKey = field("TypeSafe Jev key (optional, checks first)", s.jevKey, "none", secret = true)
-        elevenKey = field("ElevenLabs key (optional: Scribe listens, Flash speaks)", s.elevenKey, "none: use the phone's own speech", secret = true)
-        speak = CheckBox(this).apply { text = "Speak the acknowledgement and the result"; isChecked = s.speak }
-        form.addView(speak)
-        status = TextView(this).apply { setPadding(0, pad / 2, 0, pad / 2); setTextIsSelectable(true) }
-        form.addView(LinearLayout(this).apply {
-            addView(Button(this@SettingsActivity).apply { text = "Save"; isAllCaps = false; setOnClickListener { save(); finish() } })
-            addView(Button(this@SettingsActivity).apply { text = "Save and test the model"; isAllCaps = false; setOnClickListener { test() } })
-        })
-        form.addView(status)
-        actionBar?.hide()
-        setContentView(ScrollView(this).apply { fitsSystemWindows = true; addView(form) })
+        section(root, "VOICE") {
+            addView(Kit.switchRow(context, "Speak answers", "Says “On it” and the result out loud.", s.speak) { s = s.copy(speak = it) })
+            addView(Kit.switchRow(context, "Keep listening", "After a task, listen for the next request without a tap.", s.keepListening) { s = s.copy(keepListening = it) })
+            addView(Kit.text(context, "Turn detection", 16f), Kit.lp(top = dp(context, 12)))
+            val hint = Kit.body(context, turnHint(s.turn))
+            addView(Kit.segmented(context, TurnPreset.values().map { it.id to it.label }, s.turn) { s = s.copy(turn = it); hint.text = turnHint(it) }, Kit.lp(top = dp(context, 10)))
+            addView(hint, Kit.lp(top = dp(context, 8)))
+            elevenKey = Kit.field(this, "ElevenLabs key", s.elevenKey, "none: the phone's own speech", secret = true, helper = "Optional. Scribe listens and Flash speaks instead of the phone's engines.")
+        }
+        section(root, "PLAN CHECK") {
+            addView(Kit.switchRow(context, "Ask before starting", "Parachute says its plan in a sentence and waits for your yes. Risky steps always ask, with or without this.", s.planCheck) { s = s.copy(planCheck = it) })
+        }
+        section(root, "LOOK") {
+            addView(Kit.text(context, "Theme", 16f))
+            addView(Kit.segmented(context, listOf("system" to "System", "light" to "Light", "dark" to "Dark"), s.theme) {
+                s = s.copy(theme = it)
+                save()
+                Kit.applyTheme(context, it)
+            }, Kit.lp(top = dp(context, 10)))
+            addView(Kit.body(context, "Colours follow your wallpaper (Material You) on Android 12 and later."), Kit.lp(top = dp(context, 8)))
+            addView(Kit.switchRow(context, "Reduce motion", "A still gradient and a steady glow. Also follows the phone's “Remove animations”.", s.reduceMotion) { s = s.copy(reduceMotion = it) }, Kit.lp(top = dp(context, 8)))
+        }
+        assistant = Kit.body(this, "")
+        section(root, "WAYS IN", pad = 8) {
+            addView(Kit.navRow(context, R.drawable.ic_assistant, "Digital assistant", "Long-press power or swipe from a corner to open Parachute.") { startActivity(AssistService.settingsIntent()) })
+            addView(assistant, Kit.lp(start = dp(context, 72), bottom = dp(context, 8)))
+            addView(Kit.navRow(context, R.drawable.ic_accessibility, "Accessibility service", "Needed to see and tap. Turn it off to take all access away.") { startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)) })
+            addView(Kit.navRow(context, R.drawable.ic_check_circle, "Self-test", "Check everything without any AI.") { startActivity(Intent(context, SelfTestActivity::class.java)) })
+            addView(Kit.navRow(context, R.drawable.ic_parachute, "Welcome steps", "Go through the setup again.") { startActivity(Intent(context, OnboardingActivity::class.java)) })
+        }
+        root.addView(Kit.body(this, "Parachute ${runCatching { Core.nativeVersion() }.getOrDefault("")} · open source, MIT OR Apache-2.0").apply { gravity = android.view.Gravity.CENTER }, Kit.lp(top = dp(this, 20)))
+        Kit.enter(root)
     }
 
-    private fun read() = store.load().copy(
-        api = if (api.checkedRadioButtonId == ID_OPENAI) "openai" else "anthropic",
-        baseUrl = baseUrl.text.toString().trim(),
-        key = key.text.toString().trim(),
-        model = model.text.toString().trim(),
-        checkModel = checkModel.text.toString().trim(),
-        jevKey = jevKey.text.toString().trim(),
-        elevenKey = elevenKey.text.toString().trim(),
-        speak = speak.isChecked,
-    )
+    private fun section(root: LinearLayout, name: String, pad: Int = 20, block: LinearLayout.() -> Unit) {
+        root.addView(Kit.label(this, name), Kit.lp(top = dp(this, 20), start = dp(this, 20), bottom = dp(this, 8)))
+        root.addView(Kit.card(this, padDp = pad, block = block))
+    }
 
-    private fun save(): AppSettings = read().also { store.save(it) }
+    private fun turnHint(id: String) = when (TurnPreset.of(id)) {
+        TurnPreset.PATIENT -> "Patient: waits about 1.5 s of silence. Good if you pause to think."
+        TurnPreset.NORMAL -> "Normal: waits about 0.7 s of silence."
+        TurnPreset.FAST -> "Fast: starts after about 0.45 s. May cut in on a pause."
+    }
 
-    /** One tiny model call through the Rust core, the same client a task uses. */
+    override fun onResume() {
+        super.onResume()
+        assistant.text = if (AssistService.held(this)) "✓ Parachute is the phone's assistant." else "Another assistant is set. Tap to choose Parachute."
+    }
+
+    override fun onPause() {
+        save()
+        super.onPause()
+    }
+
+    private fun save(): AppSettings {
+        // Other fields may have changed since this screen read them (the welcome steps): keep ours, field by field.
+        s = s.copy(
+            baseUrl = baseUrl.text.toString().trim(), key = key.text.toString().trim(), model = model.text.toString().trim(),
+            checkModel = checkModel.text.toString().trim(), jevKey = jevKey.text.toString().trim(), elevenKey = elevenKey.text.toString().trim(),
+        )
+        store.save(s)
+        return s
+    }
+
     private fun test() {
-        val s = save()
-        status.text = "Asking ${s.model}…"
+        val now = save()
+        if (!now.ready) { status.text = "Enter the key and the model first."; return }
+        status.text = "Asking ${now.model}…"
         thread {
-            val request = JSONObject().put("op", "test_model").put("settings", s.forCore())
-            val reply = runCatching { JSONObject(Core.nativeRun(AndroidHost.shared, request.toString())) }.getOrNull()
-            val text = when {
-                reply == null -> "The core failed."
-                reply.optBoolean("ok") -> "Works: the model answered in ${reply.optLong("ms")} ms."
-                else -> "Failed: ${reply.optString("error")}"
-            }
+            val text = ModelTest.run(now)
             runOnUiThread { status.text = text }
         }
-    }
-
-    private companion object {
-        const val ID_ANTHROPIC = 1
-        const val ID_OPENAI = 2
     }
 }

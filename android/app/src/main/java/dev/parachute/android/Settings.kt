@@ -22,13 +22,23 @@ data class AppSettings(
     val elevenVoice: String = DEFAULT_VOICE,
     /** Speak the acknowledgement and the result. */
     val speak: Boolean = true,
+    /** How long a pause ends your turn: "patient", "normal" or "fast" ([TurnPreset]). */
+    val turn: String = "normal",
+    /** After a task, keep listening for the next request without a tap. */
+    val keepListening: Boolean = true,
+    /** Plan-check mode: say the plan and wait for yes before acting. */
+    val planCheck: Boolean = false,
+    /** "system", "light" or "dark". */
+    val theme: String = "system",
+    /** Calm the smoky gradient and the glow (also on when the phone's "Remove animations" is on). */
+    val reduceMotion: Boolean = false,
 ) {
     val ready: Boolean get() = key.isNotBlank() && model.isNotBlank()
 
     /** The part the Rust core needs for one task. */
     fun forCore(): JSONObject = JSONObject()
         .put("api", api).put("base_url", baseUrl).put("key", key).put("model", model)
-        .put("check_model", checkModel).put("jev_key", jevKey)
+        .put("check_model", checkModel).put("jev_key", jevKey).put("plan_check", planCheck)
 
     override fun toString(): String =
         "AppSettings(api=$api, baseUrl=$baseUrl, model=$model, checkModel=$checkModel, key=${mask(key)}, " +
@@ -37,6 +47,21 @@ data class AppSettings(
     companion object {
         const val DEFAULT_VOICE = "JBFqnCBsd6RMkjVDRZzb"
         private fun mask(s: String) = if (s.isBlank()) "unset" else "set"
+    }
+}
+
+/**
+ * Turn detection presets: how much silence ends the user's turn. The same three names as on the desktop.
+ * [endSilenceMs] is used by our own recorder ([dev.parachute.android.voice.Capture]) and passed as a hint to the
+ * phone's recognizer.
+ */
+enum class TurnPreset(val id: String, val label: String, val endSilenceMs: Int) {
+    PATIENT("patient", "Patient", 1500),
+    NORMAL("normal", "Normal", 700),
+    FAST("fast", "Fast", 450);
+
+    companion object {
+        fun of(id: String?): TurnPreset = values().firstOrNull { it.id == id } ?: NORMAL
     }
 }
 
@@ -57,7 +82,17 @@ class SettingsStore(context: Context, private val box: SecretBox = KeystoreSecre
         elevenKey = secret("eleven_key"),
         elevenVoice = prefs.getString("eleven_voice", null)?.takeIf { it.isNotBlank() } ?: AppSettings.DEFAULT_VOICE,
         speak = prefs.getBoolean("speak", true),
+        turn = TurnPreset.of(prefs.getString("turn", null)).id,
+        keepListening = prefs.getBoolean("keep_listening", true),
+        planCheck = prefs.getBoolean("plan_check", false),
+        theme = prefs.getString("theme", null)?.takeIf { it in setOf("light", "dark") } ?: "system",
+        reduceMotion = prefs.getBoolean("reduce_motion", false),
     )
+
+    /** True once the welcome steps were finished or skipped. */
+    var welcomed: Boolean
+        get() = prefs.getBoolean("welcomed", false)
+        set(v) = prefs.edit().putBoolean("welcomed", v).apply()
 
     fun save(s: AppSettings) {
         prefs.edit()
@@ -67,6 +102,11 @@ class SettingsStore(context: Context, private val box: SecretBox = KeystoreSecre
             .putString("check_model", s.checkModel.trim())
             .putString("eleven_voice", s.elevenVoice.trim())
             .putBoolean("speak", s.speak)
+            .putString("turn", TurnPreset.of(s.turn).id)
+            .putBoolean("keep_listening", s.keepListening)
+            .putBoolean("plan_check", s.planCheck)
+            .putString("theme", s.theme)
+            .putBoolean("reduce_motion", s.reduceMotion)
             .putString("key", seal(s.key))
             .putString("jev_key", seal(s.jevKey))
             .putString("eleven_key", seal(s.elevenKey))

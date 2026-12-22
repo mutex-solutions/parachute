@@ -11,6 +11,8 @@
                 <action android:name="dev.parachute.android.debug.RUN" />
                 <action android:name="dev.parachute.android.debug.LISTEN" />
                 <action android:name="dev.parachute.android.debug.STOP" />
+                <action android:name="dev.parachute.android.debug.ACT" />
+                <action android:name="dev.parachute.android.debug.PLAN" />
             </intent-filter>
         </receiver>
     </application>

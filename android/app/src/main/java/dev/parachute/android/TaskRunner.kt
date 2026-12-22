@@ -233,6 +233,8 @@ object TaskRunner {
                 line(if (yes) "you allowed: $what" else "you did not allow: $what")
                 JSONObject().put("ok", true).put("result", JSONObject().put("approved", yes)).toString()
             }
+            // Plan-check mode: the plan goes on the pill and waits for yes or no (assist/PlanCheck.kt).
+            "plan" -> dev.parachute.android.assist.PlanCheck.host(argsJson)
             else -> {
                 if (firstActionAt == 0L && method in ACTIONS) firstActionAt = SystemClock.uptimeMillis()
                 AndroidHost.shared.call(method, argsJson)
