@@ -101,7 +101,7 @@ class MainActivity : Activity(), TaskRunner.Listener {
         heroButton = ImageView(this).apply {
             setImageResource(R.drawable.ic_parachute)
             imageTintList = android.content.res.ColorStateList.valueOf(Kit.col(context, R.color.bg))
-            val p = dp(context, 17)
+            val p = dp(context, 14)
             setPadding(p, p, p, p)
             background = Kit.pressable(context, Kit.col(context, R.color.on_surface), 40, Kit.col(context, R.color.bg))
             elevation = dp(context, 6).toFloat()
