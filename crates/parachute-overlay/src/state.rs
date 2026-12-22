@@ -359,11 +359,14 @@ impl Model {
                 self.stopping = false;
                 self.checking = false;
                 // A question nobody answered is a calm "nothing was done", not a failure.
-                let unapproved = !*ok && summary.contains("did not approve");
+                let plan_refused = !*ok && summary.contains("plan was not approved");
+                let unapproved = plan_refused || (!*ok && summary.contains("did not approve"));
                 if *ok || stopped || unapproved {
                     self.result_ok = *ok;
                     self.result = if stopped {
                         "Stopped".into()
+                    } else if plan_refused {
+                        "Plan not approved, so nothing was done.".into()
                     } else if unapproved {
                         "Not approved, so nothing was done.".into()
                     } else {

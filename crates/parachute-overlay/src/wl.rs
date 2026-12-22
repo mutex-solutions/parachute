@@ -920,6 +920,7 @@ pub fn run(opts: Options) -> Result<()> {
     let reduce =
         hypr::animations_off() || std::env::var("PARACHUTE_REDUCE_MOTION").is_ok_and(|v| v.trim() == "1");
     scene.anim.reduce_motion = reduce;
+    scene.anim.smooth = std::env::var("PARACHUTE_SMOOTH").is_ok_and(|v| v.trim() == "1");
 
     // Binding and unbinding Escape runs hyprctl; keep that off the frame loop, in order.
     let (esc_tx, esc_rx) = std::sync::mpsc::channel::<bool>();

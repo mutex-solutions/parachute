@@ -198,12 +198,33 @@ fn is_instruction(text: &str) -> bool {
 /// A step in the form of something going on: "Open Files" reads "Opening Files".
 /// Only known verbs change; anything else is shown as it came.
 pub fn doing(step: &str) -> String {
+    // A headline is not a sentence: no full stop at its end.
+    let step = step.trim().trim_end_matches('.');
     let (first, rest) = step.split_once(' ').unwrap_or((step, ""));
+    // "Go to Trash" opens it: that reads better than "Going to Trash".
+    if first.eq_ignore_ascii_case("go") {
+        if let Some(place) = rest.strip_prefix("to ").filter(|p| !p.is_empty()) {
+            let place = place.strip_prefix("the ").unwrap_or(place);
+            return format!("Opening {place}");
+        }
+    }
     match VERBS.iter().find(|(v, _)| first.eq_ignore_ascii_case(v)) {
         Some((_, ing)) if rest.is_empty() => (*ing).to_string(),
         Some((_, ing)) => format!("{ing} {rest}"),
         None => step.to_string(),
     }
+}
+
+/// The same sentence, whatever its capitals and its final full stop.
+fn same_words(a: &str, b: &str) -> bool {
+    let norm = |s: &str| {
+        s.split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .trim_end_matches(['.', '!', '…'])
+            .to_lowercase()
+    };
+    !a.is_empty() && norm(a) == norm(b)
 }
 
 fn clock(secs: f64) -> String {
@@ -305,6 +326,10 @@ impl Content {
                         shorten(&doing(&first_upper(&m.step_title)), 44)
                     };
                     c.detail = shorten(&first_upper(&m.task), 30);
+                    // A one-step task and its step are the same words: say them once.
+                    if same_words(&m.step_title, &m.task) {
+                        c.detail.clear();
+                    }
                     c.meta = if m.step_index > 0 {
                         format!("step {}", m.step_index)
                     } else {
@@ -353,6 +378,8 @@ impl Content {
                 }
             }
             Phase::PlanCheck => {
+                // The plan waits a set time: the ring shows how long is left.
+                c.glyph = Glyph::Ring;
                 c.title = "Here’s the plan".into();
                 c.primary = "Start".into();
                 c.secondary = "Cancel".into();
@@ -781,6 +808,25 @@ pub(crate) mod tests {
         assert_eq!(doing("click \"Empty Trash\""), "Clicking \"Empty Trash\"");
         assert_eq!(doing("Sorting by price"), "Sorting by price");
         assert_eq!(doing("Reticulate splines"), "Reticulate splines");
+        assert_eq!(doing("Go to Trash"), "Opening Trash");
+        assert_eq!(doing("Go to the Documents folder."), "Opening Documents folder");
+        assert_eq!(doing("Open GNOME Papers."), "Opening GNOME Papers");
+        assert!(same_words("Open GNOME Papers.", "open gnome  papers"));
+        assert!(!same_words("", ""));
+        let m = model(&[
+            UiEvent::Working {
+                task: "Open GNOME Papers".into(),
+            },
+            UiEvent::Step {
+                index: 1,
+                title: "Open GNOME Papers.".into(),
+            },
+        ]);
+        let c = Content::of(&m, 1.0);
+        assert_eq!(
+            (c.title.as_str(), c.detail.as_str()),
+            ("Opening GNOME Papers", "")
+        );
         assert_eq!(quoted("click “Empty Trash” in Files"), Some("Empty Trash"));
         assert_eq!(quoted("run `rm x`"), None);
         let m = model(&[

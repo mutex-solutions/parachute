@@ -35,6 +35,9 @@ pub struct Anim {
     last: f64,
     started: bool,
     pub reduce_motion: bool,
+    /// Settled smoke at 60 frames a second while listening and working (`PARACHUTE_SMOOTH=1`):
+    /// smoother, at about twice the processor time.
+    pub smooth: bool,
 }
 
 /// Seconds between two frames of a morph.
@@ -66,6 +69,7 @@ impl Anim {
             last: 0.0,
             started: false,
             reduce_motion: false,
+            smooth: false,
         }
     }
 
@@ -222,6 +226,9 @@ impl Anim {
             } else {
                 None
             };
+        }
+        if self.smooth && matches!(m.phase, Phase::Listening | Phase::Heard | Phase::Working) {
+            return Some(MORPH);
         }
         match m.phase {
             // Morphs run at 60 a second (above). Settled smoke is slow: these rates keep the
