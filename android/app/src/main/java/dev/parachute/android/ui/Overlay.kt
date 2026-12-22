@@ -83,15 +83,29 @@ object Overlay : UiBus.StateListener, OverlayHooks, Aura.Host {
      * lies over a quick-settings tile.
      */
     fun onWindows(s: PhoneUseAccessibilityService, ws: List<android.view.accessibility.AccessibilityWindowInfo>) {
+        val up = shadeIn(s, ws)
+        main.post { if (up != shade) { shade = up; applyLock() } }
+    }
+
+    private fun shadeIn(s: PhoneUseAccessibilityService, ws: List<android.view.accessibility.AccessibilityWindowInfo>): Boolean {
         val screen = s.resources.displayMetrics.heightPixels
         val r = Rect()
-        val up = runCatching {
+        return runCatching {
             ws.any { w ->
                 w.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_SYSTEM &&
                     run { w.getBoundsInScreen(r); r.height() > screen / 2 } && w.root?.packageName?.toString() == "com.android.systemui"
             }
         }.getOrDefault(false)
-        main.post { if (up != shade) { shade = up; applyLock() } }
+    }
+
+    /**
+     * Whether an answer may be taken right now: asked of the system at the moment of the tap, not from the last
+     * window event, so a button that is still on screen while the shade comes down cannot say yes.
+     */
+    private fun answerable(): Boolean {
+        if (away || stopOnly || hiddenForShot) return false
+        val s = service ?: return false
+        return !shadeIn(s, runCatching { s.windows }.getOrDefault(emptyList()))
     }
 
     /** True while a task runs under the open shade: then only Stop shows and takes touches, no card, glow or marks. */
@@ -106,8 +120,13 @@ object Overlay : UiBus.StateListener, OverlayHooks, Aura.Host {
         hiddenForShot = false
         pill?.bare = only
         if (only) { marks?.alpha = 0f; aura?.setAlpha(0f) }
+        // Under the shade Stop leaves the pill's place (it would lie on a quick-settings tile) for the free strip at
+        // the bottom of the screen. Only if it cannot be shown there does the pill's own Stop stay.
+        val moved = only && (spare != null || spareStop(emptyList()))
+        if (!only && wasStopOnly) { unwindow(spare); spare = null }
+        pill?.stopAway = moved
         val stop = pill?.stopBounds()?.apply { offset(0, drop) }
-        touches.forEach { setTouchable(it, !away && (!only || (stop != null && Rect.intersects(it.home, stop)))) }
+        touches.forEach { setTouchable(it, !away && (!only || (!moved && stop != null && Rect.intersects(it.home, stop)))) }
         // Back from under the shade, an answer button is live only after a moment, like a card that just appeared.
         if (wasStopOnly && !only) pill?.rearm()
         wasStopOnly = only
@@ -371,6 +390,7 @@ object Overlay : UiBus.StateListener, OverlayHooks, Aura.Host {
     /** A Stop button 16 dp above the bottom inset (or at the top when the gesture also touches that place). */
     private fun spareStop(starts: List<Pair<Int, Int>>): Boolean {
         val s = service ?: return false
+        spare?.let { unwindow(it); spare = null }
         val d = s.resources.displayMetrics.density
         val size = (56 * d).toInt()
         val m = wm(s).currentWindowMetrics
@@ -438,7 +458,11 @@ object Overlay : UiBus.StateListener, OverlayHooks, Aura.Host {
 
         override fun performClick(): Boolean {
             super.performClick()
-            action?.let { if (it is UiAction.Stop) stopTapped = true; UiBus.act(it) }
+            action?.let {
+                if ((it is UiAction.Answer || it is UiAction.PlanAnswer) && !answerable()) return true
+                if (it is UiAction.Stop) stopTapped = true
+                UiBus.act(it)
+            }
             return true
         }
 
@@ -472,9 +496,11 @@ object Overlay : UiBus.StateListener, OverlayHooks, Aura.Host {
                         performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                         if (hit.action is UiAction.Stop) stopTapped = true
                         if (hit.action is UiAction.Answer || hit.action is UiAction.PlanAnswer) {
+                            // An answer counts only if the card is really in front, at the tap and when it is sent.
+                            if (!answerable()) return true
                             // The answer button stays pressed for a moment, so the tap is seen before the card folds.
                             pill.setPressed(hit.id)
-                            postDelayed({ pill.setPressed(-1); UiBus.act(hit.action) }, 100)
+                            postDelayed({ pill.setPressed(-1); if (answerable()) UiBus.act(hit.action) }, 100)
                         } else {
                             UiBus.act(hit.action)
                         }

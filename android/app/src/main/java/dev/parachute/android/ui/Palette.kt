@@ -148,8 +148,12 @@ class Palette(context: Context) {
             return (ch(24) shl 24) or (ch(16) shl 16) or (ch(8) shl 8) or ch(0)
         }
 
-        /** True when the user turned animations off (Settings > Accessibility > Remove animations). */
+        /**
+         * True when the user turned animations off: on the phone (Settings > Accessibility > Remove animations) or in
+         * Parachute's own settings ("Reduce motion", the `reduce_motion` preference of the app's settings store).
+         */
         fun reduceMotion(context: Context): Boolean =
-            Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
+            Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f ||
+                context.applicationContext.getSharedPreferences("settings", Context.MODE_PRIVATE).getBoolean("reduce_motion", false)
     }
 }

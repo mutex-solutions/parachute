@@ -134,7 +134,8 @@ class AndroidHost : Host {
      * Finds what the control called [label] belongs to in the last read of the screen, so a question about a risky
      * tap can name the thing and not only the button: for "Delete" in a timer's card, the timer's label and time.
      * It looks at the smallest group round the control that holds other, non-button text and is not most of the
-     * screen. Null when the control is not on the last read; [Subject.name] is empty when nothing names the thing.
+     * screen, and takes only text in the same row as the control (never a heading or a neighbouring line: no guessed
+     * names). Null when the control is not on the last read; [Subject.name] is empty when nothing names the thing.
      */
     fun subject(label: String): Subject? = runCatching {
         val all = synchronized(this) { nodes }
@@ -153,13 +154,17 @@ class AndroidHost : Host {
         fun isButton(n: UiNode) = n.clickable || n.checkable || n.editable || n.className?.endsWith("Button") == true ||
             sameWindow.any { it.clickable && it.path.size < n.path.size && under(n, it.path) && (it.bounds.bottom - it.bounds.top) < screenH / 8 && it.children.size <= 2 }
         var words = emptyList<String>()
+        val tb = t.bounds
         // First plain text only; then also text that can be tapped itself (a timer's label opens its editor).
         search@ for (strict in listOf(true, false)) for (depth in t.path.size - 1 downTo 0) {
             val root = t.path.subList(0, depth)
             val group = sameWindow.firstOrNull { it.path == root } ?: continue
             if ((group.bounds.bottom - group.bounds.top) > screenH * 3 / 4) break
             words = sameWindow.asSequence()
-                .filter { it !== t && under(it, root) && !under(it, t.path) && it.visibleToUser }
+                // Only text in the control's own row: a line above or below may be a section heading or another item,
+                // and a wrong name in the question is worse than none.
+                .filter { it !== t && under(it, root) && !under(it, t.path) && it.visibleToUser && !it.heading }
+                .filter { it.bounds.top < tb.bottom && it.bounds.bottom > tb.top }
                 .filter { if (strict) !isButton(it) else it.className?.endsWith("Button") != true && !it.checkable && !it.editable && !it.text.isNullOrBlank() }
                 .map { labelOf(it).replace(Regex("\\s+"), " ") }
                 .filter { it.length in 1..60 && !it.equals(want, true) && it.any { c -> c.isLetter() } }
