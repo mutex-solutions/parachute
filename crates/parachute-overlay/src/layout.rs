@@ -518,7 +518,7 @@ impl Row {
 }
 
 /// The least room in which a scrolling detail is still readable.
-const DETAIL_WINDOW: f32 = 96.0;
+const DETAIL_WINDOW: f32 = 200.0;
 /// A scrolling row waits this long at each end, and moves at this speed (logical pixels a second).
 const MARQUEE_HOLD: f32 = 1.6;
 const MARQUEE_SPEED: f32 = 34.0;
@@ -795,7 +795,17 @@ pub(crate) mod tests {
         let l = layout(&c, &mut Mono);
         assert_eq!(l.w, MAX_BUSY_W);
         assert!(l.text_w < l.title_w + l.detail_w);
-        assert!(matches!(l.row, Row::Detail { over } if over > 0.0), "{:?}", l.row);
+        // Beside a long headline there is no room to read a scrolling request: it is left out.
+        assert_eq!(l.row, Row::TitleOnly);
+        let mut short = m.clone();
+        short.step_title = "open Files".into();
+        let l2 = layout(&Content::of(&short, 2.0), &mut Mono);
+        assert!(
+            matches!(l2.row, Row::Detail { over } if over > 0.0),
+            "{:?}",
+            l2.row
+        );
+        assert_eq!(l2.w, l.w);
         let right = 12.0 + l.meta_w + l.key_w + 4.0 + 8.0 + 28.0 + 6.0;
         assert!((TEXT_X + l.text_w + right - l.w).abs() < 0.01);
     }

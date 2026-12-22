@@ -612,13 +612,31 @@ impl Painter {
                 _ => {
                     blit(px, &title, x, ty, on, a, text_right, fade);
                     x += (title.w as f32).min(room);
-                    let off = match row {
-                        Row::Detail { over } => marquee(over, f.row_t) * s,
-                        _ => 0.0,
-                    };
-                    if let Some(m) = detail.filter(|_| row != Row::TitleOnly && text_right - x > 56.0 * s) {
-                        let dy = cy - m.h as f32 / 2.0;
-                        blit_window(px, &m, x - off, dy, on, 0.86 * a, (x, text_right), fade);
+                    let shown = row != Row::TitleOnly && text_right - x > 56.0 * s;
+                    match (detail.filter(|_| shown), row) {
+                        (Some(_), Row::Detail { over }) => {
+                            // The " · " stays beside the headline; the request scrolls after it.
+                            let sep = fonts.mask(" · ", TEXT_SIZE * s, false, None, 1);
+                            let m = fonts.mask(&c.detail, TEXT_SIZE * s, false, None, 1);
+                            let dy = cy - m.h as f32 / 2.0;
+                            blit(
+                                px,
+                                &sep,
+                                x,
+                                cy - sep.h as f32 / 2.0,
+                                on,
+                                0.86 * a,
+                                text_right,
+                                fade,
+                            );
+                            let x = x + sep.w as f32;
+                            let off = marquee(over, f.row_t) * s;
+                            blit_window(px, &m, x - off, dy, on, 0.86 * a, (x, text_right), fade);
+                        }
+                        (Some(m), _) => {
+                            blit(px, &m, x, cy - m.h as f32 / 2.0, on, 0.86 * a, text_right, fade);
+                        }
+                        (None, _) => {}
                     }
                 }
             }
