@@ -37,6 +37,9 @@ pub struct Anim {
     pub reduce_motion: bool,
 }
 
+/// Seconds between two frames of a morph.
+pub const MORPH: f32 = 1.0 / 60.0;
+
 impl Anim {
     pub fn new(content: Content, layout: Layout) -> Self {
         Self {
@@ -210,7 +213,8 @@ impl Anim {
             return None;
         }
         if moving || swapping || fading || shaking {
-            return Some(0.0);
+            // Morphs: 60 a second is smooth; a 130 Hz display would double the cost for nothing.
+            return Some(MORPH);
         }
         if self.reduce_motion {
             return if m.phase == Phase::Listening {
@@ -220,7 +224,7 @@ impl Anim {
             };
         }
         match m.phase {
-            // Morphs run at the display's rate (above). Settled smoke is slow: these rates keep the
+            // Morphs run at 60 a second (above). Settled smoke is slow: these rates keep the
             // whole overlay under a tenth of one core (see `examples/bench.rs`).
             Phase::Listening | Phase::Heard | Phase::Opening => Some(1.0 / 30.0),
             Phase::Working => Some(1.0 / 20.0),

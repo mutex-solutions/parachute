@@ -85,7 +85,7 @@ impl Scene {
         }
         let theme = self.theme(now);
         let next = self.anim.step(&self.model, &theme, now);
-        if fading { Some(0.0) } else { next }
+        if fading { Some(crate::anim::MORPH) } else { next }
     }
 
     /// Paint the pill surface. Call `update` first.
