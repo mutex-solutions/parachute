@@ -15,9 +15,17 @@ import dev.parachute.android.TaskRunner
  * closes it; while Parachute works the tile is lit and says "Stop".
  */
 class ParachuteTile : TileService() {
+    /** Remembered, so the setup screen can show the tile step as done however the tile was added. */
+    private fun remember(added: Boolean) =
+        getSharedPreferences("app", MODE_PRIVATE).edit().putBoolean("tile_added", added).apply()
+
+    override fun onTileAdded() { super.onTileAdded(); remember(true) }
+    override fun onTileRemoved() { super.onTileRemoved(); remember(false) }
+
     override fun onStartListening() {
         super.onStartListening()
         val tile = qsTile ?: return
+        remember(true)
         val working = TaskRunner.running
         tile.state = if (AssistantService.isOpen || working) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
         tile.label = "Parachute"
