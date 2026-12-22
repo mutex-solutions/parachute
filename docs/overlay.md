@@ -91,6 +91,11 @@ hl.layer_rule({ match = { namespace = "^(parachute-pill|parachute-aura|parachute
 `PARACHUTE_REDUCE_MOTION=1`, or Hyprland animations switched off, gives a still
 pill: no drifting smoke, no morphs, states cross-fade.
 
+Morphs between states run at 60 frames a second. The settled smoke is drawn on the
+processor and runs slower (30 a second while listening, 20 while working), which keeps
+the overlay under a tenth of one core. `PARACHUTE_SMOOTH=1` draws the settled smoke at
+60 a second too, for about twice the processor time.
+
 ## How the parts talk
 
 The overlay listens on `$XDG_RUNTIME_DIR/parachute/ui.sock`
