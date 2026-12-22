@@ -1,0 +1,27 @@
+[package]
+name = "parachute-settings"
+description = "Parachute's Settings window (GTK4 + libadwaita), themed with the Omarchy theme."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "parachute-settings"
+path = "src/main.rs"
+
+[features]
+# The window itself. Off by default so the workspace builds on machines without the GTK4
+# and libadwaita development files; build the real thing with `--features gui`.
+gui = ["dep:gtk", "dep:adw"]
+
+[dependencies]
+parachute-config = { path = "../parachute-config" }
+serde_json.workspace = true
+gtk = { package = "gtk4", version = "0.11", features = ["v4_12"], optional = true }
+adw = { package = "libadwaita", version = "0.9", features = ["v1_5"], optional = true }
+
+[lints]
+workspace = true

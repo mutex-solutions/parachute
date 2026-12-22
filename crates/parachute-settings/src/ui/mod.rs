@@ -1,0 +1,474 @@
+//! The window: a sidebar of pages and, per page, cards of rows built from [`crate::form`].
+
+mod extras;
+mod launch;
+mod paint;
+mod rows;
+
+use crate::{css, form};
+use adw::prelude::*;
+use gtk::{gdk, gio, glib};
+use parachute_config::{Config, Theme};
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+/// What every row needs: the settings, the toast layer, and the list of functions that
+/// re-read a row from the settings after the file changed on disk.
+pub struct Ctx {
+    pub cfg: RefCell<Config>,
+    pub theme: RefCell<Theme>,
+    toasts: adw::ToastOverlay,
+    last_toast: RefCell<Option<adw::Toast>>,
+    refreshers: RefCell<Vec<Box<dyn Fn(&Config)>>>,
+    /// True while rows are being filled from the file: their change handlers must not save.
+    loading: Cell<bool>,
+    /// The stamp of the files as we last wrote or read them.
+    seen: Cell<u64>,
+    theme_seen: Cell<u64>,
+    provider: gtk::CssProvider,
+    /// Widgets that paint with theme colours and must redraw after a theme switch.
+    painted: RefCell<Vec<gtk::DrawingArea>>,
+}
+
+impl Ctx {
+    /// True while rows are being filled from the file.
+    pub fn loading(&self) -> bool {
+        self.loading.get()
+    }
+
+    /// Store a value and save. An empty value removes the key. Returns false (and says
+    /// why in a toast) when the value does not fit.
+    pub fn set(&self, path: &str, value: &str) -> bool {
+        if self.loading.get() {
+            return true;
+        }
+        let result = {
+            let mut cfg = self.cfg.borrow_mut();
+            if cfg.file_value(path).as_deref().unwrap_or("") == value.trim() {
+                return true;
+            }
+            let r = if value.trim().is_empty() {
+                cfg.unset(path)
+            } else {
+                cfg.set(path, value)
+            };
+            r.and_then(|()| cfg.save())
+        };
+        match result {
+            Ok(()) => {
+                self.seen.set(parachute_config::stamp(&self.cfg.borrow().paths));
+                self.toast("Saved");
+                if path.starts_with("look.") {
+                    self.retheme();
+                }
+                true
+            }
+            Err(e) => {
+                self.toast(&format!("{e:#}"));
+                false
+            }
+        }
+    }
+
+    /// Show a short message at the bottom; it replaces the one before.
+    pub fn toast(&self, text: &str) {
+        if let Some(old) = self.last_toast.take() {
+            old.dismiss();
+        }
+        let toast = adw::Toast::builder().title(text).timeout(2).build();
+        self.toasts.add_toast(toast.clone());
+        self.last_toast.replace(Some(toast));
+    }
+
+    /// Register a function that re-reads a row from the settings.
+    pub fn on_reload(&self, f: impl Fn(&Config) + 'static) {
+        self.refreshers.borrow_mut().push(Box::new(f));
+    }
+
+    /// Fill every row from the settings.
+    pub fn refresh_rows(&self) {
+        self.loading.set(true);
+        let cfg = self.cfg.borrow();
+        for f in self.refreshers.borrow().iter() {
+            f(&cfg);
+        }
+        drop(cfg);
+        self.loading.set(false);
+    }
+
+    /// Register a widget that paints with theme colours.
+    pub fn paints(&self, area: &gtk::DrawingArea) {
+        self.painted.borrow_mut().push(area.clone());
+    }
+
+    /// True when motion should be kept still.
+    pub fn reduce_motion(&self) -> bool {
+        match self.cfg.borrow().effective("look.reduce_motion").0.as_str() {
+            "on" | "1" | "true" => true,
+            "off" | "0" | "false" => false,
+            _ => gtk::Settings::default().is_some_and(|s| !s.is_gtk_enable_animations()),
+        }
+    }
+
+    /// Re-read the theme and restyle the window.
+    pub fn retheme(&self) {
+        let follow = self.cfg.borrow().effective("look.follow_theme").0;
+        let follow = !matches!(follow.as_str(), "false" | "0");
+        let theme = Theme::current(follow);
+        adw::StyleManager::default().set_color_scheme(if theme.dark {
+            adw::ColorScheme::ForceDark
+        } else {
+            adw::ColorScheme::ForceLight
+        });
+        let shape = css::Shape {
+            rounding: hypr_rounding(theme.from_omarchy),
+        };
+        self.provider
+            .load_from_string(&css::css(&theme, shape, self.reduce_motion()));
+        self.theme.replace(theme);
+        for area in self.painted.borrow().iter() {
+            area.queue_draw();
+        }
+    }
+
+    /// Once a second: pick up edits made elsewhere and theme switches.
+    fn poll(&self) {
+        let stamp = parachute_config::stamp(&self.cfg.borrow().paths);
+        if stamp != self.seen.get() {
+            self.seen.set(stamp);
+            let paths = self.cfg.borrow().paths.clone();
+            match Config::load_from(paths) {
+                Ok(cfg) => {
+                    self.cfg.replace(cfg);
+                    self.refresh_rows();
+                    self.retheme();
+                }
+                Err(e) => self.toast(&format!("{e:#}")),
+            }
+        }
+        let theme_stamp = parachute_config::theme::stamp();
+        if theme_stamp != self.theme_seen.get() {
+            self.theme_seen.set(theme_stamp);
+            self.retheme();
+        }
+    }
+}
+
+/// Hyprland's `decoration:rounding`, so cards have the corners the desktop has. Omarchy's
+/// default is 0. Off Hyprland: 10.
+fn hypr_rounding(omarchy: bool) -> u32 {
+    let out = std::process::Command::new("hyprctl")
+        .args(["-j", "getoption", "decoration:rounding"])
+        .output();
+    let text = out
+        .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+        .unwrap_or_default();
+    text.split("\"int\":")
+        .nth(1)
+        .and_then(|t| t.trim().split(|c: char| !c.is_ascii_digit()).next()?.parse().ok())
+        .unwrap_or(if omarchy { 0 } else { 10 })
+}
+
+/// The `parachute` command: the binary next to this one, else the one on PATH.
+pub fn parachute() -> std::process::Command {
+    let sibling = std::env::current_exe()
+        .ok()
+        .and_then(|p| Some(p.parent()?.join("parachute")));
+    match sibling {
+        Some(p) if p.is_file() => std::process::Command::new(p),
+        _ => std::process::Command::new("parachute"),
+    }
+}
+
+/// Run a command off the main thread and hand its exit status and output (stdout then
+/// stderr) to `done` on the main thread.
+pub fn run_async(mut cmd: std::process::Command, done: impl FnOnce(bool, String) + 'static) {
+    glib::spawn_future_local(async move {
+        let result = gio::spawn_blocking(move || {
+            cmd.stdin(std::process::Stdio::null());
+            match cmd.output() {
+                Ok(o) => {
+                    let mut text = String::from_utf8_lossy(&o.stdout).to_string();
+                    let err = String::from_utf8_lossy(&o.stderr);
+                    if !err.trim().is_empty() {
+                        if !text.is_empty() && !text.ends_with('\n') {
+                            text.push('\n');
+                        }
+                        text.push_str(&err);
+                    }
+                    (o.status.success(), text)
+                }
+                Err(e) => (false, format!("cannot run it: {e}")),
+            }
+        })
+        .await;
+        let (ok, text) = result.unwrap_or((false, "the command panicked".into()));
+        done(ok, text);
+    });
+}
+
+/// Start the application; returns when the window closes.
+pub fn run(page: Option<String>) -> std::process::ExitCode {
+    let app = adw::Application::builder()
+        .application_id("dev.parachute.Settings")
+        .build();
+    app.connect_activate(move |app| {
+        // A second `parachute settings` raises the window that is already open.
+        if let Some(w) = app.active_window() {
+            w.present();
+            return;
+        }
+        match build(app, page.as_deref()) {
+            Ok(window) => window.present(),
+            Err(e) => {
+                eprintln!("parachute-settings: {e:#}");
+                app.quit();
+            }
+        }
+    });
+    app.run_with_args::<&str>(&[]).into()
+}
+
+fn build(app: &adw::Application, open: Option<&str>) -> Result<adw::ApplicationWindow, String> {
+    let paths = parachute_config::Paths::discover();
+    // First run: write the documented templates so the files explain themselves.
+    let _ = parachute_config::store::init(&paths);
+    let cfg = Config::load_from(paths).map_err(|e| format!("{e:#}"))?;
+    let display = gdk::Display::default().ok_or("no display")?;
+    let provider = gtk::CssProvider::new();
+    gtk::style_context_add_provider_for_display(&display, &provider, gtk::STYLE_PROVIDER_PRIORITY_USER);
+
+    let toasts = adw::ToastOverlay::new();
+    let ctx = Rc::new(Ctx {
+        seen: Cell::new(parachute_config::stamp(&cfg.paths)),
+        theme_seen: Cell::new(parachute_config::theme::stamp()),
+        cfg: RefCell::new(cfg),
+        theme: RefCell::new(Theme::builtin(true)),
+        toasts: toasts.clone(),
+        last_toast: RefCell::new(None),
+        refreshers: RefCell::new(Vec::new()),
+        loading: Cell::new(false),
+        provider,
+        painted: RefCell::new(Vec::new()),
+    });
+    ctx.retheme();
+
+    let pages = form::pages();
+    let stack = gtk::Stack::builder()
+        .transition_type(gtk::StackTransitionType::Crossfade)
+        .transition_duration(if ctx.reduce_motion() { 0 } else { 140 })
+        .vexpand(true)
+        .hexpand(true)
+        .build();
+    let nav = gtk::ListBox::builder()
+        .selection_mode(gtk::SelectionMode::Single)
+        .build();
+    nav.add_css_class("nav");
+    for page in &pages {
+        stack.add_named(&build_page(&ctx, page), Some(page.id));
+        let row = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(12)
+            .margin_top(9)
+            .margin_bottom(9)
+            .margin_start(12)
+            .margin_end(10)
+            .build();
+        let glyph = gtk::Label::builder().label(page.icon).xalign(0.0).build();
+        glyph.add_css_class("glyph");
+        row.append(&glyph);
+        row.append(&gtk::Label::builder().label(page.title).xalign(0.0).build());
+        nav.append(&row);
+    }
+    {
+        let stack = stack.clone();
+        let ids: Vec<&'static str> = pages.iter().map(|p| p.id).collect();
+        nav.connect_row_selected(move |_, row| {
+            if let Some(id) = row.and_then(|r| ids.get(usize::try_from(r.index()).ok()?)) {
+                stack.set_visible_child_name(id);
+            }
+        });
+    }
+    let first = open
+        .and_then(|id| pages.iter().position(|p| p.id == id))
+        .unwrap_or(0);
+    nav.select_row(nav.row_at_index(i32::try_from(first).unwrap_or(0)).as_ref());
+
+    // Sidebar: the mark over drifting smoke, the pages, the version.
+    let sidebar = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .width_request(232)
+        .hexpand(false)
+        .build();
+    sidebar.add_css_class("sidebar-pane");
+    sidebar.append(&paint::brand(&ctx));
+    let nav_scroll = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .vexpand(true)
+        .child(&nav)
+        .build();
+    sidebar.append(&nav_scroll);
+    let foot = gtk::Label::builder()
+        .label(format!(
+            "v{} · config.toml\nchanges apply live",
+            env!("CARGO_PKG_VERSION")
+        ))
+        .xalign(0.0)
+        .margin_start(22)
+        .margin_bottom(20)
+        .margin_top(8)
+        .build();
+    foot.add_css_class("foot");
+    sidebar.append(&foot);
+
+    // Content: window controls on top of the page.
+    // No header bar: on Hyprland the compositor draws the border and there are no window
+    // buttons. Elsewhere a slim one keeps the window movable and closable.
+    let content = adw::ToolbarView::new();
+    if std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_none() {
+        content.add_top_bar(&adw::HeaderBar::builder().show_title(false).build());
+    }
+    content.set_content(Some(&stack));
+    content.add_css_class("content-pane");
+    content.set_hexpand(true);
+
+    let body = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .build();
+    body.append(&sidebar);
+    body.append(&content);
+    toasts.set_child(Some(&body));
+
+    let window = adw::ApplicationWindow::builder()
+        .application(app)
+        .title("Parachute Settings")
+        .default_width(940)
+        .default_height(690)
+        .width_request(720)
+        .height_request(480)
+        .content(&toasts)
+        .build();
+    window.add_css_class("parachute");
+
+    // Esc and Ctrl+W close the window, like a dialog.
+    let keys = gtk::EventControllerKey::new();
+    {
+        let window = window.clone();
+        keys.connect_key_pressed(move |_, key, _, mods| {
+            let close = key == gdk::Key::Escape
+                || (key == gdk::Key::w && mods.contains(gdk::ModifierType::CONTROL_MASK));
+            if close {
+                window.close();
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+    }
+    window.add_controller(keys);
+
+    ctx.refresh_rows();
+    {
+        let ctx = Rc::downgrade(&ctx);
+        glib::timeout_add_seconds_local(1, move || match ctx.upgrade() {
+            Some(ctx) => {
+                ctx.poll();
+                glib::ControlFlow::Continue
+            }
+            None => glib::ControlFlow::Break,
+        });
+    }
+    // Keep the context alive as long as the window.
+    window.connect_destroy(move |_| {
+        let _ = &ctx;
+    });
+    Ok(window)
+}
+
+/// One page: the title, a muted sentence, then flat rows separated by hairlines.
+fn build_page(ctx: &Rc<Ctx>, page: &form::Page) -> gtk::Widget {
+    let column = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(18)
+        .margin_top(30)
+        .margin_bottom(30)
+        .margin_start(32)
+        .margin_end(32)
+        .build();
+    let head = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(8)
+        .build();
+    let title = gtk::Label::builder().label(page.title).xalign(0.0).build();
+    title.add_css_class("page-title");
+    head.append(&title);
+    let help = gtk::Label::builder()
+        .label(form::plain(page.help))
+        .xalign(0.0)
+        .wrap(true)
+        .build();
+    help.add_css_class("page-help");
+    head.append(&help);
+    column.append(&head);
+
+    for group in &page.groups {
+        let boxed = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(4)
+            .build();
+        if !group.title.is_empty() {
+            let t = gtk::Label::builder()
+                .label(group.title.to_uppercase())
+                .xalign(0.0)
+                .margin_top(8)
+                .build();
+            t.add_css_class("group-title");
+            boxed.append(&t);
+        }
+        if !group.help.is_empty() {
+            let h = gtk::Label::builder()
+                .label(group.help)
+                .xalign(0.0)
+                .wrap(true)
+                .build();
+            h.add_css_class("page-help");
+            boxed.append(&h);
+        }
+        let list = gtk::ListBox::builder()
+            .selection_mode(gtk::SelectionMode::None)
+            .build();
+        list.add_css_class("flat");
+        for row in &group.rows {
+            list.append(&rows::build(ctx, row));
+        }
+        match group.extra {
+            Some(form::Extra::ModelTest) => list.append(&extras::model_test(ctx)),
+            Some(form::Extra::MicList) => list.append(&extras::mic_list(ctx)),
+            Some(form::Extra::Bindings) => list.append(&extras::bindings(ctx)),
+            Some(form::Extra::About) => extras::about(ctx, &list),
+            Some(form::Extra::SmokePreview) => boxed.append(&paint::preview(ctx)),
+            Some(form::Extra::SelfTest) => boxed.append(&extras::self_test(ctx)),
+            Some(form::Extra::Launch) => boxed.append(&launch::editor(ctx)),
+            None => {}
+        }
+        if list.first_child().is_some() {
+            boxed.append(&list);
+        }
+        column.append(&boxed);
+    }
+    if let Some(cmd) = form::cli_hint(page) {
+        let also = gtk::Label::builder()
+            .label(format!("Also: {cmd}"))
+            .xalign(0.0)
+            .wrap(true)
+            .selectable(true)
+            .margin_top(4)
+            .build();
+        also.add_css_class("also");
+        column.append(&also);
+    }
+    gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .child(&column)
+        .build()
+        .upcast()
+}

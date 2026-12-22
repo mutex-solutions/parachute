@@ -1,0 +1,251 @@
+//! The window's stylesheet, generated from the theme: libadwaita's colours are replaced
+//! with the Omarchy palette, corners follow Hyprland's rounding, and the font is the
+//! desktop's. No GTK here, so it is testable anywhere.
+
+use parachute_config::theme::{Rgb, Theme};
+
+/// Corner radii derived from Hyprland's `decoration:rounding` (Omarchy's default is 0:
+/// square corners everywhere).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Shape {
+    pub rounding: u32,
+}
+
+impl Shape {
+    /// Cards and lists.
+    pub fn card(self) -> u32 {
+        self.rounding.min(14)
+    }
+    /// Buttons and fields.
+    pub fn control(self) -> u32 {
+        self.rounding.min(8)
+    }
+}
+
+/// Black or white, whichever reads better on `bg`.
+pub fn ink_on(bg: Rgb) -> Rgb {
+    if bg.luma() > 0.55 {
+        Rgb(0x14, 0x14, 0x18)
+    } else {
+        Rgb(0xff, 0xff, 0xff)
+    }
+}
+
+/// The accent as text on the window background: pushed away from the background until it
+/// is readable (a pale accent on a light theme, a dark one on a dark theme).
+pub fn accent_text(t: &Theme) -> Rgb {
+    let mut c = t.accent;
+    let target = if t.dark { Rgb(255, 255, 255) } else { Rgb(0, 0, 0) };
+    let mut i = 0;
+    while (c.luma() - t.background.luma()).abs() < 0.35 && i < 8 {
+        c = c.mix(target, 0.15);
+        i += 1;
+    }
+    c
+}
+
+/// The whole stylesheet.
+pub fn css(t: &Theme, shape: Shape, reduce_motion: bool) -> String {
+    let (bg, fg) = (t.background, t.foreground);
+    let shade = if t.dark { Rgb(0, 0, 0) } else { fg };
+    let sidebar = bg;
+    let raised = bg.mix(fg, 0.07);
+    let accent_fg = ink_on(t.accent);
+    let accent_text = accent_text(t);
+    let vars = [
+        ("window-bg-color", bg.hex()),
+        ("window-fg-color", fg.hex()),
+        (
+            "view-bg-color",
+            bg.mix(shade, if t.dark { 0.12 } else { 0.0 }).hex(),
+        ),
+        ("view-fg-color", fg.hex()),
+        ("headerbar-bg-color", bg.hex()),
+        ("headerbar-fg-color", fg.hex()),
+        ("headerbar-border-color", fg.hex()),
+        ("headerbar-backdrop-color", bg.hex()),
+        ("headerbar-shade-color", "transparent".into()),
+        ("sidebar-bg-color", sidebar.hex()),
+        ("sidebar-fg-color", fg.hex()),
+        ("sidebar-backdrop-color", sidebar.hex()),
+        ("sidebar-shade-color", "transparent".into()),
+        ("sidebar-border-color", fg.rgba(0.10)),
+        ("card-bg-color", fg.rgba(0.045)),
+        ("card-fg-color", fg.hex()),
+        ("card-shade-color", fg.rgba(0.08)),
+        ("dialog-bg-color", raised.hex()),
+        ("dialog-fg-color", fg.hex()),
+        ("popover-bg-color", raised.hex()),
+        ("popover-fg-color", fg.hex()),
+        ("popover-shade-color", fg.rgba(0.08)),
+        ("accent-bg-color", t.accent.hex()),
+        ("accent-fg-color", accent_fg.hex()),
+        ("accent-color", accent_text.hex()),
+        ("destructive-bg-color", t.red.hex()),
+        ("destructive-fg-color", ink_on(t.red).hex()),
+        ("destructive-color", t.red.hex()),
+        ("success-bg-color", t.green.hex()),
+        ("success-fg-color", ink_on(t.green).hex()),
+        ("success-color", t.green.hex()),
+        ("warning-bg-color", t.yellow.hex()),
+        ("warning-fg-color", ink_on(t.yellow).hex()),
+        ("warning-color", t.yellow.hex()),
+        ("error-bg-color", t.red.hex()),
+        ("error-fg-color", ink_on(t.red).hex()),
+        ("error-color", t.red.hex()),
+    ];
+    let mut out = String::new();
+    // libadwaita before 1.6 reads named colours; 1.6 and later read CSS variables.
+    for (name, value) in &vars {
+        out.push_str(&format!("@define-color {} {value};\n", name.replace('-', "_")));
+    }
+    out.push_str(":root {\n");
+    for (name, value) in &vars {
+        out.push_str(&format!("  --{name}: {value};\n"));
+    }
+    out.push_str(&format!("  --window-radius: {}px;\n}}\n", shape.rounding.min(16)));
+    let font = t
+        .font
+        .as_deref()
+        .map(|f| format!("font-family: \"{}\", monospace;", f.replace('"', "")))
+        .unwrap_or_default();
+    let (card, control) = (shape.card(), shape.control());
+    let motion = if reduce_motion {
+        "* { transition: none; animation: none; }"
+    } else {
+        ""
+    };
+    // Design tokens (LAB/design/tokens.md): text at 72 % and 52 %, hairline 12 %, fills 9/15/22 %.
+    out.push_str(&format!(
+        r#"
+{motion}
+window.parachute {{ {font} font-size: 13px; border-radius: {window}px; box-shadow: none; outline: none; }}
+window.parachute, window.parachute .content-pane {{ background-color: {bg}; color: {fg}; }}
+window.parachute headerbar {{ background: transparent; box-shadow: none; border: none; min-height: 0; }}
+window.parachute .sidebar-pane {{ background-color: {bg}; border-right: 1px solid {hairline}; }}
+
+/* Sidebar */
+.parachute .brand-title {{ font-weight: 700; font-size: 1.3em; }}
+.parachute .nav {{ background: transparent; padding: 0 10px; }}
+.parachute .nav row {{ border-radius: {control}px; padding: 0; margin: 0; color: {fg2}; }}
+.parachute .nav row:hover {{ background-color: {fill}; }}
+.parachute .nav row:selected {{ background-color: {selected}; color: {fg}; }}
+.parachute .nav row .glyph {{ color: {accent_text}; min-width: 18px; }}
+.parachute .nav row label {{ font-size: 1.08em; }}
+.parachute .foot {{ color: {fg3}; font-size: 0.95em; }}
+
+/* Pages */
+.parachute .page-title {{ font-size: 1.45em; font-weight: 700; }}
+.parachute .page-help {{ color: {fg3}; font-size: 1.04em; }}
+.parachute .group-title {{ color: {accent_text}; font-size: 0.86em; font-weight: 700; letter-spacing: 0.1em; }}
+.parachute .also {{ color: {fg3}; }}
+.parachute .also .cmd {{ color: {fg2}; }}
+.parachute list.flat {{ background: transparent; border: none; box-shadow: none; }}
+.parachute list.flat > row {{ background: transparent; border-bottom: 1px solid {hairline}; padding: 7px 0; margin: 0; outline: none; border-radius: 0; }}
+.parachute list.flat > row:hover, .parachute list.flat > row:active {{ background: transparent; }}
+.parachute list.flat > row > box.header {{ margin-left: 0; margin-right: 0; padding: 0; }}
+.parachute row .title {{ font-weight: 700; font-size: 1.1em; }}
+.parachute row .subtitle {{ color: {fg3}; font-size: 0.97em; opacity: 1; }}
+.parachute row.overridden .subtitle {{ color: {warn}; }}
+.parachute row.result-ok .subtitle {{ color: {green}; }}
+.parachute row.result-bad .subtitle {{ color: {red}; }}
+
+/* Controls: flat, square with the desktop, filled with the foreground at 9 %. */
+.parachute entry, .parachute passwordentry, .parachute dropdown > button, .parachute button, .parachute spinbutton {{ border-radius: {control}px; box-shadow: none; outline: none; }}
+.parachute entry, .parachute passwordentry {{ background-color: {fill}; border: 1px solid {hairline}; min-height: 36px; padding: 0 12px; color: {fg}; }}
+.parachute entry:focus-within, .parachute passwordentry:focus-within {{ border-color: {accent}; background-color: {fill_hover}; }}
+.parachute entry.error, .parachute entry.error:focus-within {{ border-color: {red}; color: {red}; }}
+.parachute entry > text > placeholder, .parachute passwordentry > text > placeholder {{ color: {fg3}; opacity: 0.8; }}
+.parachute dropdown > button, .parachute button.flat-line {{ background-color: {fill}; border: 1px solid {hairline}; min-height: 36px; padding: 0 14px; color: {fg}; font-weight: 500; }}
+.parachute dropdown > button:hover, .parachute button.flat-line:hover {{ background-color: {fill_hover}; }}
+.parachute dropdown > button:active, .parachute button.flat-line:active {{ background-color: {fill_press}; }}
+.parachute button.primary {{ background-color: {accent}; color: {accent_fg}; border: 1px solid {accent}; min-height: 36px; padding: 0 18px; font-weight: 700; }}
+.parachute button.primary:hover {{ filter: brightness(1.1); }}
+.parachute button.primary:disabled {{ filter: saturate(0.5) opacity(0.7); }}
+.parachute button.icon {{ background: transparent; border: none; min-width: 32px; min-height: 32px; padding: 0; color: {fg3}; }}
+.parachute button.icon:hover {{ background-color: {fill_hover}; color: {red}; }}
+.parachute popover > contents {{ background-color: {raised}; color: {fg}; border: 1px solid {line_strong}; border-radius: {control}px; box-shadow: 0 8px 24px rgba(0,0,0,0.35); padding: 4px; }}
+.parachute popover > arrow {{ background-color: {raised}; border: 1px solid {line_strong}; }}
+.parachute popover listview > row, .parachute popover modelbutton {{ border-radius: {control}px; padding: 6px 10px; }}
+.parachute popover listview > row:hover, .parachute popover listview > row:selected {{ background-color: {fill_hover}; }}
+.parachute .segments button {{ min-width: 84px; min-height: 34px; padding: 0 12px; background-color: {fill}; border: 1px solid {hairline}; box-shadow: none; color: {fg2}; font-weight: 500; }}
+.parachute .segments button:hover {{ background-color: {fill_hover}; }}
+.parachute .segments button:checked {{ background-color: {accent}; color: {accent_fg}; border-color: {accent}; font-weight: 700; }}
+.parachute switch {{ border-radius: {switch}px; background-color: {fill_press}; border: 1px solid {hairline}; min-width: 44px; min-height: 22px; padding: 2px; outline: none; }}
+.parachute switch:checked {{ background-color: {accent_soft}; border-color: {accent}; }}
+.parachute switch > slider {{ border-radius: {switch}px; background-color: {fg3}; box-shadow: none; min-width: 18px; min-height: 18px; margin: 0; border: none; }}
+.parachute switch:checked > slider {{ background-color: {accent}; }}
+.parachute .result-ok-text {{ color: {green}; }}
+
+/* Look preview, self-test */
+.parachute .hero {{ border-radius: {card}px; border: 1px solid {hairline}; }}
+.parachute .console {{ background-color: {console}; border: 1px solid {hairline}; border-radius: {card}px; }}
+.parachute .console textview, .parachute .console textview > text {{ background: transparent; color: {fg2}; }}
+.parachute .check-ok {{ color: {green}; }}
+.parachute .check-bad {{ color: {red}; }}
+.parachute .check-warn {{ color: {warn}; }}
+.parachute .check-skip {{ color: {fg3}; }}
+.parachute .check-name {{ font-weight: 700; font-size: 1.08em; }}
+.parachute .check-detail {{ color: {fg3}; }}
+.parachute toast {{ background-color: {raised}; color: {fg}; border: 1px solid {line_strong}; border-radius: {control}px; box-shadow: 0 6px 18px rgba(0,0,0,0.28); }}
+.parachute scrollbar {{ background: transparent; }}
+.parachute scrollbar slider {{ border-radius: {control}px; background-color: {fill_press}; min-width: 5px; }}
+.parachute tooltip {{ background-color: {raised}; color: {fg}; border: 1px solid {line_strong}; border-radius: {control}px; }}
+"#,
+        window = shape.rounding.min(16),
+        switch = if shape.rounding == 0 { 0 } else { 12 },
+        bg = bg.hex(),
+        fg = fg.hex(),
+        fg2 = fg.rgba(0.72),
+        fg3 = fg.rgba(0.52),
+        hairline = fg.rgba(if t.dark { 0.12 } else { 0.14 }),
+        line_strong = fg.rgba(0.26),
+        fill = fg.rgba(0.09),
+        fill_hover = fg.rgba(0.15),
+        fill_press = fg.rgba(0.22),
+        selected = if t.selection == bg { fg.rgba(0.12) } else { t.selection.hex() },
+        accent = t.accent.hex(),
+        accent_soft = t.accent.rgba(0.28),
+        accent_fg = accent_fg.hex(),
+        accent_text = accent_text.hex(),
+        red = t.red.hex(),
+        green = if t.dark { t.green } else { t.green.mix(Rgb(0, 0, 0), 0.25) }.hex(),
+        warn = if t.dark { t.yellow } else { t.yellow.mix(Rgb(0, 0, 0), 0.35) }.hex(),
+        console = bg.mix(shade, if t.dark { 0.3 } else { 0.04 }).hex(),
+        raised = raised.hex(),
+    ));
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stylesheet_uses_the_theme() {
+        let t = Theme::from_colors_toml(
+            "accent = \"#bd93f9\"\nbackground = \"#282a36\"\nforeground = \"#f8f8f2\"\n",
+            "dracula",
+            false,
+        );
+        let css = css(&t, Shape { rounding: 0 }, false);
+        assert!(css.contains("@define-color window_bg_color #282a36;"));
+        assert!(css.contains("--accent-bg-color: #bd93f9;"));
+        assert!(css.contains("border-radius: 0px"));
+        assert!(css.contains("font-size: 13px"));
+        assert!(!css.contains("animation: none"));
+        assert!(super::css(&t, Shape { rounding: 30 }, true).contains("animation: none"));
+        // Every brace opened is closed.
+        assert_eq!(css.matches('{').count(), css.matches('}').count());
+    }
+
+    #[test]
+    fn ink_and_accent_stay_readable() {
+        assert_eq!(ink_on(Rgb(255, 255, 200)), Rgb(0x14, 0x14, 0x18));
+        assert_eq!(ink_on(Rgb(20, 20, 80)), Rgb(255, 255, 255));
+        let light = Theme::from_colors_toml("background = \"#ffffff\"\naccent = \"#ffee99\"\n", "x", false);
+        let a = accent_text(&light);
+        assert!((a.luma() - light.background.luma()).abs() >= 0.35);
+        assert_eq!(Shape { rounding: 20 }.control(), 8);
+    }
+}
