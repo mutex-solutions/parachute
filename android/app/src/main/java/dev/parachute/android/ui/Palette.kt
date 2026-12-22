@@ -58,7 +58,7 @@ class Palette(context: Context) {
                 sys(android.R.color.system_accent2_500, DUSK_LIGHT[2]), sys(android.R.color.system_accent3_300, DUSK_LIGHT[3]),
             )
         }
-        surface = withAlpha(body, if (dark) 0.955f else 0.96f)
+        surface = withAlpha(body, 0.97f)
         onSurface2 = withAlpha(onSurface, 0.86f)
         onSurface3 = withAlpha(onSurface, 0.76f)
         hairline = withAlpha(onSurface, if (dark) 0.12f else 0.14f)

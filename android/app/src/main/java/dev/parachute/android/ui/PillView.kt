@@ -332,13 +332,21 @@ internal class PillView(context: Context) : ViewGroup(context) {
                 "Cancel" to UiAction.PlanAnswer(false), "Start" to UiAction.PlanAnswer(true), busy, DriftPreset.ASK,
             )
             is UiState.Approval -> {
-                // The buttons say what they do. The verb comes from the action's own first word when it is one we know.
+                // The buttons say what they do: the core asks with `click "Delete"` or `press Ctrl+Enter`, and the
+                // name of the control on screen is the action. Anything else keeps its own first word if it is a verb.
                 val what = state.action.trim()
+                val tapped = Regex("^click \"(.*)\"$", RegexOption.DOT_MATCHES_ALL).find(what)?.groupValues?.get(1)?.trim()?.replace(Regex("\\s+"), " ")
                 val verb = what.substringBefore(' ').lowercase().takeIf { it in VERBS }
-                val yes = verb?.replaceFirstChar { it.uppercase() } ?: "Do it"
-                val no = if (verb != null) "Don’t $verb" else "Don’t do it"
+                val named = tapped?.takeIf { it.length in 2..16 && it.count { c -> c == ' ' } <= 1 }
+                val (body, no, yes) = when {
+                    named != null -> Triple("Tap “$tapped”", "Don’t ${named.lowercase()}", named.replaceFirstChar { it.uppercase() })
+                    tapped != null -> Triple("Tap “$tapped”", "Don’t tap", "Tap it")
+                    what.startsWith("press ") -> Triple("Press ${what.removePrefix("press ")}", "Don’t press", "Press")
+                    verb != null -> Triple(what, "Don’t $verb", verb.replaceFirstChar { it.uppercase() })
+                    else -> Triple(what, "Don’t do it", "Do it")
+                }
                 card(
-                    Kind.APPROVAL, state, if (verb != null) "$yes this?" else "Go ahead with this?", Glyph.RING, Control.STOP, UiAction.Stop, what, true,
+                    Kind.APPROVAL, state, if (tapped == null && verb != null) "$yes this?" else "Go ahead with this?", Glyph.RING, Control.STOP, UiAction.Stop, body, true,
                     no to UiAction.Answer(state.id, false), yes to UiAction.Answer(state.id, true), busy, DriftPreset.APPROVE,
                     hint = "No answer means no.",
                 )

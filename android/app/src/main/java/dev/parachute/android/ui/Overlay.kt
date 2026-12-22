@@ -14,6 +14,7 @@ import android.view.WindowManager
 import com.phoneuse.service.OverlayHooks
 import com.phoneuse.service.PhoneUseAccessibilityService
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
@@ -224,7 +225,7 @@ object Overlay : UiBus.StateListener, OverlayHooks, Aura.Host {
         try {
             return block()
         } finally {
-            withContext(Dispatchers.Main.immediate) { setTouchable(true); if (!hiddenForShot) pill?.alpha = 1f }
+            withContext(NonCancellable + Dispatchers.Main.immediate) { setTouchable(true); if (!hiddenForShot) pill?.alpha = 1f }
         }
     }
 
@@ -236,7 +237,7 @@ object Overlay : UiBus.StateListener, OverlayHooks, Aura.Host {
         try {
             return block()
         } finally {
-            withContext(Dispatchers.Main.immediate) { setShown(true) }
+            withContext(NonCancellable + Dispatchers.Main.immediate) { setShown(true) }
         }
     }
 
