@@ -377,9 +377,11 @@ mod tests {
         let (cols, rows) = Edge::Top.cells(1600, 1000);
         let mut buf = vec![0u8; (cols * rows * 4) as usize];
         render_strip(&mut buf, Edge::Top, 1600, 1000, &f);
-        assert!(buf.chunks_exact(4).any(|p| p[3] > 100));
+        assert!(buf.as_chunks::<4>().0.iter().any(|p| p[3] > 100));
         assert!(
-            buf.chunks_exact(4)
+            buf.as_chunks::<4>()
+                .0
+                .iter()
                 .all(|p| p[0] <= p[3] && p[1] <= p[3] && p[2] <= p[3])
         );
     }

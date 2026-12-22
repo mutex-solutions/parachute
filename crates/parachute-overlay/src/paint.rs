@@ -384,7 +384,7 @@ impl Painter {
                 .iter()
                 .zip(body_r)
                 .zip(rim_r)
-                .zip(out_r.chunks_exact_mut(4))
+                .zip(out_r.as_chunks_mut::<4>().0.iter_mut())
             {
                 let i = row + ix;
                 let cov = u32::from(cov);
@@ -757,11 +757,21 @@ impl Painter {
 pub fn to_argb(src: &[u8], dst: &mut [u8], opacity: f32) {
     let k = (opacity.clamp(0.0, 1.0) * 256.0) as u32;
     if k >= 256 {
-        for (d, s) in dst.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
+        for (d, s) in dst
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(src.as_chunks::<4>().0.iter())
+        {
             d.copy_from_slice(&[s[2], s[1], s[0], s[3]]);
         }
     } else {
-        for (d, s) in dst.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
+        for (d, s) in dst
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(src.as_chunks::<4>().0.iter())
+        {
             let q = |v: u8| ((u32::from(v) * k) >> 8) as u8;
             d.copy_from_slice(&[q(s[2]), q(s[1]), q(s[0]), q(s[3])]);
         }
