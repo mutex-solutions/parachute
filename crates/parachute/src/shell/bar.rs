@@ -77,9 +77,9 @@ fn headline(state: State) -> &'static str {
         State::Listening => "Parachute is listening",
         State::Thinking => "Parachute is thinking",
         State::Working => "Parachute is working",
-        State::Asking => "Parachute is waiting for your answer",
+        State::Asking => "Parachute needs your answer",
         State::Done => "Parachute is done",
-        State::Error => "Parachute hit a problem",
+        State::Error => "Parachute could not finish",
     }
 }
 
@@ -93,12 +93,12 @@ fn hint(status: &Status, key: Option<&str>) -> String {
     match (status.state, key) {
         // Esc is ours only while a pill is up.
         (State::Working | State::Thinking, _) if status.open => "Esc stops it".into(),
-        (State::Working | State::Thinking, _) => "Right click: Stop".into(),
-        (State::Asking, _) if status.open => "Answer on the pill".into(),
+        (State::Working | State::Thinking, _) => "Right-click to stop".into(),
+        (State::Asking, _) if status.open => "Answer at the top of the screen".into(),
         // On an open pill the key always closes, also while it rests between two requests.
-        (_, Some(k)) if status.open || status.state == State::Listening => format!("{k} to close"),
+        (_, Some(k)) if status.open || status.state == State::Listening => format!("{k} closes it"),
         (State::Idle | State::Done | State::Error, Some(k)) => format!("{k} to talk"),
-        _ => String::new(),
+        _ => "Middle-click to talk".into(),
     }
 }
 
@@ -117,10 +117,12 @@ pub fn line(status: &Status, format: Format, config: Option<&Config>) -> String 
     // A key of the settings counts once Hyprland has it.
     let key = config
         .map(|c| c.get("keys.toggle"))
-        .filter(|k| !k.is_empty() && super::setup::toggle_bound(k));
-    let hint = hint(status, key.as_deref());
-    if !hint.is_empty() {
-        tooltip.push_str(&format!("\n{hint}"));
+        .filter(|k| !k.is_empty() && super::setup::toggle_bound(k))
+        .map(|k| parachute_config::keys::pretty(&k));
+    tooltip.push_str(&format!("\n{}", hint(status, key.as_deref())));
+    // With nothing going on there is room to say what the mouse does.
+    if status.state == State::Idle {
+        tooltip.push_str("\nClick for Settings, right-click for the menu");
     }
     let text = match (&colour, format) {
         (Some(c), Format::Waybar) => format!("<span color='{c}'>{GLYPH}</span>"),
@@ -213,6 +215,11 @@ mod tests {
         let idle: serde_json::Value =
             serde_json::from_str(&line(&Status::idle(), Format::Waybar, None)).unwrap();
         assert_eq!(idle["text"], GLYPH);
+        let tip = idle["tooltip"].as_str().unwrap();
+        assert!(
+            tip.starts_with("Parachute is ready\n") && tip.contains("right-click"),
+            "{tip}"
+        );
     }
 
     #[test]
@@ -241,11 +248,11 @@ mod tests {
         };
         let key = Some("SUPER + P");
         assert_eq!(says(State::Idle, false, key), "SUPER + P to talk");
-        assert_eq!(says(State::Idle, true, key), "SUPER + P to close");
-        assert_eq!(says(State::Done, true, key), "SUPER + P to close");
-        assert_eq!(says(State::Listening, false, key), "SUPER + P to close");
+        assert_eq!(says(State::Idle, true, key), "SUPER + P closes it");
+        assert_eq!(says(State::Done, true, key), "SUPER + P closes it");
+        assert_eq!(says(State::Listening, false, key), "SUPER + P closes it");
         assert_eq!(says(State::Working, true, key), "Esc stops it");
-        assert_eq!(says(State::Working, false, key), "Right click: Stop");
-        assert_eq!(says(State::Idle, false, None), "");
+        assert_eq!(says(State::Working, false, key), "Right-click to stop");
+        assert_eq!(says(State::Idle, false, None), "Middle-click to talk");
     }
 }

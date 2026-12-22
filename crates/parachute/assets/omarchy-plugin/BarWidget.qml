@@ -3,7 +3,7 @@
 //
 // One icon that shows what Parachute is doing. The state comes from
 // `parachute bar --watch --format json`, which prints one JSON line per change:
-//   {"alt": "<state>", "class": "<state>", "tooltip": "...", "smoke": ["#..", "#..", "#.."]}
+//   {"alt": "<state>", "class": "<state>", "tooltip": "...", "smoke": ["#..", ...]}
 // with <state> one of idle | listening | thinking | working | asking | done |
 // error. A state it does not know is shown as idle.
 //
@@ -40,7 +40,7 @@ BarWidget {
   readonly property bool failed: phase === "error"
   readonly property bool still: Style.reduceMotion
   // States that show a badge at the mark's lower right.
-  readonly property bool badged: phase !== "idle" && phase !== "working"
+  readonly property bool badged: phase !== "idle"
 
   readonly property var phases: ["idle", "listening", "thinking", "working", "asking", "done", "error"]
 
@@ -60,13 +60,13 @@ BarWidget {
   }
 
   readonly property string tooltip: {
-    if (!installed) return "Parachute is not installed (no `parachute` on PATH, in ~/.local/bin or ~/.cargo/bin)"
+    if (!installed) return "Parachute is not installed\nThe parachute command was not found"
     if (tip !== "") return tip
     if (listening) return "Parachute is listening"
-    if (busy) return "Parachute is working (Esc stops it)"
-    if (asking) return "Parachute is waiting for your answer"
+    if (busy) return "Parachute is working\nEsc stops it"
+    if (asking) return "Parachute needs your answer"
     if (done) return "Parachute is done"
-    if (failed) return "Parachute hit a problem"
+    if (failed) return "Parachute could not finish"
     return "Parachute"
   }
 
@@ -148,7 +148,7 @@ BarWidget {
       if (root.demo !== "") return
       root.installed = exitCode !== 127
       root.phase = "idle"
-      root.tip = root.installed ? "Parachute's status watcher stopped; retrying" : ""
+      root.tip = root.installed ? "Parachute stopped answering\nTrying again…" : ""
       root.failures = Math.min(root.failures + 1, 5)
       // 1, 2, 4, 8, 16, 30 s; a missing binary is looked for every 30 s.
       retry.interval = root.installed ? Math.min(30000, 1000 * Math.pow(2, root.failures - 1)) : 30000
@@ -173,7 +173,10 @@ BarWidget {
   Timer {
     interval: 2600
     running: root.done && root.demo === ""
-    onTriggered: if (root.done) root.phase = "idle"
+    onTriggered: if (root.done) {
+      root.phase = "idle"
+      root.tip = root.tip.replace("Parachute is done", "Parachute is ready")
+    }
   }
 
   // ---- the icon --------------------------------------------------------------
@@ -212,13 +215,13 @@ BarWidget {
     onRunningChanged: if (!running) root.orbit = 0.25
   }
 
-  // 1 -> 0.45 -> 1 every 1.2 s while Parachute waits for an answer.
+  // 1 -> 0.7 -> 1 every 1.2 s while Parachute waits for an answer.
   property real blink: 1
   SequentialAnimation on blink {
     loops: Animation.Infinite
     running: root.asking && root.moving
-    NumberAnimation { from: 1; to: 0.45; duration: 600; easing.type: Easing.InOutSine }
-    NumberAnimation { from: 0.45; to: 1; duration: 600; easing.type: Easing.InOutSine }
+    NumberAnimation { from: 1; to: 0.7; duration: 600; easing.type: Easing.InOutSine }
+    NumberAnimation { from: 0.7; to: 1; duration: 600; easing.type: Easing.InOutSine }
     onRunningChanged: if (!running) root.blink = 1
   }
 
@@ -230,7 +233,7 @@ BarWidget {
   // grid: a scalloped dome, two cords and the payload. The whole mark is the
   // same in every state; the colour and a small badge at the lower right say
   // what Parachute is doing (dot: listening, three dots: thinking, ring:
-  // asking, tick: done, "!": error; working has no badge, the dome breathes).
+  // asking, tick: done, "!": error, play triangle: working, while the dome breathes).
   // While a badge shows, the mark tucks up and to the left so the badge has a
   // corner of its own and never touches the cords. Listening also hollows the
   // canopy, so it cannot be mistaken for working (same colour, filled).
@@ -262,8 +265,14 @@ BarWidget {
         width: 24
         height: 24
         preferredRendererType: Shape.CurveRenderer
-        transformOrigin: root.badged ? Item.TopLeft : Item.Center
-        scale: root.badged ? 0.82 : (root.phase === "working" ? 0.97 + 0.06 * root.breath : 1)
+        transformOrigin: Item.TopLeft
+        scale: tuck * (root.phase === "working" ? 0.97 + 0.06 * root.breath : 1)
+        // Making room for a badge is a short move, not a jump.
+        property real tuck: root.badged ? 0.82 : 1
+        Behavior on tuck {
+          enabled: root.moving
+          NumberAnimation { duration: 160; easing.type: Easing.OutCubic }
+        }
 
         // The canopy: a dome over three scallops. Filled, because an outline
         // this small turns to mush.
@@ -302,12 +311,27 @@ BarWidget {
         preferredRendererType: Shape.CurveRenderer
         visible: root.done || root.failed
         ShapePath {
-          strokeWidth: 2.4
+          strokeWidth: root.failed ? 3 : 2.4
           strokeColor: root.paint
           fillColor: "transparent"
           capStyle: ShapePath.RoundCap
           joinStyle: ShapePath.RoundJoin
           PathSvg { path: root.failed ? "M 19.8 14.6 L 19.8 19.2 M 19.8 22.6 L 19.8 22.61" : "M 15.4 19.4 L 18.2 22.4 L 22.8 16.2" }
+        }
+      }
+
+      // Working: a small play triangle.
+      Shape {
+        width: 24
+        height: 24
+        preferredRendererType: Shape.CurveRenderer
+        visible: root.phase === "working"
+        ShapePath {
+          strokeWidth: 1.4
+          strokeColor: root.paint
+          fillColor: root.paint
+          joinStyle: ShapePath.RoundJoin
+          PathSvg { path: "M 17.4 16.4 L 22.8 19.8 L 17.4 23.2 Z" }
         }
       }
 
@@ -332,11 +356,11 @@ BarWidget {
         Rectangle {
           required property int index
           visible: root.phase === "thinking"
-          x: 12.6 + 3.9 * index
-          y: 19
-          width: 3.2
-          height: 3.2
-          radius: 1.6
+          x: 13.2 + 4.1 * index
+          y: 20
+          width: 2.8
+          height: 2.8
+          radius: 1.4
           color: root.paint
           opacity: root.moving ? 0.45 + 0.55 * Math.max(0, Math.cos((root.orbit - index / 3) * 2 * Math.PI)) : 1
         }

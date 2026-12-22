@@ -9,10 +9,13 @@
 //! - [`store`]: load, validate, edit (keeping comments) and save; the environment the
 //!   files stand for.
 //! - [`launch`]: `launch.json`, the launch overrides.
+//! - [`keys`], [`mics`]: key combinations and microphones as people read them.
 //! - [`theme`]: the current Omarchy theme, for a native look.
 
+pub mod keys;
 pub mod launch;
 pub mod legacy;
+pub mod mics;
 pub mod schema;
 pub mod store;
 pub mod theme;

@@ -111,7 +111,7 @@ impl PlanApprover for VoicePlan<'_> {
         eprintln!(
             "parachute listen: plan {}: {} {}",
             r.round,
-            r.plan,
+            parachute_core::agent::risk::printable_lines(r.plan),
             plan::QUESTION
         );
         let _card = crate::ui::show_plan(r.plan);
@@ -274,11 +274,7 @@ pub fn run(a: ListenArgs) -> Result<i32> {
     let mut code = 0;
     let mut first = true;
     loop {
-        // The first recording began above. Entering the phase again would forget the release
-        // of a push-to-talk key that was let go in the meantime.
-        if !first {
-            ctl.set(Phase::Listening);
-        }
+        ctl.set(Phase::Listening);
         crate::ui::listening(std::mem::take(&mut first));
         ear.set_mode(Mode::Request);
         let heard = match ear.next(&|| sig.dismissed()) {
