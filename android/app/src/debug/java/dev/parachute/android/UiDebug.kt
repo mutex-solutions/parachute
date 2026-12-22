@@ -31,6 +31,7 @@ import kotlin.math.sin
  *   $B --es state run --es text "Turn on Dark theme"       (a real task, started without the activity)
  *   $B --es state tour                                      (every state in turn, about 30 s)
  *   $B --es wallpaper ember|lagoon|dusk                     (a test wallpaper, for another Material You palette)
+ *   $B --ez reduce true|false                               (Parachute's own "Reduce motion" setting)
  *   $B --ez fallback true                                   (draw the Android 11/12 effects; reopen the pill)
  */
 object UiDebug {
@@ -46,6 +47,9 @@ object UiDebug {
             TaskRunner.wireUi()
         }
         if (intent.hasExtra("fallback")) Overlay.forceFallback = intent.getBooleanExtra("fallback", false)
+        // The app's own "Reduce motion" switch, as the settings screen stores it.
+        if (intent.hasExtra("reduce")) context.applicationContext.getSharedPreferences("settings", Context.MODE_PRIVATE)
+            .edit().putBoolean("reduce_motion", intent.getBooleanExtra("reduce", false)).apply()
         intent.getStringExtra("wallpaper")?.let { wallpaper(context, it) }
         val text = intent.getStringExtra("text").orEmpty()
         main.removeCallbacksAndMessages(null)

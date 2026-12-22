@@ -106,8 +106,13 @@ object Overlay : UiBus.StateListener, OverlayHooks, Aura.Host {
         hiddenForShot = false
         pill?.bare = only
         if (only) { marks?.alpha = 0f; aura?.setAlpha(0f) }
+        // Under the shade Stop leaves the pill's place (it would lie on a quick-settings tile) for the free strip at
+        // the bottom of the screen. Only if it cannot be shown there does the pill's own Stop stay.
+        val moved = only && (spare != null || spareStop(emptyList()))
+        if (!only && wasStopOnly) { unwindow(spare); spare = null }
+        pill?.stopAway = moved
         val stop = pill?.stopBounds()?.apply { offset(0, drop) }
-        touches.forEach { setTouchable(it, !away && (!only || (stop != null && Rect.intersects(it.home, stop)))) }
+        touches.forEach { setTouchable(it, !away && (!only || (!moved && stop != null && Rect.intersects(it.home, stop)))) }
         // Back from under the shade, an answer button is live only after a moment, like a card that just appeared.
         if (wasStopOnly && !only) pill?.rearm()
         wasStopOnly = only
@@ -371,6 +376,7 @@ object Overlay : UiBus.StateListener, OverlayHooks, Aura.Host {
     /** A Stop button 16 dp above the bottom inset (or at the top when the gesture also touches that place). */
     private fun spareStop(starts: List<Pair<Int, Int>>): Boolean {
         val s = service ?: return false
+        spare?.let { unwindow(it); spare = null }
         val d = s.resources.displayMetrics.density
         val size = (56 * d).toInt()
         val m = wm(s).currentWindowMetrics
