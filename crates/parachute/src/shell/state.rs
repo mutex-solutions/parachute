@@ -187,14 +187,15 @@ pub fn read_file() -> Status {
     status
 }
 
-/// Call `on_change` with the current status, then again every time it changes. Returns
-/// when `on_change` returns false (the reader went away).
-pub fn follow(mut on_change: impl FnMut(&Status) -> bool) {
-    let mut last: Option<Status> = None;
+/// Call `on_change` with the current status, then again every time it changes, or the
+/// value of `stamp` changes (the caller's settings or theme). Returns when `on_change`
+/// returns false (the reader went away).
+pub fn follow(stamp: impl Fn() -> u64, mut on_change: impl FnMut(&Status) -> bool) {
+    let mut last: Option<(Status, u64)> = None;
     loop {
-        let now = current();
+        let now = (current(), stamp());
         if last.as_ref() != Some(&now) {
-            if !on_change(&now) {
+            if !on_change(&now.0) {
                 return;
             }
             last = Some(now);

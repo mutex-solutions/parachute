@@ -104,7 +104,10 @@ pub fn run(watch: bool, format: Format) -> anyhow::Result<()> {
         println!("{}", line(&state::current(), format, load().as_ref()));
         return Ok(());
     }
-    state::follow(|status| {
+    // A change of the settings files or of the Omarchy theme prints a fresh line too.
+    let paths = parachute_config::Paths::discover();
+    let stamp = move || parachute_config::stamp(&paths) ^ parachute_config::theme::stamp().rotate_left(7);
+    state::follow(stamp, |status| {
         // Reload the settings on every change: it is one small file, and the key hint and
         // the theme then follow edits live.
         let mut out = std::io::stdout().lock();

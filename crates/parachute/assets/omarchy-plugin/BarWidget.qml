@@ -4,7 +4,8 @@
 // One icon that shows what Parachute is doing. The state comes from
 // `parachute bar --watch --format json`, which prints one JSON line per change:
 //   {"alt": "<state>", "class": "<state>", "tooltip": "...", "smoke": ["#..", "#..", "#.."]}
-// with <state> one of idle | listening | thinking | working | done | error.
+// with <state> one of idle | listening | thinking | working | asking | done |
+// error. A state it does not know is shown as idle.
 //
 // Left click: Settings. Right click: the Parachute menu. Middle click: talk.
 import QtQuick
@@ -25,17 +26,21 @@ BarWidget {
   readonly property string demo: String(setting("demo", ""))
   property string phase: demo !== "" ? demo : "idle"
   property string tip: ""
+  // The state's colour as the watcher resolved it; empty: the theme's here.
+  property string tint: ""
   // False once the watcher has exited with "command not found".
   property bool installed: true
   property int failures: 0
 
   readonly property bool listening: phase === "listening"
   readonly property bool busy: phase === "thinking" || phase === "working"
+  // Waiting for the user: a plan to confirm, or an approval.
+  readonly property bool asking: phase === "asking"
   readonly property bool done: phase === "done"
   readonly property bool failed: phase === "error"
   readonly property bool still: Style.reduceMotion
 
-  readonly property var phases: ["idle", "listening", "thinking", "working", "done", "error"]
+  readonly property var phases: ["idle", "listening", "thinking", "working", "asking", "done", "error"]
 
   function apply(line) {
     var text = String(line || "").trim()
@@ -46,6 +51,7 @@ BarWidget {
     var next = String(msg["class"] || msg.alt || "idle")
     phase = phases.indexOf(next) >= 0 ? next : "idle"
     tip = String(msg.tooltip || "")
+    tint = typeof msg.color === "string" && /^#[0-9a-fA-F]{6}$/.test(msg.color) ? msg.color : ""
     if (Array.isArray(msg.smoke) && msg.smoke.length === 3) smoke3 = msg.smoke
     installed = true
     failures = 0
@@ -56,6 +62,7 @@ BarWidget {
     if (tip !== "") return tip
     if (listening) return "Parachute is listening"
     if (busy) return "Parachute is working (Esc stops it)"
+    if (asking) return "Parachute is waiting for your answer"
     if (done) return "Parachute is done"
     if (failed) return "Parachute hit a problem"
     return "Parachute"
@@ -80,6 +87,7 @@ BarWidget {
   readonly property color cyan: themed("color6", shifted(accent, -0.18))
   readonly property color green: themed("color2", "#5fe3a1")
   readonly property color red: themed("color1", Commons.Color.urgent)
+  readonly property color yellow: themed("color3", Commons.Color.warning)
 
   function themed(key, fallback) {
     var v = themeColors[key]
@@ -170,6 +178,7 @@ BarWidget {
   implicitWidth: button.implicitWidth
   implicitHeight: button.implicitHeight
 
+  readonly property bool outlined: setting("outline", false) === true
   readonly property bool moving: !still && visible && !underFullscreen
 
   // The smoke colours flow through the mark while Parachute thinks or works.
@@ -201,7 +210,19 @@ BarWidget {
     onRunningChanged: if (!running) root.orbit = 0.25
   }
 
-  readonly property color paint: failed ? red : (done ? green : (busy ? (still ? smokeAt(0, accent) : flowing) : (listening ? accent : ink)))
+  // 1 -> 0.35 -> 1 every 1.2 s while Parachute waits for an answer.
+  property real blink: 1
+  SequentialAnimation on blink {
+    loops: Animation.Infinite
+    running: root.asking && root.moving
+    NumberAnimation { from: 1; to: 0.35; duration: 600; easing.type: Easing.InOutSine }
+    NumberAnimation { from: 0.35; to: 1; duration: 600; easing.type: Easing.InOutSine }
+    onRunningChanged: if (!running) root.blink = 1
+  }
+
+  readonly property color own: failed ? red : (done ? green : (asking ? yellow : (listening || busy ? accent : ink)))
+  readonly property color paint: phase === "idle" ? ink
+    : (busy && !still ? flowing : (tint !== "" ? tint : (busy ? smokeAt(0, accent) : own)))
 
   // Parachute's mark, the canopy (design tokens, section 7), on its 24 x 24
   // grid: a scalloped dome, two cords and the payload. The dome stays in every
@@ -216,6 +237,7 @@ BarWidget {
       width: 24
       height: 24
       preferredRendererType: Shape.CurveRenderer
+      opacity: root.blink
 
       readonly property real stroke: 2
       readonly property bool cords: root.phase === "idle" || root.phase === "working"
@@ -238,9 +260,9 @@ BarWidget {
         // The canopy: a dome over three scallops. Filled, because an outline
         // this small turns to mush.
         ShapePath {
-          strokeWidth: 1
+          strokeWidth: root.outlined ? 2 : 1
           strokeColor: root.paint
-          fillColor: root.paint
+          fillColor: root.outlined ? Qt.rgba(root.paint.r, root.paint.g, root.paint.b, 0.28) : root.paint
           joinStyle: ShapePath.RoundJoin
           PathSvg { path: "M 2 12.5 A 10 10 0 0 1 22 12.5 Q 18.67 10.1 15.33 12.5 Q 12 10.1 8.67 12.5 Q 5.33 10.1 2 12.5 Z" }
         }
