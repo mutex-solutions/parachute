@@ -59,6 +59,13 @@ class AssistantService : Service(), TaskRunner.Listener {
 
     private val actions = UiBus.ActionListener { onAction(it) }
 
+    /** The question in the card's own words: the thing first when it is known ("Call “Mum”?"), else the control. */
+    private fun question(state: UiState.Approval): String {
+        val control = state.action.removePrefix("click ").trim().trim('"', '“', '”')
+        val subject = state.subject.trim()
+        return if (subject.isNotEmpty() && ' ' !in control) "${control.replaceFirstChar { it.uppercase() }} “$subject”?" else "Tap “$control”?"
+    }
+
     /** The notification mirrors the pill: headline = what happens now, second line = the task and its step. */
     private val states = UiBus.StateListener { state ->
         val mic = "The microphone is on until you close Parachute"
@@ -66,13 +73,13 @@ class AssistantService : Service(), TaskRunner.Listener {
             is UiState.Listening -> "Listening" to mic
             is UiState.Heard -> "On it" to state.text
             is UiState.Plan -> "Shall I start?" to state.summary
-            is UiState.Approval -> "Asking: ${state.action.replaceFirst(Regex("^click "), "tap ")}?" to "Waiting for your answer · no answer means no"
+            is UiState.Approval -> question(state) to "Waiting for your answer · no answer means no"
             is UiState.Working -> (if (state.step.isBlank()) "Thinking" else "Working · ${state.step}") to (state.title + when (state.stepsDone) { 0 -> ""; 1 -> " · 1 step done"; else -> " · ${state.stepsDone} steps done" })
             is UiState.Done -> when {
                 state.ok -> "Done" to state.result
                 state.result.startsWith("Stopped") -> "Stopped" to "Ready for another request"
                 state.result.startsWith("Cancelled") -> "Cancelled" to "Nothing was changed"
-                else -> "Not done" to state.result
+                else -> "Not done" to state.result.removePrefix("Not done.").trim()
             }
             is UiState.Error -> "Something is missing" to state.message
             else -> "Parachute is open" to "Tap the pill, or just talk"
