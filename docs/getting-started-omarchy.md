@@ -11,7 +11,8 @@ You need:
 - Omarchy, or another Linux desktop with glibc 2.39 or newer (x86_64 or arm64);
 - a model: an API key for Anthropic, OpenAI or any OpenAI-compatible server, or a local
   model (Ollama, llama.cpp, vLLM);
-- for voice: a speech server on your network, or an ElevenLabs key. Voice is optional;
+- for voice: a dictation tool Omarchy installs (Superwhisper, Voxtype or Hex), a speech
+  server on your network, or an ElevenLabs key. Voice is optional;
   you can type tasks.
 
 ## 1. Install
@@ -81,8 +82,8 @@ $ parachute doctor
                     → Open Settings and add your key, or do it here:
                       parachute config set model.provider anthropic   # or openai
                       parachute config set secrets.api_key YOUR_KEY
-  – TypeSafe Jev    Off. Optional: it double-checks that a task is done.
-  – Voice           Off. Add a speech server or an ElevenLabs key in Settings → Voice.
+  – TypeSafe Jev    Off. Optional, recommended: it double-checks that a task is done.
+  – Voice           Off. Choose how Parachute hears you in Settings → Setup.
 
   5 of 6 passed · 1 to fix · 3 not set up
   Fix the lines marked ✗, then run parachute doctor again.
@@ -108,7 +109,7 @@ $ parachute demo
   ✓ Terminal        Ran a command and read its output.  155 ms
   ✓ App             Opened Document Viewer, read its window and closed it.  923 ms
   ✓ Keyboard        Typed into a terminal and read the text back.  1.2 s
-  – Voice           No voice yet. Add a speech server or an ElevenLabs key in Settings → Voice.
+  – Voice           No voice yet. Choose one in Settings → Setup.
 
   3 of 3 passed · 1 not set up
   Parachute can read and act on this desktop.
@@ -121,15 +122,41 @@ state, again with no model and no microphone:
 parachute overlay --demo
 ```
 
-## 4. Set the model and its key
+## 4. Set up the model, the voice and the checker
 
-Settings live in two files. You never need to open them; `parachute config set` writes
-them and checks each value.
+```sh
+parachute settings
+```
 
-- `~/.config/parachute/config.toml`: everything that is not a secret.
-- `~/.config/parachute/secrets.toml`: API keys, readable only by you (mode 0600).
+The window opens on **Set up Parachute**. One key is enough; everything else has a working
+default.
 
-Pick one:
+![The setup page](images/omarchy-setup.png)
+
+1. **Model.** Pick Anthropic, OpenAI or "Other (OpenAI-compatible)" and paste your key. The
+   address is filled in for you. Parachute then asks the provider for its models, picks a
+   good one and offers the rest in a list; you can also type a name. For a server of your
+   own (Ollama, llama.cpp, vLLM, LiteLLM) pick "Other" and enter its address, e.g.
+   `http://localhost:11434/v1`. It needs no key if the server wants none.
+2. **Voice in.** The dictation tool Omarchy uses (Superwhisper, Voxtype or Hex) is found
+   and chosen for you. ElevenLabs and your own speech server are the other options.
+3. **Voice out.** A voice on this computer (Piper, eSpeak NG, Speech Dispatcher) when there
+   is one, else ElevenLabs, your own speech server, or off.
+4. **Done-checker.** The TypeSafe Jev key. Jev double-checks that a task is really done
+   before Parachute says so. Optional, recommended.
+
+Fields are saved as you type. **Save and test** tries every section with one tiny request
+and shows a tick, or what to fix, beside each heading. The same test from a terminal:
+
+```console
+$ parachute setup check
+✓ Model        Works · claude-sonnet-5-6 answered in 812 ms
+✓ Voice in     Works · Superwhisper is running
+- Voice out    Off · answers are shown, not spoken
+- Done-checker Not set · Parachute works without it
+```
+
+### The same from a terminal
 
 ```sh
 # Anthropic
@@ -147,22 +174,21 @@ parachute config set secrets.api_key       # asks for the key; it is not shown
 ```
 
 ```sh
-# A local model with Ollama (no real key needed; any text works)
+# A local model with Ollama (no key needed)
 parachute config set model.provider openai
 parachute config set model.base_url http://localhost:11434/v1
 parachute config set model.name qwen4:35b
-parachute config set secrets.api_key ollama
 ```
 
 Do not put a real key on the command line: it would stay in your shell history. A script can
 pipe it in: `parachute config set secrets.api_key < key-file`.
 
-Then check:
+Then add the done-checker and check:
 
 ```sh
+parachute config set secrets.typesafe_api_key   # the done-checker, optional
 parachute config check     # the files are valid
-parachute config show      # every value in use, and where it comes from
-parachute doctor           # now also asks the endpoint whether it accepts the key
+parachute setup check      # try the model, the voice and the checker
 ```
 
 ```console
@@ -170,15 +196,17 @@ parachute doctor           # now also asks the endpoint whether it accepts the k
   ✓ Model server    127.0.0.1:18317 answers and accepts the key.  112 ms
 ```
 
-The doctor check asks the endpoint for its list of models. It spends no tokens.
+`parachute doctor` also shows the model. It asks the endpoint for its list of models. It spends no tokens.
 
 Notes:
 
-- The installer also creates `~/.config/parachute/env`. That is the older format
-  (`NAME=value` lines). It still works, but the two TOML files are the place to use now.
-  `parachute config migrate` moves an old `env` file over.
-- Environment variables (`PARACHUTE_MODEL`, `PARACHUTE_API_KEY`, ...) override the files.
-- Every key is in the [configuration reference](configuration.md).
+- Settings live in `~/.config/parachute/config.toml`; API keys in `secrets.toml` next to it,
+  readable only by you (mode 0600). Every key is in the
+  [configuration reference](configuration.md).
+- The installer also creates `~/.config/parachute/env`, the older format (`NAME=value`
+  lines). It still works; `parachute config migrate` moves it into the two files.
+- Environment variables (`PARACHUTE_MODEL`, `PARACHUTE_API_KEY`, ...) override the files. The
+  window says so next to a field they decide.
 - You can let a coding agent do this step: see
   [Configure Parachute with an agent](configure-with-an-agent.md).
 
@@ -271,9 +299,12 @@ only the state word).
 
 ## 8. Voice
 
-Parachute needs something that turns speech into text and text into speech. Pick one.
+With a dictation tool from Omarchy (Superwhisper, Voxtype or Hex) there is nothing to do:
+Parachute uses it, and the [setup page](#4-set-up-the-model-the-voice-and-the-checker) shows
+which one. None installed? Open the Omarchy menu, Setup > Defaults > Dictation, or run
+`omarchy default dictation voxtype`.
 
-A speech server on your computer or network (any OpenAI-compatible one, for example
+Another way is a speech server on your computer or network (any OpenAI-compatible one, for example
 [speaches](https://github.com/speaches-ai/speaches)):
 
 ```sh
@@ -356,7 +387,7 @@ parachute settings
 
 ![The Settings window](images/omarchy-settings.png)
 
-Every setting, a connection test for the model, the key bindings, your own app commands
+The setup page from step 4, every other setting, the key bindings, your own app commands
 and the self-test. It edits the same two files as `parachute config`, and it follows your
 Omarchy theme. Hold the pointer over a setting to see its config key, so you can find the
 same thing in the [configuration reference](configuration.md). `parachute settings --page
@@ -370,7 +401,7 @@ Start with `parachute doctor`. It names the problem and prints the fix.
 |---|---|
 | `parachute: command not found` | `~/.local/bin` is not on your `PATH`. Add `export PATH="$HOME/.local/bin:$PATH"` to your shell profile. |
 | `✗ Keyboard` in doctor | Your user cannot write `/dev/uinput`. Run the installer again and say yes to the uinput question, or run the commands doctor prints. Log out and in again afterwards. |
-| `✗ Model  No model is set up.` | Do [step 4](#4-set-the-model-and-its-key). |
+| `✗ Model  No model is set up.` | Do [step 4](#4-set-up-the-model-the-voice-and-the-checker). |
 | `✗ Model server` | The server did not answer or refused the key. Check `model.base_url`, `model.provider` and the key (`parachute config show`). |
 | "X is not in its list of N" next to a `✓` | Only a note. Gateways often list a part of their models. If runs fail, check the model id. |
 | The agent cannot see a web page | Start Chromium or Chrome with `--force-renderer-accessibility` (see [step 5](#5-first-run)). |

@@ -82,7 +82,7 @@ class SpeakerTest : AppTest() {
         }
         TimedTrack.done = CountDownLatch(1)
         var first = 0L
-        Speaker.say(app, "Done.", AppSettings(key = "k", model = "m", elevenKey = "e")) { first = android.os.SystemClock.uptimeMillis() }
+        Speaker.say(app, "Done.", AppSettings(key = "k", model = "m", elevenKey = "e", voiceOut = "elevenlabs")) { first = android.os.SystemClock.uptimeMillis() }
         // The phone's clock stands still in these tests: move it while the stream plays.
         val until = System.nanoTime() + 20_000_000_000
         while (!TimedTrack.done.await(10, TimeUnit.MILLISECONDS) && System.nanoTime() < until) {

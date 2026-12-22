@@ -46,7 +46,7 @@ object Problems {
             code == 401 || code == 403 || has("unauthorized", "authentication", "invalid api key", "invalid x-api-key", "incorrect api key", "permission_error") ->
                 Problem(Problem.Kind.KEY_REFUSED, "The key was refused", "Check that the key is complete and belongs to this provider.", Problem.Where.MODEL)
             code == 404 || has("not_found", "model not found", "does not exist", "unknown model") ->
-                Problem(Problem.Kind.MODEL_UNKNOWN, "The provider does not know this model", "Check the model name in Settings.", Problem.Where.MODEL)
+                Problem(Problem.Kind.MODEL_UNKNOWN, "The provider does not know this model", "Pick a model from the list in Settings.", Problem.Where.MODEL)
             code == 402 || code == 429 || has("rate limit", "rate_limit", "quota", "credit", "billing") ->
                 Problem(Problem.Kind.LIMIT, "The provider said no for now", "Too many requests, or the account has no credit left. Wait a minute or check your plan.")
             has("refusal", "content_filter", "content policy", "safety system") ->
@@ -137,7 +137,4 @@ object Problems {
             else -> null
         }
     }
-
-    /** A sensible model to start with for [api], so a new user only needs the key. */
-    fun defaultModel(api: String): String = if (api == "openai") "gpt-6.1-terra" else "claude-sonnet-5-6"
 }

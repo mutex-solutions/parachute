@@ -95,7 +95,7 @@ abstract class AppTest {
 
     protected fun offline() = shadowOf(app.getSystemService(ConnectivityManager::class.java)).setActiveNetworkInfo(null)
 
-    protected fun settings(change: (AppSettings) -> AppSettings) = SettingsStore(app).save(change(AppSettings(key = "k", model = "m", speak = false)))
+    protected fun settings(change: (AppSettings) -> AppSettings) = SettingsStore(app).save(change(AppSettings(key = "k", model = "m", voiceOut = "off")))
 
     /** Runs the main thread for [ms] of its own time. */
     protected fun idle(ms: Long = 0) = shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(ms))

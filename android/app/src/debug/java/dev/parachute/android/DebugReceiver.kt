@@ -32,7 +32,14 @@ class DebugReceiver : BroadcastReceiver() {
                     api = text("api", s.api), baseUrl = text("base_url", s.baseUrl), key = text("key", s.key),
                     model = text("model", s.model), checkModel = text("check_model", s.checkModel),
                     jevKey = text("jev_key", s.jevKey), elevenKey = text("eleven_key", s.elevenKey),
-                    speak = intent.getBooleanExtra("speak", s.speak),
+                    voiceIn = text("voice_in", if (intent.hasExtra("eleven_key") && !intent.hasExtra("voice_in")) (if (intent.getStringExtra("eleven_key").isNullOrBlank()) "phone" else "elevenlabs") else s.voiceIn),
+                    voiceOut = text("voice_out", when {
+                        intent.hasExtra("speak") && !intent.getBooleanExtra("speak", true) -> "off"
+                        intent.hasExtra("eleven_key") -> if (intent.getStringExtra("eleven_key").isNullOrBlank()) "phone" else "elevenlabs"
+                        intent.hasExtra("speak") && s.voiceOut == "off" -> "phone"
+                        else -> s.voiceOut
+                    }),
+                    speechUrl = text("speech_url", s.speechUrl),
                     turn = text("turn", s.turn), theme = text("theme", s.theme),
                     keepListening = intent.getBooleanExtra("keep_listening", s.keepListening),
                     planCheck = intent.getBooleanExtra("plan_check", s.planCheck),

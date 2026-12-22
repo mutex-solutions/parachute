@@ -290,18 +290,20 @@ pub fn assistant(action: &str) -> anyhow::Result<i32> {
             // set up, no microphone). A key press must never end in nothing at all.
             if !crate::shell::menu::came_up() {
                 // Name the cause when it is known: no speech service is the usual one.
-                let (title, body) = if parachute_voice::stt::from_env().is_err() {
+                let (title, body, page) = if parachute_voice::stt::from_env().is_err() {
                     (
                         "Parachute cannot hear you yet",
-                        "Add a speech service on the Voice page.",
+                        "Choose how it hears you on the Setup page.",
+                        "setup",
                     )
                 } else {
                     (
                         "Parachute could not start listening",
-                        "Check the microphone and the speech service on the Voice page.",
+                        "Check the microphone on the Voice page, and the speech service on Setup.",
+                        "voice",
                     )
                 };
-                crate::shell::menu::tell(title, body, Some("voice"));
+                crate::shell::menu::tell(title, body, Some(page));
                 return Ok(1);
             }
         }

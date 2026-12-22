@@ -12,7 +12,7 @@ import org.junit.Test
 /** Whose words are a request, when a turn ends, and when the microphone closes. */
 class TurnTest : AppTest() {
     @Test fun aLateTranscriptOfItsOwnReplyIsNoRequest() {
-        settings { it.copy(speak = true) }
+        settings { it.copy(voiceOut = "phone") }
         val s = session(); send(s, AssistantService.ACTION_OPEN)
         Speaker.say(app, "The battery is at eighty percent", SettingsStore(app).load()); idle(1_000)
         Speaker.stop()
@@ -23,7 +23,7 @@ class TurnTest : AppTest() {
     }
 
     @Test fun theSameWordsSaidLaterAreARequest() {
-        settings { it.copy(speak = true) }
+        settings { it.copy(voiceOut = "phone") }
         val s = session(); send(s, AssistantService.ACTION_OPEN)
         Speaker.say(app, "Open the clock", SettingsStore(app).load()); idle(1_000)
         Speaker.stop(); idle(3_000)
@@ -83,7 +83,7 @@ class TurnTest : AppTest() {
     }
 
     @Test fun theFirstTypedTaskHonoursNoInterrupting() {
-        settings { it.copy(speak = true, bargeIn = false) }
+        settings { it.copy(voiceOut = "phone", bargeIn = false) }
         val s = session(); working(s, "first")
         finishTask()
         setField(Speaker, "speaking", "Done.")

@@ -9,13 +9,14 @@ import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.util.Log
 import dev.parachute.android.voice.ElevenLabs
+import dev.parachute.android.voice.SpeechServer
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 
 /**
- * Speaks short lines: the acknowledgement and the result. With an ElevenLabs key it streams Flash audio; without
- * one, or when that fails, it uses the phone's own TextToSpeech. A new line replaces the one being spoken.
+ * Speaks short lines: the acknowledgement and the result. With ElevenLabs or your own speech server chosen as
+ * the voice it streams their audio; otherwise, or when that fails, it uses the phone's own TextToSpeech. A new line replaces the one being spoken.
  * Every [say] reports when its first audio started (uptime milliseconds), which is what the latency log needs.
  */
 object Speaker {
@@ -71,7 +72,7 @@ object Speaker {
         synchronized(this) { tts?.stop() }
         speaking = text
         lastSaid = text
-        if (settings.elevenKey.isBlank()) {
+        if (!settings.speaksWithEleven && !settings.speaksWithServer) {
             system(context, text, onFirstAudio)
             return
         }
@@ -80,7 +81,7 @@ object Speaker {
                 stream(settings, text, mine, onFirstAudio)
                 if (turn.get() == mine) ended(text)
             } catch (e: Exception) {
-                Log.w(TAG, "ElevenLabs speech failed (${e.javaClass.simpleName}); using the phone's voice")
+                Log.w(TAG, "network speech failed (${e.javaClass.simpleName}); using the phone's voice")
                 if (turn.get() == mine) system(context, text, onFirstAudio)
             }
         }
@@ -97,7 +98,8 @@ object Speaker {
     }
 
     private fun stream(settings: AppSettings, text: String, mine: Int, onFirstAudio: (Long) -> Unit) {
-        val rate = ElevenLabs.TTS_SAMPLE_RATE
+        val server = settings.speaksWithServer
+        val rate = if (server) SpeechServer.TTS_SAMPLE_RATE else ElevenLabs.TTS_SAMPLE_RATE
         val track = AudioTrack.Builder()
             .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANT).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
             .setAudioFormat(AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT).setSampleRate(rate).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
@@ -110,8 +112,8 @@ object Speaker {
             var playingSince = 0L
             // A chunk can end in the middle of a 16-bit sample; the odd byte waits for the next chunk.
             var carry: Byte? = null
-            ElevenLabs.speak(settings.elevenKey, settings.elevenVoice, text) { buf, n ->
-                if (turn.get() != mine) return@speak false
+            val play = { buf: ByteArray, n: Int ->
+                if (turn.get() != mine) false else {
                 var data = buf
                 var len = n
                 carry?.let { c -> data = ByteArray(n + 1).also { it[0] = c; System.arraycopy(buf, 0, it, 1, n) }; len = n + 1 }
@@ -126,7 +128,9 @@ object Speaker {
                 track.write(data, 0, len)
                 frames += len / 2
                 true
+                }
             }
+            if (server) SpeechServer.speak(settings.speechUrl, text, play) else ElevenLabs.speak(settings.elevenKey, settings.elevenVoice, text, play)
             // Let the buffered tail play out unless a newer line took over.
             if (turn.get() == mine && !first) {
                 // stop() plays what is buffered, but at once reads as stopped, at position 0: work out before it how

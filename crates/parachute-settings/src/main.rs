@@ -4,7 +4,7 @@
 //! `config.toml` and `secrets.toml` as `parachute config set`, saves on every change and
 //! picks up edits made elsewhere.
 //!
-//! Options: `--page ID` opens a page (model, checker, assistant, voice, turn, keys, look,
+//! Options: `--page ID` opens a page (setup, model, checker, assistant, voice, turn, keys, look,
 //! launch, advanced, selftest, about); `--self-test` opens the Self-test page and runs it at
 //! once; `--print-css` prints the generated stylesheet.
 
@@ -15,6 +15,7 @@ mod css;
 mod form;
 mod probe;
 mod report;
+mod setup;
 #[cfg(feature = "gui")]
 mod ui;
 

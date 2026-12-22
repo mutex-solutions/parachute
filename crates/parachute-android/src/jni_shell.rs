@@ -66,7 +66,7 @@ impl Transport for Jni<'_, '_> {
 
 /// Requests: {"op":"tree","limit":300} | {"op":"do","program":{...}} | {"op":"call","method":"...","args":{...}}
 /// | {"op":"task","id":1,"task":"...","settings":{...}} | {"op":"test_model","settings":{...}}
-/// | {"op":"prewarm","settings":{...}}.
+/// | {"op":"test_jev","key":"..."} | {"op":"prewarm","settings":{...}}.
 fn run(transport: Jni, request: &str) -> Value {
     let req: Value = match serde_json::from_str(request) {
         Ok(v) => v,
@@ -109,6 +109,7 @@ fn run(transport: Jni, request: &str) -> Value {
             out
         }
         "test_model" => crate::ondevice::test_model(&req),
+        "test_jev" => crate::ondevice::test_jev(&req),
         "turn" => crate::ondevice::turn(&req),
         "prewarm" => crate::ondevice::prewarm(&req),
         other => json!({"ok": false, "error": format!("unknown op {other:?}")}),

@@ -19,7 +19,7 @@ not affiliated with OpenAI.
 Any endpoint that speaks the Anthropic Messages API or the OpenAI chat-completions API:
 Anthropic, OpenAI, OpenRouter, LiteLLM, vLLM, llama.cpp, Ollama. Set it with
 `model.provider`, `model.base_url` and `model.name` ([configuration](configuration.md)),
-or in the Android app under Settings → Model.
+or in the Android app at the top of Settings.
 
 ## Can it run fully offline?
 
@@ -98,7 +98,7 @@ close it.
 ## It cuts me off, or waits too long. Can I tune that?
 
 Yes. Linux: `parachute config set turn.preset patient` (or `fast`). Android: Settings →
-Turn detection. Parachute also judges from your words whether a request sounds finished
+Listening. Parachute also judges from your words whether a request sounds finished
 ("open the clock and ..." waits for the rest). See [voice-turns.md](voice-turns.md).
 
 ## Which languages does it understand?

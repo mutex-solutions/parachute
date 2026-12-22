@@ -1,9 +1,8 @@
-//! The rows that do something: test the model, pick a microphone, and the Help & about rows.
+//! The rows that do something: pick a microphone, and the Help & about rows.
 
 use super::{Ctx, parachute, run_async};
-use crate::probe;
 use adw::prelude::*;
-use gtk::{gio, glib};
+use gtk::gio;
 use std::rc::Rc;
 
 pub fn action_row(title: &str, subtitle: &str) -> adw::ActionRow {
@@ -23,46 +22,6 @@ pub fn button(label: &str) -> gtk::Button {
         .build();
     b.add_css_class("flat-line");
     b
-}
-
-fn set_result(row: &adw::ActionRow, class: &str, text: &str) {
-    for c in ["result-ok", "result-bad", "result-busy"] {
-        row.remove_css_class(c);
-    }
-    row.add_css_class(class);
-    row.set_subtitle(text);
-}
-
-/// "Test connection": asks the endpoint for its model list. No tokens are spent.
-pub fn model_test(ctx: &Rc<Ctx>) -> adw::ActionRow {
-    const HELP: &str = "Asks the server for its list of models. Costs nothing.";
-    let row = action_row("Test connection", HELP);
-    let test = button("Test");
-    row.add_suffix(&test);
-    let (ctx, row2) = (ctx.clone(), row.clone());
-    test.connect_clicked(move |b| {
-        let plan = match probe::plan(&ctx.cfg.borrow()) {
-            Ok(p) => p,
-            Err(e) => return set_result(&row2, "result-bad", &e.to_string()),
-        };
-        set_result(
-            &row2,
-            "result-busy",
-            &format!("Asking {}…", parachute_config::schema::public_url(&plan.url)),
-        );
-        b.set_sensitive(false);
-        let (row, b) = (row2.clone(), b.clone());
-        glib::spawn_future_local(async move {
-            let outcome = gio::spawn_blocking(move || probe::run(&plan)).await;
-            b.set_sensitive(true);
-            match outcome {
-                Ok(o) if o.ok => set_result(&row, "result-ok", &format!("✓  {}", o.text)),
-                Ok(o) => set_result(&row, "result-bad", &format!("✗  {}", o.text)),
-                Err(_) => set_result(&row, "result-bad", "✗  The test stopped unexpectedly. Try again."),
-            }
-        });
-    });
-    row
 }
 
 /// The microphone picker: one entry per card, by the name on its box. The names come from

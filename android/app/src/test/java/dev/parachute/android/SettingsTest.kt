@@ -1,5 +1,6 @@
 package dev.parachute.android
 
+import dev.parachute.android.app.SetupForm
 import android.content.Intent
 import android.view.View
 import android.view.ViewGroup
@@ -52,33 +53,34 @@ class SettingsTest : AppTest() {
 
     @Test fun aLateAnswerDoesNotCertifyAnotherKey() {
         assertTrue("a test of the saved key counts", testThen {})
-        assertFalse(testThen { a -> field<Map<String, EditText>>(a, "fields")["key"]!!.setText("other-key") })
+        assertFalse(testThen { form -> field<EditText>(form, "key").setText("other-key") })
     }
 
     /** Presses "Save and test", does [meanwhile] while the model thinks, and saves; true when the key counts as tested. */
-    private fun testThen(meanwhile: (SettingsActivity) -> Unit): Boolean {
+    private fun testThen(meanwhile: (SetupForm) -> Unit): Boolean {
         val go = CountDownLatch(1); val answered = CountDownLatch(1); val old = Core.run
         Core.run = { h, r -> if (JSONObject(r).getString("op") == "test_model") { go.await(10, TimeUnit.SECONDS); answered.countDown(); """{"ok":true,"ms":900}""" } else old(h, r) }
-        val a = page("model").setup().get()
-        fun call(name: String) = a.javaClass.getDeclaredMethod(name).apply { isAccessible = true }.invoke(a)
-        call("test")
-        meanwhile(a); call("save"); idle()
-        val before = field<Kit.Status>(a, "status").view.visibility
+        // Nobody listens there: the model list fails at once and nothing leaves this computer.
+        settings { it.copy(api = "openai", baseUrl = "http://127.0.0.1:9/v1") }
+        val a = page("top").setup().get()
+        val form = field<SetupForm>(a, "form")
+        form.javaClass.getDeclaredMethod("test").apply { isAccessible = true }.invoke(form)
+        meanwhile(form); a.javaClass.getDeclaredMethod("save").apply { isAccessible = true }.invoke(a); idle()
         go.countDown()
         assertTrue("the model was not asked", answered.await(10, TimeUnit.SECONDS))
-        Thread.sleep(500); idle()
-        if (before == View.GONE) assertEquals("the verdict comes back", View.GONE, field<Kit.Status>(a, "status").view.visibility)
+        repeat(20) { Thread.sleep(100); idle() } // The other checks of the form answer too.
         return SettingsStore(app).modelTested
     }
 
-    @Test fun anotherProviderTakesTheVerdictAway() {
-        settings { it.copy(model = "my-own-model") }
-        val a = page("model").setup().get()
-        val line = field<Kit.Status>(a, "status")
-        line.ok("Works · 0.8 s"); idle()
-        assertEquals(View.VISIBLE, line.view.visibility)
-        find(a.window.decorView) { it is TextView && it.text.toString() == "OpenAI-compatible" }!!.performClick(); idle()
-        assertEquals(View.GONE, line.view.visibility)
+    @Test fun aKeyThatCouldNotBeSavedIsSaidSo() {
+        settings { it.copy(api = "openai", baseUrl = "http://127.0.0.1:9/v1") }
+        val c = page("top").setup()
+        field<EditText>(field<SetupForm>(c.get(), "form"), "key").setText("new-key")
+        FakeKeystore.broken = true
+        c.pause()
+        FakeKeystore.broken = false
+        assertEquals("k", SettingsStore(app).load().key)
+        assertTrue(org.robolectric.shadows.ShadowToast.getTextOfLatestToast().orEmpty().contains("not saved"))
     }
 
     @Test fun reduceMotionStillsTheHomeScreen() {
@@ -87,7 +89,4 @@ class SettingsTest : AppTest() {
         settings { it.copy(reduceMotion = false) }
         assertFalse(Kit.reduceMotion(app))
     }
-
-    private fun find(v: View, ok: (View) -> Boolean): View? =
-        if (ok(v)) v else (v as? ViewGroup)?.let { g -> (0 until g.childCount).firstNotNullOfOrNull { find(g.getChildAt(it), ok) } }
 }

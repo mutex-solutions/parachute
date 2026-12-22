@@ -103,7 +103,7 @@ class SessionTest : AppTest() {
     }
 
     @Test fun closingDuringATaskSaysNothingAfterwards() {
-        settings { it.copy(speak = true) }
+        settings { it.copy(voiceOut = "phone") }
         val s = session(); working(s, "first")
         UiBus.act(UiAction.Dismiss); idle()
         finishTask()

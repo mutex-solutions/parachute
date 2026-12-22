@@ -12,7 +12,7 @@ import org.json.JSONObject
 /** What a finished task may still change, and what is kept of it. */
 class ResultTest : AppTest() {
     @Test fun aLateReportOfOneTaskLeavesTheNextOneOnThePill() {
-        settings { it.copy(speak = true) }
+        settings { it.copy(voiceOut = "phone") }
         val s = session(); working(s, "first")
         finishTask()
         working(s, "second")

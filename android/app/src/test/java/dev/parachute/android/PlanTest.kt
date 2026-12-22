@@ -51,7 +51,7 @@ class PlanTest : AppTest() {
     }
 
     @Test fun goAheadAnswersShallIGoAhead() {
-        settings { it.copy(speak = true) }
+        settings { it.copy(voiceOut = "phone") }
         planFirst(answers)
         val s = session(); type(s, "dark mode")
         until("the plan listens") { UiBus.current is UiState.Plan && mic(s) && Speaker.speaking?.contains("Settings") == true }
@@ -61,7 +61,7 @@ class PlanTest : AppTest() {
     }
 
     @Test fun thePlansOwnWordsAreStillAnEcho() {
-        settings { it.copy(speak = true) }
+        settings { it.copy(voiceOut = "phone") }
         planFirst(answers)
         val s = session(); type(s, "dark mode")
         until("the plan listens") { UiBus.current is UiState.Plan && mic(s) && Speaker.speaking?.contains("Settings") == true }

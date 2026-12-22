@@ -9,7 +9,7 @@ import org.json.JSONObject
 data class AppSettings(
     /** "anthropic" (Messages API) or "openai" (chat completions). */
     val api: String = "anthropic",
-    /** Empty means the provider's public endpoint. */
+    /** Empty means the provider's public address (api.anthropic.com or api.openai.com). */
     val baseUrl: String = "",
     val key: String = "",
     val model: String = "",
@@ -17,11 +17,15 @@ data class AppSettings(
     val checkModel: String = "",
     /** Optional TypeSafe Jev key: Jev then checks first. */
     val jevKey: String = "",
-    /** Optional ElevenLabs key: speech in and out then use ElevenLabs instead of the phone's own engines. */
+    /** ElevenLabs key, used when [voiceIn] or [voiceOut] is "elevenlabs". */
     val elevenKey: String = "",
     val elevenVoice: String = DEFAULT_VOICE,
-    /** Speak the acknowledgement and the result. */
-    val speak: Boolean = true,
+    /** Voice in: "phone" (the system's speech recognition), "elevenlabs" or "server" (your own speech server). */
+    val voiceIn: String = "phone",
+    /** Voice out: "phone" (the system's text-to-speech), "elevenlabs", "server" or "off". */
+    val voiceOut: String = "phone",
+    /** Address of your own OpenAI-compatible speech server, e.g. http://192.168.1.20:8000/v1. */
+    val speechUrl: String = "",
     /** How long a pause ends your turn: "patient", "normal" or "fast" ([TurnPreset]). */
     val turn: String = "normal",
     /** Your own silence in milliseconds (300 to 2000) instead of the preset's; 0 = the preset's. */
@@ -42,19 +46,33 @@ data class AppSettings(
     /** The silence that ends a turn: your own value, else the preset's. */
     val endSilenceMs: Int get() = if (turnMs > 0) turnMs else TurnPreset.of(turn).endSilenceMs
 
-    val ready: Boolean get() = key.isNotBlank() && model.isNotBlank()
+    /** Your own OpenAI-compatible server may need no key (Ollama, for example). */
+    val keyOptional: Boolean get() = api == "openai" && baseUrl.isNotBlank() && "api.openai.com" !in baseUrl
+
+    val ready: Boolean get() = (key.isNotBlank() || keyOptional) && model.isNotBlank()
+
+    /** Speak the acknowledgement and the result. */
+    val speak: Boolean get() = voiceOut != "off"
+
+    /** Hearing really goes through ElevenLabs / your speech server (the choice, and what it needs, is there). */
+    val hearsWithEleven: Boolean get() = voiceIn == "elevenlabs" && elevenKey.isNotBlank()
+    val hearsWithServer: Boolean get() = voiceIn == "server" && speechUrl.isNotBlank()
+    val speaksWithEleven: Boolean get() = voiceOut == "elevenlabs" && elevenKey.isNotBlank()
+    val speaksWithServer: Boolean get() = voiceOut == "server" && speechUrl.isNotBlank()
 
     /** The part the Rust core needs for one task. */
     fun forCore(): JSONObject = JSONObject()
-        .put("api", api).put("base_url", baseUrl).put("key", key).put("model", model)
+        .put("api", api).put("base_url", baseUrl).put("key", key.ifBlank { if (keyOptional) "none" else "" }).put("model", model)
         .put("check_model", checkModel).put("jev_key", jevKey).put("plan_check", planCheck)
 
     override fun toString(): String =
         "AppSettings(api=$api, baseUrl=$baseUrl, model=$model, checkModel=$checkModel, key=${mask(key)}, " +
-            "jev=${mask(jevKey)}, eleven=${mask(elevenKey)}, speak=$speak)"
+            "jev=${mask(jevKey)}, eleven=${mask(elevenKey)}, voiceIn=$voiceIn, voiceOut=$voiceOut)"
 
     companion object {
         const val DEFAULT_VOICE = "JBFqnCBsd6RMkjVDRZzb"
+        val VOICE_IN = setOf("phone", "elevenlabs", "server")
+        val VOICE_OUT = setOf("phone", "elevenlabs", "server", "off")
         private fun mask(s: String) = if (s.isBlank()) "unset" else "set"
     }
 }
@@ -82,16 +100,27 @@ class SettingsStore(context: Context, private val box: SecretBox = KeystoreSecre
     private val app = context.applicationContext
     private val prefs = app.getSharedPreferences("settings", Context.MODE_PRIVATE)
 
-    fun load(): AppSettings = AppSettings(
+    fun load(): AppSettings {
+        // Settings saved before 0.3.1 had no voice choice: an ElevenLabs key meant ElevenLabs, "speak" off meant silent.
+        val eleven = secret("eleven_key")
+        val voiceIn = prefs.getString("voice_in", null)?.takeIf { it in AppSettings.VOICE_IN } ?: if (eleven.isNotBlank()) "elevenlabs" else "phone"
+        val voiceOut = prefs.getString("voice_out", null)?.takeIf { it in AppSettings.VOICE_OUT }
+            ?: if (!prefs.getBoolean("speak", true)) "off" else if (eleven.isNotBlank()) "elevenlabs" else "phone"
+        return load(eleven, voiceIn, voiceOut)
+    }
+
+    private fun load(eleven: String, voiceIn: String, voiceOut: String): AppSettings = AppSettings(
         api = prefs.getString("api", null) ?: "anthropic",
         baseUrl = prefs.getString("base_url", null) ?: "",
         key = secret("key"),
         model = prefs.getString("model", null) ?: "",
         checkModel = prefs.getString("check_model", null) ?: "",
         jevKey = secret("jev_key"),
-        elevenKey = secret("eleven_key"),
+        elevenKey = eleven,
+        voiceIn = voiceIn,
+        voiceOut = voiceOut,
+        speechUrl = prefs.getString("speech_url", null) ?: "",
         elevenVoice = prefs.getString("eleven_voice", null)?.takeIf { it.isNotBlank() } ?: AppSettings.DEFAULT_VOICE,
-        speak = prefs.getBoolean("speak", true),
         turn = TurnPreset.of(prefs.getString("turn", null)).id,
         turnMs = prefs.getInt("turn_ms", 0).let { if (it == 0) 0 else it.coerceIn(300, 2000) },
         smartTurn = prefs.getBoolean("smart_turn", true),
@@ -115,13 +144,10 @@ class SettingsStore(context: Context, private val box: SecretBox = KeystoreSecre
         get() = prefs.getBoolean("model_tested", false)
         set(v) = prefs.edit().putBoolean("model_tested", v).apply()
 
-    /** Notes the result of a test of [tested]. False, and nothing noted, when the saved model is another one by now. */
-    fun markTested(tested: AppSettings, works: Boolean): Boolean {
-        val now = load()
-        if (now.api != tested.api || now.key != tested.key || now.model != tested.model || now.baseUrl != tested.baseUrl) return false
-        modelTested = works
-        return true
-    }
+    /** True while the saved key belongs to the provider chosen before this one (see SetupForm). */
+    var foreignKey: Boolean
+        get() = prefs.getBoolean("foreign_key", false)
+        set(v) = prefs.edit().putBoolean("foreign_key", v).apply()
 
     /** Saves [s]. False when the Keystore refused a new key: that key keeps its old value, the rest is saved. */
     fun save(s: AppSettings): Boolean {
@@ -150,6 +176,9 @@ class SettingsStore(context: Context, private val box: SecretBox = KeystoreSecre
             .putString("check_model", s.checkModel.trim())
             .putString("eleven_voice", s.elevenVoice.trim())
             .putBoolean("speak", s.speak)
+            .putString("voice_in", s.voiceIn.takeIf { it in AppSettings.VOICE_IN } ?: "phone")
+            .putString("voice_out", s.voiceOut.takeIf { it in AppSettings.VOICE_OUT } ?: "phone")
+            .putString("speech_url", s.speechUrl.trim().trimEnd('/'))
             .putString("turn", TurnPreset.of(s.turn).id)
             .putInt("turn_ms", s.turnMs)
             .putBoolean("smart_turn", s.smartTurn)
