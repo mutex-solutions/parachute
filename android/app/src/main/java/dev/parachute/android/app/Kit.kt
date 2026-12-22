@@ -149,10 +149,11 @@ object Kit {
         val bg = col(c, if (primary) R.color.primary else R.color.surface_high)
         val fg = col(c, if (primary) R.color.on_primary else R.color.on_surface)
         return button(c, s, bg, fg, null, onClick).apply {
-            minHeight = dp(c, 40)
+            // 40 dp to the eye, 48 dp to the finger.
+            minHeight = dp(c, 48)
             textSize = 14f
             setPadding(dp(c, 16), 0, dp(c, 16), 0)
-            background = pressable(c, bg, 20, fg)
+            background = android.graphics.drawable.InsetDrawable(pressable(c, bg, 20, fg), 0, dp(c, 4), 0, dp(c, 4))
         }
     }
 
@@ -396,12 +397,13 @@ object Kit {
             // A result that only repeats the request says nothing new: "Done" is enough.
             ok && (said.isBlank() || bare(said) == "done" || (task.isNotBlank() && bare(said) == bare(task))) -> "Done"
             ok -> said.replaceFirstChar { it.uppercase() }
-            Problems.isLine(text.trim()) -> text.trim()
+            // In a list one row high, a problem is its headline ("The key was refused"); the pill and Home say the rest.
+            Problems.isLine(text.trim()) -> Problems.split(text.trim()).first
             text.isNotBlank() -> "Not done · ${text.trim()}"
             "failed segments" in low -> "Not done · it tried three ways and could not do it"
             s.isBlank() -> "Not done"
             // A problem line ("The key was refused. Check…") is a sentence of its own.
-            Problems.isLine(s) -> s
+            Problems.isLine(s) -> Problems.split(s).first
             else -> "Not done · " + s.replaceFirstChar { it.lowercase() }
         }
     }

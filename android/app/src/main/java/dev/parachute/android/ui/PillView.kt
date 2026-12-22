@@ -350,7 +350,8 @@ internal class PillView(context: Context) : ViewGroup(context) {
         val out = ArrayList<Zone>()
         val head = min(s.headerH, 56 * dp)
         val control = s.hits.firstOrNull { it.id == ID_CONTROL }?.takeIf { s.control != Control.NONE }
-        val markRight = min(56 * dp, control?.rect?.left ?: s.w)
+        // A problem is tapped to fix it, and no task runs under it: its whole row takes the touch, up to the control.
+        val markRight = if (s.kind == Kind.ERROR) (control?.rect?.left ?: s.w) else min(56 * dp, control?.rect?.left ?: s.w)
         out.add(Zone(Rect(0, 0, markRight.toInt(), head.toInt()), describe(), s.hits.firstOrNull { it.id == ID_BODY }?.action, true))
         control?.let { out.add(Zone(r(it.rect), if (it.action is UiAction.Stop) "Stop" else "Close Parachute", it.action, false)) }
         s.hits.firstOrNull { it.id == ID_NO }?.let { out.add(Zone(r(it.rect), s.buttons.getOrNull(0)?.first ?: "No", it.action, false)) }
@@ -407,7 +408,12 @@ internal class PillView(context: Context) : ViewGroup(context) {
                     busy, busy, 2, if (stopped) DriftPreset.IDLE else if (state.ok) DriftPreset.DONE else DriftPreset.ERROR, subLines = 2,
                 )
             }
-            is UiState.Error -> row(Kind.ERROR, state, state.message.trim().ifEmpty { "Something went wrong" }, null, Glyph.BANG, Control.CLOSE, UiAction.Dismiss, UiAction.TapToTalk, busy, busy, 3, DriftPreset.ERROR)
+            is UiState.Error -> {
+                // A known problem is a headline and what to do about it; a tap on it leads to the place to fix it.
+                val msg = state.message.trim().ifEmpty { "Something went wrong" }
+                val (head, rest) = if (msg.indexOf(". ") in 3..44) dev.parachute.android.app.Problems.split(msg) else msg to ""
+                row(Kind.ERROR, state, head, rest.ifBlank { null }, Glyph.BANG, Control.CLOSE, UiAction.Dismiss, UiAction.Fix, busy, busy, if (rest.isBlank()) 3 else 1, DriftPreset.ERROR, subLines = 2)
+            }
             is UiState.Plan -> card(
                 Kind.PLAN, state, "Here’s the plan", Glyph.CANOPY, Control.CLOSE, UiAction.PlanAnswer(false), state.summary.trim(), false,
                 "Cancel" to UiAction.PlanAnswer(false), "Start" to UiAction.PlanAnswer(true), busy, DriftPreset.ASK,
@@ -697,6 +703,9 @@ internal class PillView(context: Context) : ViewGroup(context) {
             val ty = if (s.body != null) top + (s.headerH - title.height) / 2f else top + (s.h - blockH) / 2f
             val tk = if (s.titleBorn == 0L) 1f else ((now - s.titleBorn) / 200f).coerceIn(0f, 1f)
             title.paint.color = Palette.fade(palette.onSurface, alpha * tk)
+            // While the pill changes its width, no letter runs under the control: the row's text ends 12 dp before it.
+            val clip = canvas.save()
+            if (s.body == null) canvas.clipRect(left, rect.top - 40 * dp, right - PAD_DP * dp - CONTROL_DP * dp - 12 * dp, rect.bottom + 40 * dp)
             canvas.save(); canvas.translate(tx, ty + 4 * dp * (1f - tk)); title.draw(canvas); canvas.restore()
             if (s.kind == Kind.LISTENING && (now / 500) % 2 == 0L && (s.state as UiState.Listening).partial.isNotBlank()) {
                 // The caret after the newest word: the pill is still listening.
@@ -712,6 +721,7 @@ internal class PillView(context: Context) : ViewGroup(context) {
                 sub.paint.color = Palette.fade(palette.onSurface2, alpha * k)
                 canvas.save(); canvas.translate(tx, ty + title.height + 2 * dp + 4 * dp * (1f - k)); sub.draw(canvas); canvas.restore()
             }
+            canvas.restoreToCount(clip)
         }
 
         // Control: always the same spot, measured from the right edge.

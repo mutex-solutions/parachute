@@ -144,7 +144,7 @@ class SelfTestActivity : Activity() {
                 val passed = marks.count { it == Mark.PASS }
                 val seconds = "%.1f s".format((android.os.SystemClock.uptimeMillis() - began) / 1000.0)
                 summary.text = listOfNotNull(
-                    "$passed of ${marks.size - skipped} passed",
+                    "$passed passed",
                     if (failed > 0) "$failed failed" else null,
                     if (warned > 0) "$warned need${if (warned == 1) "s" else ""} you" else null,
                     if (skipped > 0) "$skipped skipped" else null,

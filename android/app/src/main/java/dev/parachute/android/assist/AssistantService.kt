@@ -406,6 +406,16 @@ class AssistantService : Service(), TaskRunner.Listener {
                 voice.listening && !quiet() -> { voice.stop() }
                 else -> { Speaker.stop(); listen() }
             }
+            UiAction.Fix -> {
+                val p = (UiBus.current as? UiState.Error)?.message?.let { dev.parachute.android.app.Problems.split(it).first }.orEmpty()
+                val to = when (p) {
+                    "No AI key yet", "The key was refused", "The provider does not know this model", "This address is not secure", "The provider said no for now" ->
+                        Intent(this, dev.parachute.android.SettingsActivity::class.java).putExtra("page", "model")
+                    "Accessibility is off" -> Intent(this, dev.parachute.android.OnboardingActivity::class.java)
+                    else -> null
+                }
+                if (to != null) { startActivity(to.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); UiBus.publish(UiState.Idle) } else { Speaker.stop(); listen() }
+            }
             UiAction.Stop -> { PlanCheck.answer(false); TaskRunner.stop() }
             UiAction.Dismiss -> dismiss()
             // Holding the pill's mark opens its menu: Settings, Self-test, Help, Close.

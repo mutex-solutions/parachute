@@ -278,7 +278,7 @@ class MainActivity : Activity(), TaskRunner.Listener {
             }, Kit.lp(top = dp(this, 16)))
         }
         // Everything is set up, but the last task ran into a wall (the key was refused, no connection): say that.
-        standing = if (allSet) Problems.last(this)?.takeIf { it.kind != dev.parachute.android.app.Problem.Kind.NO_NETWORK || !Problems.online(this) } else null
+        standing = if (!allSet) null else if (!Problems.online(this)) Problems.noNetwork else Problems.last(this)?.takeIf { it.kind != dev.parachute.android.app.Problem.Kind.NO_NETWORK }
         val fine = allSet && standing == null
         val tone = if (fine) R.color.ok else R.color.warn
         statusLine.text = when {

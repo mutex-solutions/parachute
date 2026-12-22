@@ -85,23 +85,37 @@ object Overlay : UiBus.StateListener, OverlayHooks, Aura.Host {
      */
     fun onWindows(s: PhoneUseAccessibilityService, ws: List<android.view.accessibility.AccessibilityWindowInfo>) {
         val up = shadeIn(s, ws)
-        main.post { if (up != shade && (up || SystemClock.uptimeMillis() >= hintUntil)) { shade = up; applyLock() } }
+        // A shade that is on its way out (see [shadeWatch]) does not count as up again.
+        main.post { if (up != shade && SystemClock.uptimeMillis() >= (if (up) leftUntil else hintUntil)) { shade = up; applyLock() } }
     }
 
     /**
-     * While a task runs, the windows are also looked at eight times a second: the system reports a change of windows
+     * While a task runs, the windows are also looked at twenty times a second: the system reports a change of windows
      * late (up to a second), and for that long the card would lie over the shade, or Stop alone over the app.
      */
     private val shadeWatch = object : Runnable {
         override fun run() {
             val s = service ?: return
             if (pill == null || UiBus.current.let { it !is UiState.Working && it !is UiState.Approval }) { watching = false; return }
-            val up = shadeIn(s, runCatching { s.windows }.getOrDefault(emptyList())) || SystemClock.uptimeMillis() < hintUntil
+            val now = SystemClock.uptimeMillis()
+            val listed = shadeIn(s, runCatching { s.windows }.getOrDefault(emptyList()))
+            // The window list keeps the shade for half a second after it began to close. The active window tells it
+            // earlier: it is the shade's while the shade is open, and the app's again as soon as the shade starts to go.
+            val active = if (listed) runCatching { s.rootInActiveWindow?.packageName?.toString() }.getOrNull() else null
+            if (!listed) shadeActive = false
+            else if (active == SYSTEM_UI) { if (now >= leftUntil) shadeActive = true }
+            else if (shadeActive && active != null) { shadeActive = false; leftUntil = now + LEFT_MS }
+            val up = (listed && now >= leftUntil) || now < hintUntil
             if (up != shade) { shade = up; applyLock() }
-            main.postDelayed(this, 120)
+            main.postDelayed(this, 50)
         }
     }
     private var watching = false
+    private var shadeActive = false
+    /** Until then (uptime ms) a shade still in the window list does not count: it was seen leaving. */
+    private var leftUntil = 0L
+    private const val SYSTEM_UI = "com.android.systemui"
+    private const val LEFT_MS = 1200L
 
     /** Until then (uptime ms) the shade counts as open on the word of [onSystemPane], before the window list says so. */
     private var hintUntil = 0L
@@ -114,7 +128,8 @@ object Overlay : UiBus.StateListener, OverlayHooks, Aura.Host {
         main.post {
             if (pill == null || UiBus.current.let { it !is UiState.Working && it !is UiState.Approval }) return@post
             hintUntil = SystemClock.uptimeMillis() + HINT_MS
-            if (!watching) { watching = true; main.postDelayed(shadeWatch, 120) }
+            leftUntil = 0L
+            if (!watching) { watching = true; main.postDelayed(shadeWatch, 50) }
             if (!shade) { shade = true; applyLock() }
         }
     }
@@ -186,7 +201,7 @@ object Overlay : UiBus.StateListener, OverlayHooks, Aura.Host {
         }
         p.stopAway = true
         back = android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 220
+            duration = 180
             interpolator = android.view.animation.DecelerateInterpolator(1.8f)
             addUpdateListener { a ->
                 val t = a.animatedValue as Float
@@ -252,8 +267,8 @@ object Overlay : UiBus.StateListener, OverlayHooks, Aura.Host {
                 val p = pill ?: add() ?: return
                 p.show(state)
                 when (state) {
-                    is UiState.Working -> { stopTapped = false; if (!watching) { watching = true; main.postDelayed(shadeWatch, 120) }; if (state.step.isBlank()) aura?.hide(quick = false) else aura?.show(Aura.Mode.WORK) }
-                    is UiState.Approval -> { aura?.show(Aura.Mode.HOLD); if (!watching) { watching = true; main.postDelayed(shadeWatch, 120) } }
+                    is UiState.Working -> { stopTapped = false; if (!watching) { watching = true; main.postDelayed(shadeWatch, 50) }; if (state.step.isBlank()) aura?.hide(quick = false) else aura?.show(Aura.Mode.WORK) }
+                    is UiState.Approval -> { aura?.show(Aura.Mode.HOLD); if (!watching) { watching = true; main.postDelayed(shadeWatch, 50) } }
                     else -> aura?.hide(quick = stopTapped)
                 }
                 // A question outlines the control it is about until it is answered.

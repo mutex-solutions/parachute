@@ -232,7 +232,7 @@ class OnboardingActivity : Activity() {
     }
 
     /** The saved model in a few words: "Anthropic · claude-sonnet-5-6". */
-    private fun modelLine() = store.load().let { "${if (it.api == "openai") "OpenAI-compatible" else "Anthropic"} · ${it.model}" }
+    private fun modelLine() = store.load().let { "${if (it.baseUrl.isNotBlank()) "Your own address" else if (it.api == "openai") "OpenAI-compatible" else "Anthropic"} · ${it.model}" }
 
     /**
      * The key form. Only the key is needed: its shape picks the provider ("sk-ant-…" is Anthropic) and a model is
@@ -273,7 +273,7 @@ class OnboardingActivity : Activity() {
         fields = listOf(key, model, base)
         status = Kit.Status(this).also { form.addView(it.view, Kit.lp(top = dp(this, 6))) }
         // The form's own button: the one loud button of the screen while the form is open.
-        form.addView(Kit.filledButton(this, if (testing) "Asking the model…" else "Save and test") { testModel() }.also { Kit.enable(it, !testing) }, Kit.lp(top = dp(this, 10)))
+        form.addView(Kit.filledButton(this, "Save and test") { testModel() }.also { Kit.enable(it, !testing) }, Kit.lp(top = dp(this, 10)))
         // A pasted key tells its provider; any edit makes the last test stale.
         key.addTextChangedListener(object : android.text.TextWatcher {
             override fun beforeTextChanged(t: CharSequence?, a: Int, b: Int, c: Int) = Unit
@@ -327,6 +327,7 @@ class OnboardingActivity : Activity() {
                     android.util.Log.i("ParachuteDebug", "onboarding: model test ok in ${android.os.SystemClock.uptimeMillis() - started} ms")
                 } else {
                     show()
+                    store.modelTested = false
                     status?.bad(text)
                 }
             }

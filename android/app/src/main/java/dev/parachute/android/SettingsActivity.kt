@@ -68,7 +68,7 @@ class SettingsActivity : Activity() {
         root = Kit.screen(this, "Settings")
         val speaks = if (s.speak) "speaks replies" else "silent replies"
         section("The AI") {
-            addView(Kit.navRow(context, R.drawable.ic_l_key, "AI model and key", if (s.ready) "${if (s.api == "openai") "OpenAI-compatible" else "Anthropic"} · ${s.model}" else "Not set yet · tap to add your key") { open("model") })
+            addView(Kit.navRow(context, R.drawable.ic_l_key, "AI model and key", if (s.ready) "${if (s.baseUrl.isNotBlank()) "Your own address" else if (s.api == "openai") "OpenAI-compatible" else "Anthropic"} · ${s.model}" else "Not set yet · tap to add your key") { open("model") })
             addView(Kit.navRow(context, R.drawable.ic_l_shield, "Safety", "It asks before sending, paying, deleting or calling") { open("checker") })
             addView(Kit.switchRow(context, "Show me the plan first", "It says what it will do and waits for your “start”", s.planCheck, R.drawable.ic_l_lock) { s = s.copy(planCheck = it) })
         }
@@ -273,7 +273,7 @@ class SettingsActivity : Activity() {
         line.working("Asking ${now.model}…")
         thread {
             val text = ModelTest.run(now)
-            runOnUiThread { if (ModelTest.ok(text)) { store.modelTested = true; Problems.remember(this, null); line.ok("$text · saved. Parachute is ready to use this model.") } else line.bad(text) }
+            runOnUiThread { if (ModelTest.ok(text)) { store.modelTested = true; Problems.remember(this, null); line.ok("$text · saved. Parachute is ready to use this model.") } else { store.modelTested = false; line.bad(text) } }
         }
     }
 }

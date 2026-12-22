@@ -68,8 +68,9 @@ class Palette(context: Context) {
         hairline = withAlpha(onSurface, 0.17f)
         fill = withAlpha(onSurface, 0.09f)
         fillPress = withAlpha(onSurface, 0.22f)
-        primary = onSurface
-        onPrimary = body
+        // The one filled button (Start, Send): the wallpaper's own accent, as a Material You filled button.
+        primary = if (dark) sys(android.R.color.system_accent1_200, onSurface) else sys(android.R.color.system_accent1_600, onSurface)
+        onPrimary = if (dark) sys(android.R.color.system_accent1_800, body) else 0xFFFFFFFF.toInt()
         smoke = dedupe(raw)
         // The edge glow is one calm band in the wallpaper's own hue: tones of the first two accents only (the
         // third accent is a far hue, which reads as stray blobs when it is spread round a whole screen).
