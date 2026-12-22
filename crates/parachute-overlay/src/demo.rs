@@ -114,20 +114,21 @@ pub fn timeline() -> Vec<(f64, Step)> {
                 ms: 15_000,
             },
         ),
+        // The result keeps its reading time (4 s and 40 ms a character), then the pill rests.
         e(28.2, UiEvent::Idle),
         e(
-            30.2,
+            33.0,
             UiEvent::Error {
                 message: "I could not reach the model. Check the connection.".into(),
             },
         ),
-        e(34.6, UiEvent::Idle),
-        e(36.2, UiEvent::Dismiss),
+        e(37.4, UiEvent::Idle),
+        e(40.0, UiEvent::Dismiss),
     ]
 }
 
 /// Total length of the demo, seconds.
-pub const LENGTH: f64 = 37.5;
+pub const LENGTH: f64 = 41.3;
 
 #[cfg(test)]
 mod tests {

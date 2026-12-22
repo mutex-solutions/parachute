@@ -10,7 +10,7 @@ CPU (tiny-skia, cosmic-text). It needs no GPU, no toolkit and no config file.
 ## Try it
 
 ```sh
-parachute overlay --demo        # every state in 37 s; no model, no microphone
+parachute overlay --demo        # every state in 41 s; no model, no microphone
 parachute overlay --shots DIR   # a PNG of every state, in your current theme
 parachute run --ui "Open LibreOffice Writer and type: hello"   # a task with the pill
 parachute assistant toggle      # open the assistant; run it again to close it
