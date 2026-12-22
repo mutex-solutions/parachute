@@ -1,0 +1,317 @@
+//! What Parachute tells the person at the end of a run, on every platform.
+//!
+//! A run ends with an [`Outcome`]. Its `summary` is for logs; a front end shows
+//! [`Outcome::user_text`] and speaks [`Outcome::spoken_text`], and nothing else. The planner writes
+//! two kinds of sentences: a `note` per segment ("Open Display settings and enable dark theme"),
+//! which is an order to itself, and a `done` answer ("Today is Tuesday, 22 December."). Only the
+//! second is for the person, and only when it really is an answer: [`answer`] drops text that reads
+//! like an order or a plan, so the person hears "Done." instead.
+
+use super::{End, Outcome, STOPPED};
+
+/// What a run says when the user said no to its plan.
+pub const CANCELLED: &str = "Cancelled. Nothing was changed.";
+
+/// First words of an order ("Open Settings ...") rather than an answer ("Settings is open.").
+const ORDERS: [&str; 52] = [
+    "open", "navigate", "go", "click", "tap", "press", "type", "enter", "select", "choose", "find", "search",
+    "scroll", "swipe", "launch", "start", "switch", "set", "enable", "disable", "turn", "toggle", "use",
+    "wait", "check", "verify", "look", "read", "close", "bring", "focus", "move", "create", "write", "save",
+    "run", "fill", "pick", "try", "continue", "then", "next", "now", "ensure", "confirm", "locate",
+    "activate", "change", "add", "remove", "delete", "send",
+];
+
+/// Starts of a plan in the first person ("I will open ...", "Let me check ...").
+const PLANS: [&str; 9] = [
+    "i will ",
+    "i'll ",
+    "i’ll ",
+    "i need to ",
+    "i should ",
+    "i am going to ",
+    "i'm going to ",
+    "let me ",
+    "going to ",
+];
+
+/// True when `text` reads like the planner's order to itself or a plan, not like an answer.
+pub fn is_instruction(text: &str) -> bool {
+    let text = text.trim_start();
+    let first: String = text
+        .chars()
+        .take_while(|c| c.is_alphabetic() || *c == '\'' || *c == '’')
+        .collect();
+    if ORDERS.iter().any(|v| first.eq_ignore_ascii_case(v)) {
+        return true;
+    }
+    let low = text.to_lowercase();
+    PLANS.iter().any(|p| low.starts_with(p))
+}
+
+/// The planner's `done` text as an answer for the person: white space collapsed, and empty when
+/// it is an order or a plan (the person then hears "Done.").
+pub fn answer(text: &str) -> String {
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if is_instruction(&text) {
+        return String::new();
+    }
+    text
+}
+
+/// The first `sentences` sentences of `text`, at most `max` characters, cut at a word. A full
+/// stop inside a number or right after one letter ("3.5", "p.m.") does not end a sentence.
+pub fn brief(text: &str, sentences: usize, max: usize) -> String {
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let chars: Vec<char> = text.chars().collect();
+    let mut end = chars.len();
+    let mut seen = 0;
+    for (i, c) in chars.iter().enumerate() {
+        let closes = matches!(c, '.' | '!' | '?') && chars.get(i + 1).is_none_or(|n| n.is_whitespace());
+        // "p.m. today" and "e.g. this": one letter before the stop is an abbreviation.
+        let abbreviation = *c == '.'
+            && i >= 1
+            && chars[i - 1].is_alphabetic()
+            && (i < 2 || !chars[i - 2].is_alphabetic())
+            && i + 1 < chars.len();
+        if closes && !abbreviation {
+            seen += 1;
+            if seen == sentences {
+                end = i + 1;
+                break;
+            }
+        }
+    }
+    let mut out: String = chars[..end].iter().collect();
+    if out.chars().count() > max {
+        out = out.chars().take(max).collect();
+        if let Some(cut) = out.rfind(' ') {
+            out.truncate(cut);
+        }
+        out = out.trim_end_matches([',', ';', ':', ' ']).to_string();
+        out.push('…');
+    }
+    out
+}
+
+impl Outcome {
+    /// What to show the person: plain sentences that say what happened and, when it went wrong,
+    /// what to do next. Never the planner's step note and never the log's words ("three failed
+    /// segments in a row", "model error: HTTP 401: {...}"). An answer to a question is kept whole.
+    pub fn user_text(&self) -> String {
+        let raw = self.summary.trim();
+        let said = answer(raw);
+        match self.end {
+            End::Done if said.is_empty() => "Done.".into(),
+            End::Done => sentence(&said),
+            End::Unverified if said.is_empty() => "I think this is done, but I could not confirm it.".into(),
+            End::Unverified => format!(
+                "I think this is done, but I could not confirm it. {}",
+                sentence(&said)
+            ),
+            End::Refused if raw.contains("plan was not approved") || raw.starts_with("Cancelled") => {
+                CANCELLED.into()
+            }
+            End::Refused if raw.contains("no plan was approved") => {
+                "We did not agree on a plan, so nothing was changed.".into()
+            }
+            End::Refused => "I stopped before a step that needs your OK.".into(),
+            End::Stopped => "Stopped.".into(),
+            End::GaveUp => gave_up(raw),
+            End::Failed => "I got stuck: the app did not react the way I expected.".into(),
+            End::ModelError if raw.contains("HTTP 401") || raw.contains("HTTP 403") => {
+                "The model refused my key. Check the model settings.".into()
+            }
+            End::ModelError if raw.contains("HTTP 429") => {
+                "The model is busy right now. Try again in a moment.".into()
+            }
+            End::ModelError => {
+                "I could not reach the model. Check the connection and the model settings.".into()
+            }
+            End::OutOfTurns => "I ran out of steps before finishing.".into(),
+        }
+    }
+
+    /// What to say aloud: [`Outcome::user_text`], cut to two sentences and 240 characters.
+    pub fn spoken_text(&self) -> String {
+        brief(&self.user_text(), 2, 240)
+    }
+
+    /// True when the user stopped the run.
+    pub fn stopped(&self) -> bool {
+        self.end == End::Stopped || self.summary == STOPPED
+    }
+}
+
+/// `text` as a sentence: a capital first, a full stop last.
+fn sentence(text: &str) -> String {
+    let mut chars = text.chars();
+    let mut out: String = match chars.next() {
+        Some(c) => c.to_uppercase().chain(chars).collect(),
+        None => return String::new(),
+    };
+    if !out.ends_with(['.', '!', '?', '…', '"', '”', ')']) {
+        out.push('.');
+    }
+    out
+}
+
+/// The planner's `fail` reason, said by Parachute itself.
+fn gave_up(why: &str) -> String {
+    let why = why.split_whitespace().collect::<Vec<_>>().join(" ");
+    if why.is_empty() {
+        return "I can't do that.".into();
+    }
+    let low = why.to_lowercase();
+    // A reason that already speaks in the first person needs no second "I can't".
+    if [
+        "i can",
+        "i could not",
+        "i couldn't",
+        "i don't",
+        "i do not",
+        "i need",
+        "sorry",
+    ]
+    .iter()
+    .any(|p| low.starts_with(p))
+    {
+        return sentence(&why);
+    }
+    format!("I can't do that. {}", sentence(&why))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent::Timing;
+
+    fn outcome(end: End, summary: &str) -> Outcome {
+        Outcome {
+            ok: end == End::Done,
+            end,
+            summary: summary.into(),
+            verdict: None,
+            turns: Vec::new(),
+            model_calls: 0,
+            input_tokens: 0,
+            output_tokens: 0,
+            ms: 0,
+            model_calls_ms: Vec::new(),
+            model_first_text_ms: Vec::new(),
+            timing: Timing::default(),
+        }
+    }
+
+    #[test]
+    fn a_step_note_is_never_what_the_person_hears() {
+        for note in [
+            "Open Display settings and enable dark theme if it is off.",
+            "Navigate to Pictures using the Files location bar.",
+            "navigate directly to the Pictures folder in Files",
+            "Tap “Dark theme” to turn it on",
+            "I'll open Settings and look for Display.",
+            "Let me check the clock.",
+            "Then press Enter",
+        ] {
+            assert!(is_instruction(note), "{note}");
+            assert_eq!(outcome(End::Done, note).user_text(), "Done.", "{note}");
+            assert_eq!(outcome(End::Done, note).spoken_text(), "Done.", "{note}");
+            assert_eq!(
+                outcome(End::Unverified, note).user_text(),
+                "I think this is done, but I could not confirm it.",
+                "{note}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_answer_to_a_question_is_kept() {
+        for said in [
+            "Today is Tuesday, December 22, 2026.",
+            "It is 3.5 °C in Hanoi right now.",
+            "Dark theme is already on.",
+            "The Pictures folder is open in Files.",
+            "You have 3 unread messages.",
+            "There are 12 files in Downloads.",
+            "14:05",
+        ] {
+            assert!(!is_instruction(said), "{said}");
+            let text = outcome(End::Done, said).user_text();
+            assert!(text.starts_with(said.trim_end_matches('.')), "{text}");
+        }
+        assert_eq!(outcome(End::Done, "  it is\n 14:05 ").user_text(), "It is 14:05.");
+        assert_eq!(outcome(End::Done, "").user_text(), "Done.");
+    }
+
+    #[test]
+    fn what_is_said_aloud_is_short() {
+        let long = "Today is Tuesday, 22 December 2026. It is 3.5 °C at 2 p.m. in Hanoi. Tomorrow will be warmer. And so on.";
+        assert_eq!(
+            outcome(End::Done, long).spoken_text(),
+            "Today is Tuesday, 22 December 2026. It is 3.5 °C at 2 p.m. in Hanoi."
+        );
+        // The pill may show all of it.
+        assert_eq!(outcome(End::Done, long).user_text(), long);
+        let endless = "word ".repeat(100);
+        let said = brief(&endless, 2, 40);
+        assert!(said.chars().count() <= 41 && said.ends_with('…'), "{said}");
+        assert_eq!(brief("One. Two. Three.", 1, 100), "One.");
+        assert_eq!(brief("No stop at all", 2, 100), "No stop at all");
+    }
+
+    #[test]
+    fn a_run_that_went_wrong_is_explained_without_log_words() {
+        let cases = [
+            (End::Failed, "three failed segments in a row", "I got stuck"),
+            (
+                End::Failed,
+                "no progress: the same steps on an unchanged screen, three times",
+                "I got stuck",
+            ),
+            (End::OutOfTurns, "not done after 12 turns", "I ran out of steps"),
+            (
+                End::ModelError,
+                "model error: timed out",
+                "I could not reach the model",
+            ),
+            (End::ModelError, "model error: HTTP 429: {}", "The model is busy"),
+            (End::Stopped, STOPPED, "Stopped."),
+            (
+                End::Refused,
+                "stopped before a risky action the user did not approve: click \"Send\"",
+                "I stopped before a step",
+            ),
+            (
+                End::Refused,
+                "nothing was done: the plan was not approved",
+                CANCELLED,
+            ),
+            (End::Refused, CANCELLED, CANCELLED),
+            (
+                End::Refused,
+                "nothing was done: no plan was approved after 3 tries",
+                "We did not agree",
+            ),
+        ];
+        for (end, summary, starts) in cases {
+            let text = outcome(end, summary).user_text();
+            assert!(text.starts_with(starts), "{summary} -> {text}");
+            for word in ["segment", "turns", "HTTP", "model error", "nothing was done:"] {
+                assert!(!text.contains(word), "{summary} -> {text}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_task_the_planner_gives_up_on_is_said_once() {
+        assert_eq!(
+            outcome(End::GaveUp, "the phone has no SIM card").user_text(),
+            "I can't do that. The phone has no SIM card."
+        );
+        assert_eq!(
+            outcome(End::GaveUp, "I cannot see any Wi-Fi switch here").user_text(),
+            "I cannot see any Wi-Fi switch here."
+        );
+        assert_eq!(outcome(End::GaveUp, " ").user_text(), "I can't do that.");
+    }
+}

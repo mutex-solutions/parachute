@@ -137,17 +137,8 @@ fn first_known(tries: &[&[&str]]) -> Result<()> {
     Ok(())
 }
 
-/// Does this build have the on-screen assistant (`parachute assistant`)?
-fn assistant_known() -> bool {
-    me().args(["assistant", "status"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|s| s.code() != Some(2))
-}
-
 /// Wait up to three seconds for the assistant to answer on its socket.
-fn came_up() -> bool {
+pub(crate) fn came_up() -> bool {
     for _ in 0..12 {
         std::thread::sleep(std::time::Duration::from_millis(250));
         if super::state::ask_pill().is_some() {
@@ -160,7 +151,7 @@ fn came_up() -> bool {
 }
 
 /// A desktop notification (and a line on stderr, for a terminal).
-fn tell(title: &str, body: &str) {
+pub(crate) fn tell(title: &str, body: &str) {
     eprintln!("parachute: {title}. {body}");
     let _ = Command::new("notify-send")
         .args(["--app-name", "Parachute", title, body])
@@ -191,17 +182,8 @@ fn in_terminal(command: &str) -> Result<()> {
 /// Do one action.
 pub fn act(action: Action) -> Result<()> {
     match action {
-        Action::Talk => {
-            let was_open = super::state::ask_pill().is_some();
-            first_known(&[&["assistant", "toggle"], &["listen", "--once"]])?;
-            if !was_open && assistant_known() && !came_up() {
-                tell(
-                    "The assistant did not start",
-                    "Most often no voice is set up. Open Settings → Voice, or run `parachute doctor`.",
-                );
-            }
-            Ok(())
-        }
+        // `parachute assistant` says so itself (a notification) when it cannot start.
+        Action::Talk => first_known(&[&["assistant", "toggle"], &["listen", "--once"]]),
         Action::Stop => first_known(&[&["stop"], &["listen", "--stop"]]),
         Action::Quit => {
             first_known(&[&["assistant", "close"], &["listen", "--stop"]])?;

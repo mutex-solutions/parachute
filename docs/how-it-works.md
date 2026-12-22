@@ -457,7 +457,23 @@ Each history line names what was acted on, for example `[click #54 ok (ACTION_CL
 | `model_error` | The model could not be reached or answered with an error. |
 | `out_of_turns` | The turn limit was reached. |
 
-`Outcome::user_text()` gives a plain sentence for each of these, for a front end to show or speak. The `summary` of a run that went wrong is written for logs.
+### What the person is told
+
+One place writes the words for the person: `crates/parachute-core/src/agent/say.rs`. A front end shows `Outcome::user_text()` and speaks `Outcome::spoken_text()` (the same, cut to two sentences and 240 characters), and nothing else. The `summary` is for logs.
+
+| End | Shown and said |
+|---|---|
+| `done`, with a `done` answer | The answer ("Today is Wednesday, December 23, 2026."). |
+| `done`, without one | "Done." |
+| `unverified` | "I think this is done, but I could not confirm it." and the answer, if any. |
+| `refused` | "I stopped before a step that needs your OK." (a plan the user turned down: "Cancelled. Nothing was changed.") |
+| `stopped` | "Stopped." |
+| `gave_up` | "I can't do that." and the planner's reason. |
+| `failed`, `out_of_turns`, `model_error` | A plain sentence ("I got stuck: the app did not react the way I expected."), never the log's words. |
+
+The planner's `note` is its order for one segment ("Open Display settings and enable dark theme"). It is shown while that segment runs and is never the result. A `done` text that reads like an order or a plan (`say::is_instruction`) is dropped when the run ends, with a log line, so the person hears "Done." instead. The prompt asks for a `done` sentence that is the answer to a question or says what is now true, and tells the planner not to set `finishes_task` for a question, so the answer is not lost.
+
+Where the words go: the CLI prints them after `DONE:` / `NOT DONE:` (the log's reason follows on stderr as `why:`); `parachute listen` speaks them; the overlay gets them as `text` in the `done` event; the Android app gets `user_text` and `spoken_text` next to `outcome` in the reply of a run (`Words.kt`).
 
 ### 4.8 Step mode
 
@@ -572,7 +588,7 @@ A default fast model is wrapped in `Fallback`: if the endpoint rejects it with a
 | The same, and the goal can only hold if a file exists (a `file` test, alone or inside an `all`) and no step is a `shell` step | No checker is asked. A file on disk is proof. The log says `check (runtime): file goal held on disk`. |
 | **Early check.** A segment held its goal but did not claim to finish | Jev is asked on its own thread while the planner writes the next segment. Before the first step of that next reply runs, the loop waits up to 3 s for the answer. Confirmed: the run ends there; nothing of the new reply runs. Anything else: the reply is used as normal. Only Jev offers this. |
 
-When the early check ends a run, the summary is the answer of a `done` reply if one arrived, otherwise the note of the last segment.
+When the early check ends a run, the summary is the answer of a `done` reply if one arrived, otherwise empty (the person is told "Done.").
 
 ## 7. Speed
 
@@ -637,7 +653,7 @@ Other numbers from the same report:
 | `parachute run --json` | The `Outcome`: `ms`, `model_calls`, `model_calls_ms`, `model_first_text_ms`, token counts, `turns` (note, result, `model_ms`, `run_ms`, actions), and `timing`. |
 | `timing` | `observe_ms`, `model_ms`, `run_ms`, `check_ms`, `first_action_ms` (start of the run to the first effect; 0 if none) and `harness_ms` (the total minus model and checker time). |
 | `~/.local/state/parachute/runs.jsonl` | One line per task on Linux: `{"task": ..., "outcome": ...}` (`log_outcome` in `crates/parachute/src/main.rs`). |
-| `files/runs.jsonl` in the Android app's data | One line per run: task, ok, stopped, summary, model, timing, outcome. |
+| `files/runs.jsonl` in the Android app's data | One line per run: task, ok, stopped, summary, text (what was shown), model, timing, outcome. |
 | The Android `timing {…}` log line | With voice it adds `speech_end_to_transcript_ms`, `speech_end_to_first_action_ms`, `speech_end_to_task_done_ms` and `speech_end_to_result_spoken_ms` (`TaskRunner.kt`). |
 | `parachute listen` | A `timing:` line per request, or `--json` (see [omarchy.md](omarchy.md)). |
 
@@ -769,7 +785,7 @@ After every effect the platform waits for the screen to settle (`settle`: up to 
 | Task | "stop", "cancel" and similar end the session; anything else goes to the same `run_agent` as `parachute run`. |
 | Text-to-speech | The same two kinds of backend, with a disk cache for fixed phrases (`tts.rs`), played by `speaker.rs`. |
 
-It says "On it." when it has the text. At the end it says "Done. …" or "Sorry, I could not finish. …" with at most two sentences of the summary (`spoken` in `parachute-voice/src/lib.rs`). A second `parachute listen` talks to the running one over a Unix socket (`control.rs`); that is how a key binding toggles or stops the recording. Settings and key bindings are in [omarchy.md](omarchy.md).
+It says "On it." when it has the text. At the end it says the outcome's own words (`Outcome::spoken_text`, see "What the person is told"): the answer or "Done.", and "Sorry." before the plain sentence of a run that went wrong (`final_words` in `listen.rs`). A second `parachute listen` talks to the running one over a Unix socket (`control.rs`); that is how a key binding toggles or stops the recording. Settings and key bindings are in [omarchy.md](omarchy.md).
 
 **Android.** With an ElevenLabs key the app records by itself and uses Scribe and Flash (`voice/Capture.kt`, `voice/ElevenLabs.kt`). Without one it uses Android's `SpeechRecognizer` (on-device when available) and `TextToSpeech` (`voice/VoiceInput.kt`, `Speaker.kt`). A spoken task starts as soon as its text is ready.
 

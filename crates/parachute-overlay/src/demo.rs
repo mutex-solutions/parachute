@@ -111,6 +111,7 @@ pub fn timeline() -> Vec<(f64, Step)> {
             UiEvent::Done {
                 ok: true,
                 summary: "Trash is empty and Documents is open.".into(),
+                text: String::new(),
                 ms: 15_000,
             },
         ),

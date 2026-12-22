@@ -51,7 +51,7 @@ task d-sum Calc "Open LibreOffice Calc, put 12 in A1, 30 in A2 and a formula in 
   'odf_text "$D/sum.ods" | grep -q "office:value=\"42\""'
 task d-cell Calc "In the Calc window, change the rent amount to 750 and save the spreadsheet." \
   'printf "Item,Amount\nRent,700\nFood,300\n" > "$H/budget.csv"; lo_convert ods "$H/budget.csv"; open_app soffice --calc "$D/budget.ods"; wait_window libreoffice 3' \
-  'odf_text "$D/budget.ods" | grep -q "office:value=\"750\"" && odf_text "$D/budget.ods" | grep -q "office:value=\"300\""'
+  'x=$(odf_text "$D/budget.ods"); [ "$(grep -o "office:value=\"750\"" <<<"$x" | wc -l)" = 1 ] && grep -q "office:value=\"300\"" <<<"$x" && grep -q ">Rent<" <<<"$x" && grep -q ">Food<" <<<"$x" && ! grep -q "office:value=\"700\"" <<<"$x"'
 
 # -- Papers --
 manual() { for i in $(seq 1 260); do echo "Line $i of the eval manual. Check the canopy, the lines and the harness before every jump."; done > "$H/eval-manual.txt"; lo_convert pdf "$H/eval-manual.txt"; }
