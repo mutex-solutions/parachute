@@ -728,7 +728,11 @@ impl Painter {
                 );
             }
             let m = fonts.mask(&c.body, TEXT_SIZE * s, false, Some(l.body.w * s), c.body_lines());
-            let body_a = if c.body_in_well || said { a } else { 0.86 * a };
+            let body_a = if c.body_in_well || said || t.light {
+                a
+            } else {
+                0.92 * a
+            };
             let (bx, by) = (left + l.body.x * s, top + l.body.y * s);
             if l.clipped {
                 // The action goes on past the card: the last line ends with "…", so the cut shows.
@@ -773,7 +777,9 @@ impl Painter {
                     (false, _, true) => (on, 0.15, on),
                     (false, ..) => (on, 0.09, on),
                 };
-                fill(px, rounded(x, y, w, h, h / 2.0), bg, bg_a * a);
+                // Not live in the first half second: a click meant for the app must not answer.
+                let wait = if c.settling { 0.55 } else { 1.0 };
+                fill(px, rounded(x, y, w, h, h / 2.0), bg, wait * bg_a * a);
                 let m = fonts.mask(label, TEXT_SIZE * s, true, None, 1);
                 blit(
                     px,
@@ -781,7 +787,7 @@ impl Painter {
                     x + (w - m.w as f32) / 2.0,
                     y + (h - m.h as f32) / 2.0,
                     fg,
-                    if off { 0.5 * a } else { a },
+                    if off { 0.5 * a } else { wait * a },
                     f32::MAX,
                     0.0,
                 );

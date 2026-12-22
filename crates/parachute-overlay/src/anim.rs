@@ -104,6 +104,8 @@ impl Anim {
             Phase::Heard => drift::HEARD,
             Phase::PlanCheck => drift::ASK,
             Phase::Approval => drift::APPROVE,
+            // Refused: the work is over, so nothing on the pill looks busy.
+            Phase::Working if m.refused => drift::IDLE,
             Phase::Working if m.step_title.is_empty() || m.checking || m.stopping => drift::THINK,
             Phase::Working => drift::WORK,
             Phase::Error => drift::ERROR,
@@ -191,7 +193,7 @@ impl Anim {
         self.ph += dt * speed;
         self.fl += dt * self.drift[3].value;
         self.bandp += dt / 2.4;
-        let working = m.phase == Phase::Working && !self.reduce_motion;
+        let working = m.phase == Phase::Working && !m.refused && !self.reduce_motion;
         if !self.reduce_motion {
             self.trav = (self.trav + dt / 3.2).fract();
         }
