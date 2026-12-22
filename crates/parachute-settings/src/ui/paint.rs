@@ -253,7 +253,7 @@ fn screen_glow(cr: &cairo::Context, w: f64, h: f64, ctx: &Ctx, strength: f64, t:
         cr.arc(inset + r, h - inset - r, r, FRAC_PI_2, 2.0 * FRAC_PI_2);
         cr.arc(inset + r, inset + r, r, 2.0 * FRAC_PI_2, 3.0 * FRAC_PI_2);
         cr.close_path();
-        let _ = cr.set_source(&grad(peak * (1.0 - k) * (1.0 - k)));
+        let _ = cr.set_source(grad(peak * (1.0 - k) * (1.0 - k)));
         cr.set_line_width(2.4);
         let _ = cr.stroke();
     }
