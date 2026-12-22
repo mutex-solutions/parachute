@@ -9,6 +9,12 @@ use std::io::Write;
 use std::process::Stdio;
 
 pub const SESSION: &str = "parachute";
+/// The session by its exact name. A bare name also matches one that only starts with it, so
+/// commands ended up in the user's own `parachute-lab` session.
+const EXACT: &str = "=parachute";
+/// The same where tmux expects a window: without the colon it would look for one of that name
+/// and then fall back to the start of a session's name after all.
+const EXACT_WINDOWS: &str = "=parachute:";
 
 /// `git log` and others open `less`, where the next command is read as key presses and `!` or `|`
 /// starts a program: `echo ! mv a b` would run `mv`. This turns those keys off.
@@ -36,7 +42,7 @@ pub fn available() -> bool {
 }
 
 pub fn ensure() -> Result<()> {
-    if tmux(&["has-session", "-t", SESSION]).is_err() {
+    if !exists() {
         let home = std::env::var("HOME").unwrap_or_else(|_| "/".into());
         tmux(&[
             "new-session",
@@ -52,10 +58,55 @@ pub fn ensure() -> Result<()> {
             PAGER_ENV[0],
             PAGER_ENV[1],
         ])?;
-        tmux(&["set-option", "-t", SESSION, "history-limit", "5000"])?;
+        tmux(&["set-option", "-t", EXACT, "history-limit", "5000"])?;
         wait_for_prompt();
     }
     Ok(())
+}
+
+/// The agent's pane, by its id: the oldest one of the session. The user may open more windows in
+/// it, and the session's *current* pane would then be theirs.
+fn pane(server: &[&str]) -> Result<Pane> {
+    let mut list = server.to_vec();
+    list.extend([
+        "list-panes",
+        "-s",
+        "-t",
+        EXACT_WINDOWS,
+        "-F",
+        "#{pane_id} #{pane_in_mode}",
+    ]);
+    let out = tmux(&list)?;
+    out.lines()
+        .filter_map(|l| {
+            let (id, mode) = l.split_once(' ')?;
+            let number: u64 = id.strip_prefix('%')?.parse().ok()?;
+            Some((number, id.to_string(), mode != "0"))
+        })
+        .min()
+        .map(|(_, id, in_mode)| Pane { id, in_mode })
+        .ok_or_else(|| anyhow::anyhow!("the {SESSION} tmux session has no pane"))
+}
+
+struct Pane {
+    id: String,
+    /// Scrolled up (tmux copy mode): keys go to tmux, not to the shell.
+    in_mode: bool,
+}
+
+/// The pane, with copy mode ended, so that it takes a command.
+fn ready_pane(server: &[&str]) -> Result<String> {
+    let pane = pane(server)?;
+    if pane.in_mode {
+        let mut cancel = server.to_vec();
+        cancel.extend(["send-keys", "-t", &pane.id, "-X", "cancel"]);
+        tmux(&cancel)?;
+    }
+    Ok(pane.id)
+}
+
+fn screen(pane: &str) -> String {
+    tmux(&["capture-pane", "-p", "-t", pane]).unwrap_or_default()
 }
 
 /// A shell that is still starting drops or garbles keys sent to it (the first command of a run
@@ -64,7 +115,7 @@ pub fn ensure() -> Result<()> {
 fn wait_for_prompt() {
     let start = std::time::Instant::now();
     while start.elapsed() < std::time::Duration::from_millis(2500) {
-        let shown = tmux(&["capture-pane", "-p", "-t", SESSION]).unwrap_or_default();
+        let shown = pane(&[]).map(|p| screen(&p.id)).unwrap_or_default();
         if !shown.trim().is_empty() {
             // The prompt is drawn a moment before the line editor reads keys.
             std::thread::sleep(std::time::Duration::from_millis(120));
@@ -79,14 +130,14 @@ fn wait_for_prompt() {
 /// milliseconds after Enter, showed only the command line, and the planner spent a model call
 /// running the command again. Ends as soon as the pane has changed and then stood still for
 /// one poll; a command that prints nothing or runs long costs at most [`SETTLE_MAX`].
-fn settle(typed: &str) {
+fn settle(pane: &str, typed: &str) {
     const SETTLE_MAX: std::time::Duration = std::time::Duration::from_millis(350);
     let start = std::time::Instant::now();
     let mut last = typed.to_string();
     let mut changed = false;
     while start.elapsed() < SETTLE_MAX {
         std::thread::sleep(std::time::Duration::from_millis(25));
-        let now = tmux(&["capture-pane", "-p", "-t", SESSION]).unwrap_or_default();
+        let now = screen(pane);
         if changed && now == last {
             return;
         }
@@ -96,13 +147,13 @@ fn settle(typed: &str) {
 }
 
 pub fn exists() -> bool {
-    tmux(&["has-session", "-t", SESSION]).is_ok()
+    tmux(&["has-session", "-t", EXACT]).is_ok()
 }
 
 /// Puts `command` on the shell's command line exactly as it is. `send-keys` would drop a `;` at
 /// the end, take a leading `-` for an option and press Tab for a tab. The text is pasted instead,
 /// marked as a paste (`-p`), so that the line editor inserts it and acts on nothing in it.
-fn type_line(server: &[&str], command: &str) -> Result<()> {
+fn type_line(server: &[&str], pane: &str, command: &str) -> Result<()> {
     const BUFFER: &str = "parachute-command";
     let mut load = crate::child::command("tmux")
         .args(server)
@@ -119,7 +170,7 @@ fn type_line(server: &[&str], command: &str) -> Result<()> {
         bail!("tmux load-buffer failed");
     }
     let mut paste = server.to_vec();
-    paste.extend(["paste-buffer", "-p", "-d", "-b", BUFFER, "-t", SESSION]);
+    paste.extend(["paste-buffer", "-p", "-d", "-b", BUFFER, "-t", pane]);
     tmux(&paste).map(drop)
 }
 
@@ -130,21 +181,59 @@ pub fn run(command: &str) -> Result<()> {
         bail!("the command holds control characters");
     }
     ensure()?;
-    type_line(&[], command)?;
-    let typed = tmux(&["capture-pane", "-p", "-t", SESSION]).unwrap_or_default();
-    tmux(&["send-keys", "-t", SESSION, "Enter"])?;
-    settle(&typed);
+    let pane = ready_pane(&[])?;
+    type_line(&[], &pane, command)?;
+    let typed = screen(&pane);
+    tmux(&["send-keys", "-t", &pane, "Enter"])?;
+    settle(&pane, &typed);
     Ok(())
 }
 
 /// The last `lines` lines of the session, trailing blank lines removed.
 pub fn capture(lines: u32) -> Option<String> {
-    if !exists() {
-        return None;
-    }
+    let pane = pane(&[]).ok()?;
+    capture_from(&[], &pane.id, lines)
+}
+
+fn capture_from(server: &[&str], pane: &str, lines: u32) -> Option<String> {
     let start = format!("-{lines}");
-    let text = tmux(&["capture-pane", "-p", "-J", "-t", SESSION, "-S", &start]).ok()?;
-    Some(text.trim_end().to_string())
+    let mut capture = server.to_vec();
+    capture.extend(["capture-pane", "-p", "-J", "-t", pane, "-S", &start]);
+    let text = tmux(&capture).ok()?;
+    // tmux starts that many lines above the screen, so this holds up to a screenful more.
+    let shown: Vec<&str> = text.trim_end().lines().collect();
+    let first = shown.len().saturating_sub(lines as usize);
+    Some(shown[first..].join("\n"))
+}
+
+/// `screen` without the command lines the agent typed. They stand there before anything ran, so
+/// `make; echo DONE-1` would answer a wait for the output `DONE-1` at once.
+pub fn without_typed(screen: &str, commands: &[String]) -> String {
+    let squeeze = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let lines: Vec<&str> = screen.lines().collect();
+    let shown: Vec<String> = lines.iter().map(|l| squeeze(l)).collect();
+    // The prompt, if any, stands before the typed text.
+    let typed_on = |line: &str, typed: &str| {
+        line.strip_suffix(typed)
+            .is_some_and(|before| !before.ends_with(|c: char| c.is_alphanumeric() || c == '_' || c == '-'))
+    };
+    let mut echo = vec![false; lines.len()];
+    for command in commands {
+        let typed: Vec<String> = command.lines().map(squeeze).collect();
+        if typed.first().is_none_or(String::is_empty) {
+            continue;
+        }
+        for at in 0..shown.len() {
+            let whole = shown
+                .get(at..at + typed.len())
+                .is_some_and(|part| part.iter().zip(&typed).all(|(line, typed)| typed_on(line, typed)));
+            if whole {
+                echo[at..at + typed.len()].fill(true);
+            }
+        }
+    }
+    let kept = lines.iter().zip(&echo).filter(|(_, echo)| !**echo);
+    kept.map(|(l, _)| *l).collect::<Vec<_>>().join("\n")
 }
 
 /// Open a visible terminal window attached to the session (Omarchy launcher if present).
@@ -214,6 +303,12 @@ mod tests {
                 self.tmux(&["capture-pane", "-p", "-t", SESSION]).contains(text)
             })
         }
+        fn pane(&self) -> String {
+            ready_pane(&["-S", &self.socket()]).unwrap()
+        }
+        fn enter(&self) {
+            self.tmux(&["send-keys", "-t", &self.pane(), "Enter"]);
+        }
         fn socket(&self) -> String {
             self.0.join("s").to_str().unwrap().to_string()
         }
@@ -226,11 +321,11 @@ mod tests {
         /// Runs `command` with its output in a file, and returns that output.
         fn output_of(&self, command: &str) -> String {
             let socket = self.socket();
-            type_line(&["-S", &socket], command).unwrap();
-            self.tmux(&["send-keys", "-t", SESSION, "Enter"]);
+            type_line(&["-S", &socket], &self.pane(), command).unwrap();
+            self.enter();
             let done = self.0.join("done");
-            type_line(&["-S", &socket], "touch done").unwrap();
-            self.tmux(&["send-keys", "-t", SESSION, "Enter"]);
+            type_line(&["-S", &socket], &self.pane(), "touch done").unwrap();
+            self.enter();
             for _ in 0..100 {
                 if done.exists() {
                     break;
@@ -279,13 +374,103 @@ mod tests {
         let Some(bash) = Bash::start("pager") else { return };
         std::fs::write(bash.0.join("long"), "line\n".repeat(500)).unwrap();
         let socket = bash.socket();
-        type_line(&["-S", &socket], "less long").unwrap();
+        type_line(&["-S", &socket], &bash.pane(), "less long").unwrap();
         bash.tmux(&["send-keys", "-t", SESSION, "Enter"]);
         assert!(bash.wait_for("line\nline"));
         // `!` asks for a command to run, unless that is turned off.
-        type_line(&["-S", &socket], "!").unwrap();
+        type_line(&["-S", &socket], &bash.pane(), "!").unwrap();
         let screen = || bash.tmux(&["capture-pane", "-p", "-t", SESSION]);
         assert!(bash.wait_for("not available"), "{}", screen());
+    }
+
+    /// hunt-linux-fable #1: a session whose name only starts with ours is not ours.
+    #[test]
+    fn another_session_with_our_name_as_prefix_is_left_alone() {
+        let Some(bash) = Bash::start("prefix") else { return };
+        let socket = bash.socket();
+        bash.tmux(&["rename-session", "-t", SESSION, "parachute-lab"]);
+        assert!(tmux(&["-S", &socket, "has-session", "-t", EXACT]).is_err());
+        assert!(pane(&["-S", &socket]).is_err());
+        // With both open, the panes are told apart.
+        bash.tmux(&[
+            "-f",
+            "/dev/null",
+            "new-session",
+            "-d",
+            "-s",
+            SESSION,
+            "bash --norc",
+        ]);
+        let theirs = bash.tmux(&["list-panes", "-s", "-t", "=parachute-lab", "-F", "#{pane_id}"]);
+        assert_ne!(bash.pane(), theirs.trim());
+    }
+
+    /// cross-linux-opus E: scrolled up (copy mode), and with a second window in front.
+    #[test]
+    fn a_scrolled_or_covered_pane_still_gets_the_command() {
+        let Some(bash) = Bash::start("scrolled") else {
+            return;
+        };
+        let ours = bash.pane();
+        bash.tmux(&["copy-mode", "-t", &ours]);
+        assert_eq!(bash.output_of("echo one > out"), "one\n");
+        bash.tmux(&["new-window", "-t", EXACT_WINDOWS, "cat"]);
+        assert_eq!(bash.pane(), ours);
+        assert_eq!(bash.output_of("echo two > out"), "two\n");
+    }
+
+    /// cross-linux-astra new #4.
+    #[test]
+    fn capture_returns_no_more_lines_than_asked() {
+        let Some(bash) = Bash::start("lines") else { return };
+        let socket = bash.socket();
+        bash.output_of("seq -f 'line-%03g' 150");
+        let text = capture_from(&["-S", &socket], &bash.pane(), 60).unwrap();
+        assert_eq!(text.lines().count(), 60, "{text}");
+        assert!(text.contains("line-150") && !text.contains("line-080"), "{text}");
+    }
+
+    /// cross-linux-opus A: the marker in the typed line is not the marker in the output.
+    #[test]
+    fn a_typed_marker_is_not_output() {
+        let typed = ["sleep 4; echo DONE-1".to_string()];
+        let running = "~ ❯ sleep 4; echo DONE-1";
+        assert!(!without_typed(running, &typed).contains("DONE-1"));
+        let done = format!("{running}\nDONE-1\n~ ❯");
+        assert_eq!(without_typed(&done, &typed), "DONE-1\n~ ❯");
+        // Several lines, as bash shows them and as a pasted block.
+        let typed = ["cat > f <<E\n\tDONE-2\nE".to_string()];
+        for screen in [
+            "$ cat > f <<E\n>       DONE-2\n> E",
+            "$ cat > f <<E\n        DONE-2\nE",
+        ] {
+            assert_eq!(without_typed(screen, &typed), "", "{screen}");
+        }
+        // The end of a word is no command line.
+        assert_eq!(without_typed("tools\n$ ls", &["ls".to_string()]), "tools");
+    }
+
+    /// The same on a real screen, with a line longer than the pane is wide.
+    #[test]
+    fn a_wrapped_command_line_is_still_recognised() {
+        let Some(bash) = Bash::start("wrapped") else {
+            return;
+        };
+        let socket = bash.socket();
+        let command = format!("sleep 1; : {}; echo DONE-7", "word ".repeat(60));
+        type_line(&["-S", &socket], &bash.pane(), &command).unwrap();
+        bash.enter();
+        assert!(bash.wait_for("echo DONE-7"));
+        let read = || {
+            let text = capture_from(&["-S", &socket], &bash.pane(), 60).unwrap();
+            without_typed(&text, std::slice::from_ref(&command))
+        };
+        assert!(!read().contains("DONE-7"), "{}", read());
+        let seen = (0..100).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            read().contains("DONE-7")
+        });
+        assert!(seen, "{}", read());
     }
 
     /// sec-deps-fable #4: nothing that acts as a key press reaches the shell.
