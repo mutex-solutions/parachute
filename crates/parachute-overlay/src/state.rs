@@ -132,6 +132,10 @@ pub struct Model {
     esc_grace_until: f64,
     /// The pointer rests on a question: its countdown stands still.
     pub paused: bool,
+    /// The question's action does not fit in the card: it cannot be allowed unread.
+    pub ask_clipped: bool,
+    /// The user said no (or did not answer): no sign of work until the agent's last word.
+    pub refused: bool,
 }
 
 impl Default for Model {
@@ -166,6 +170,8 @@ impl Model {
             agent_escape_at: -10.0,
             esc_grace_until: -10.0,
             paused: false,
+            ask_clipped: false,
+            refused: false,
         }
     }
 
@@ -177,6 +183,7 @@ impl Model {
     pub fn aura(&self) -> Aura {
         match self.phase {
             // Thinking is not acting: the edge lights when the first step or action comes.
+            Phase::Working if self.refused => Aura::Off,
             Phase::Working if self.step_index > 0 || self.actions > 0 || self.checking => Aura::Work,
             Phase::Approval => Aura::Hold,
             _ => Aura::Off,
@@ -316,6 +323,7 @@ impl Model {
                 self.actions = 0;
                 self.checking = false;
                 self.stopping = false;
+                self.refused = false;
                 self.work_started = now;
                 self.progress_at = now;
                 // New work does not wait for an old result to be read: the result must
@@ -370,6 +378,7 @@ impl Model {
                 self.answer_ask(false, &mut out);
                 let stopped = self.stopping || summary == parachute_core::agent::STOPPED;
                 self.stopping = false;
+                self.refused = false;
                 self.checking = false;
                 // A question nobody answered is a calm "nothing was done", not a failure.
                 let plan_refused = !*ok && summary.contains("plan was not approved");
@@ -432,6 +441,7 @@ impl Model {
                 let plan = a.plan;
                 self.answer_ask(false, &mut out);
                 // A time-out is a no. The agent says what comes next.
+                self.refused = !plan;
                 self.enter(if plan { Phase::Idle } else { Phase::Working }, now);
             }
         }
@@ -466,6 +476,7 @@ impl Model {
             Control::Primary => {
                 if let Some(a) = &self.ask
                     && now - a.shown_at >= CLICK_GUARD
+                    && (a.plan || !self.ask_clipped)
                 {
                     self.answer_ask(true, &mut out);
                     // The wait for the answer is not a stalled step.
@@ -477,6 +488,7 @@ impl Model {
                 if let Some(a) = &self.ask {
                     let plan = a.plan;
                     self.answer_ask(false, &mut out);
+                    self.refused = !plan;
                     self.progress_at = now;
                     self.enter(
                         match (plan, self.persistent) {
@@ -706,6 +718,37 @@ mod tests {
         assert_eq!(m.phase, Phase::Dismissing);
         assert_eq!(m.tick(2.5, false), vec![Out::Quit]);
         assert_eq!(m.phase, Phase::Hidden);
+    }
+
+    #[test]
+    fn a_question_that_does_not_fit_cannot_be_allowed_and_a_no_shows_no_work() {
+        let mut m = Model::new();
+        working(&mut m, 0.0);
+        m.apply(
+            &UiEvent::Step {
+                index: 1,
+                title: "Find old files".into(),
+            },
+            0.5,
+        );
+        let ask = UiEvent::Approval {
+            id: 4,
+            what: "run `x`".into(),
+            timeout_ms: 9000,
+        };
+        m.apply(&ask, 1.0);
+        m.ask_clipped = true;
+        assert!(m.click(Control::Primary, 3.0).is_empty(), "Run is off");
+        assert_eq!(m.phase, Phase::Approval);
+        assert_eq!(
+            m.click(Control::Secondary, 3.5),
+            vec![Out::Reply(UiReply::ApprovalReply { id: 4, allow: false })]
+        );
+        assert!(m.refused);
+        assert_eq!(m.aura(), Aura::Off);
+        let c = crate::layout::Content::of(&m, 3.6);
+        assert_eq!(c.title, "Not approved, so nothing was done.");
+        assert_eq!(c.end, crate::layout::End::Close);
     }
 
     #[test]

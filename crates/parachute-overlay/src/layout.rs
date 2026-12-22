@@ -6,7 +6,7 @@ use crate::state::{Control, Model, Phase};
 pub const H: f32 = 40.0;
 /// The layer surface that holds the pill (it never resizes; the pill animates inside it).
 pub const SURFACE_W: f32 = 616.0;
-pub const SURFACE_H: f32 = 300.0;
+pub const SURFACE_H: f32 = 380.0;
 /// Gap between the top of the surface (the bar's lower edge) and the pill.
 pub const TOP_GAP: f32 = 18.0;
 /// One width for every busy phase (thinking, working, plan check, approval), so Stop never moves.
@@ -80,6 +80,8 @@ pub struct Content {
     pub body: String,
     pub body_in_well: bool,
     pub primary: String,
+    /// The primary button is shown but cannot be pressed.
+    pub primary_off: bool,
     pub secondary: String,
     pub hint: String,
     /// Small note under the pill.
@@ -282,6 +284,7 @@ impl Content {
             body: String::new(),
             body_in_well: false,
             primary: String::new(),
+            primary_off: false,
             secondary: String::new(),
             hint: String::new(),
             below: String::new(),
@@ -302,7 +305,11 @@ impl Content {
             }
             Phase::Working => {
                 c.end = End::Stop;
-                if m.stopping {
+                if m.refused {
+                    // The answer was no: say so at once, with no sign of work.
+                    c.title = "Not approved, so nothing was done.".into();
+                    c.end = End::Close;
+                } else if m.stopping {
                     c.title = "Stopping…".into();
                     c.end = End::Close;
                 } else {
@@ -366,7 +373,8 @@ impl Content {
                 c.secondary = format!("Don’t {}", verb.to_lowercase());
                 c.keycap = "Esc".into();
                 if let Some(a) = &m.ask {
-                    c.body = shorten(&first_upper(&a.text), 150);
+                    // The literal action, whole: a yes to words nobody could read is no yes.
+                    c.body = first_upper(a.text.trim());
                     let nothing = match verb {
                         "Run" => "nothing runs",
                         "Delete" => "nothing is deleted",
@@ -374,7 +382,10 @@ impl Content {
                         "Pay" => "nothing is paid",
                         _ => "no",
                     };
-                    c.hint = if m.paused {
+                    c.primary_off = m.ask_clipped;
+                    c.hint = if m.ask_clipped {
+                        "Too long to show in full, so it cannot be allowed here.".into()
+                    } else if m.paused {
                         "Paused while the pointer is here.".into()
                     } else {
                         format!("No answer means {nothing}.")
@@ -440,7 +451,11 @@ impl Content {
 
     /// How many lines the body may take.
     pub fn body_lines(&self) -> usize {
-        if self.card { 6 } else { 3 }
+        if self.card || self.phase == Phase::Approval {
+            6
+        } else {
+            3
+        }
     }
 }
 
@@ -477,6 +492,8 @@ pub struct Layout {
     pub hint_y: f32,
     /// Key cap: width (0 = none); it sits just left of the end control.
     pub key_w: f32,
+    /// The body has more lines than the card shows.
+    pub clipped: bool,
 }
 
 /// Compute the target layout of `c`.
@@ -497,6 +514,7 @@ pub fn layout(c: &Content, m: &mut dyn Measure) -> Layout {
         secondary: (0.0, 0.0, 0.0),
         hint_y: 0.0,
         key_w: 0.0,
+        clipped: false,
     };
     let end_w = if c.end == End::None { 0.0 } else { 8.0 + 28.0 };
     l.title_w = m.width(&c.title, TEXT_SIZE, c.phase == Phase::Working) + 3.0;
@@ -534,6 +552,8 @@ pub fn layout(c: &Content, m: &mut dyn Measure) -> Layout {
         let inner = l.w - 32.0;
         let pad = if c.body_in_well { 10.0 } else { 0.0 };
         let text_h = m.wrapped_height(&c.body, TEXT_SIZE, inner - 2.0 * pad, c.body_lines());
+        l.clipped = c.body_in_well
+            && m.wrapped_height(&c.body, TEXT_SIZE, inner - 2.0 * pad, c.body_lines() + 1) > text_h + 0.5;
         l.body = Rect::new(16.0 + pad, H + 4.0 + pad, inner - 2.0 * pad, text_h);
         l.well = if c.body_in_well {
             Rect::new(16.0, H + 4.0, inner, text_h + 2.0 * pad)
