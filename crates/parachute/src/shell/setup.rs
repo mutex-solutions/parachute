@@ -205,7 +205,7 @@ fn bar(opts: Opts) -> Result<()> {
     )
 }
 
-/// Add or remove `{"id": PLUGIN_ID}` in `bar.layout.right` of the Omarchy `shell.json`.
+/// Add or remove `{"id": PLUGIN_ID}` in the bar layout of the Omarchy `shell.json`.
 /// The file is machine-written JSON (sorted keys, two spaces), which is how it is written back.
 pub fn edit_shell_json(text: &str, remove: bool) -> Result<String> {
     let mut v: serde_json::Value = serde_json::from_str(text).context("shell.json is not valid JSON")?;
@@ -224,12 +224,18 @@ pub fn edit_shell_json(text: &str, remove: bool) -> Result<String> {
             }
         }
     } else if !present {
-        let right = layout
-            .entry("right")
-            .or_insert_with(|| serde_json::Value::Array(Vec::new()))
-            .as_array_mut()
-            .context("bar.layout.right is not a list")?;
-        right.insert(0, serde_json::json!({ "id": PLUGIN_ID }));
+        // Just left of the clock, where the design puts it; bars without that group get it
+        // first on the right.
+        if let Some(group) = layout.get_mut("centerBegin").and_then(|g| g.as_array_mut()) {
+            group.push(serde_json::json!({ "id": PLUGIN_ID }));
+        } else {
+            let right = layout
+                .entry("right")
+                .or_insert_with(|| serde_json::Value::Array(Vec::new()))
+                .as_array_mut()
+                .context("bar.layout.right is not a list")?;
+            right.insert(0, serde_json::json!({ "id": PLUGIN_ID }));
+        }
     } else {
         return Ok(text.to_string());
     }
@@ -254,15 +260,37 @@ fn shell_plugin(shell_json: &Path, opts: Opts) -> Result<()> {
         new: Some(edit_shell_json(&old, opts.remove)?),
         backup: true,
     });
+    // The shell keeps the first QML it read for a plugin directory until it restarts.
+    let update = !opts.remove
+        && std::fs::read_to_string(dir.join("BarWidget.qml")).is_ok_and(|old| {
+            PLUGIN_FILES
+                .iter()
+                .any(|(n, t)| *n == "BarWidget.qml" && t.replace("@PARACHUTE_BIN@", &exe()) != old)
+        });
     if apply("Omarchy bar item", edits, opts)? {
+        // Tell the shell to look at its plugin directory again (it also watches shell.json).
+        let _ = std::process::Command::new("omarchy-shell")
+            .args(["shell", "rescanPlugins"])
+            .env(
+                "OMARCHY_PATH",
+                std::env::var_os("OMARCHY_PATH").unwrap_or_else(|| "/usr/share/omarchy".into()),
+            )
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
         if opts.remove {
             let _ = std::fs::remove_dir(&dir);
             println!("Parachute is out of the bar.");
         } else {
             println!(
-                "Parachute is in the bar (the shell reloads by itself). Left click: Settings. \
-                 Right click: menu. Move it with the bar's own settings."
+                "Parachute is in the bar, left of the clock. Left click: Settings. Right click: menu. \
+                 Move it with the bar's own settings."
             );
+            if update {
+                println!(
+                    "This was an update: run `omarchy-restart-shell` once so the shell loads the new version."
+                );
+            }
         }
     }
     Ok(())
@@ -774,6 +802,11 @@ mod tests {
         let v: serde_json::Value = serde_json::from_str(&added).unwrap();
         assert_eq!(v["bar"]["layout"]["right"][0]["id"], PLUGIN_ID);
         assert_eq!(v["bar"]["layout"]["right"][1]["id"], "omarchy.tray");
+        let centred =
+            "{\"bar\":{\"layout\":{\"centerBegin\":[{\"id\":\"omarchy.indicators\"}],\"right\":[]}}}";
+        let v: serde_json::Value = serde_json::from_str(&edit_shell_json(centred, false).unwrap()).unwrap();
+        assert_eq!(v["bar"]["layout"]["centerBegin"][1]["id"], PLUGIN_ID);
+        assert_eq!(v["bar"]["layout"]["right"].as_array().unwrap().len(), 0);
         assert_eq!(edit_shell_json(&added, false).unwrap(), added);
         assert_eq!(edit_shell_json(&added, true).unwrap(), text);
     }

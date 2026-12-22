@@ -730,7 +730,10 @@ mod tests {
     #[test]
     fn the_guide_has_the_current_schema() {
         let guide = include_str!("../../../docs/configure-with-an-agent.md");
-        assert!(guide.contains(&markdown()), "docs/configure-with-an-agent.md: the key tables are stale");
+        assert!(
+            guide.contains(&markdown()),
+            "docs/configure-with-an-agent.md: the key tables are stale"
+        );
     }
 
     #[test]
