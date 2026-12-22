@@ -56,7 +56,12 @@ bind = SUPER ALT, SPACE, exec, parachute assistant toggle
 
 **Escape** stops the work. The overlay binds Escape in Hyprland only while there
 is work to stop (and for 2.5 s after it ends), then gives it back, so your apps
-get Escape as usual the rest of the time. Nothing is written to your config. If
+get Escape as usual the rest of the time. Your own Escape bindings are never
+touched: Parachute adds its binding beside them and later removes only that one,
+by its handle. (On a Hyprland without the Lua config a key can only be unbound as
+a whole, so there Escape is taken only when nothing else is bound to it; Stop on
+the pill always works.) A second Escape within 2.5 s of a stop closes the pill.
+Nothing is written to your config. If
 the overlay is ever gone while the binding is still there, the next Escape
 removes it.
 
