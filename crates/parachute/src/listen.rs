@@ -312,6 +312,10 @@ pub fn run(a: ListenArgs) -> Result<i32> {
             say(STOPPED, true);
             break;
         }
+        // Time the first sound of this request, not the end of the last answer.
+        if let Some(s) = &speaker {
+            s.take_first_sound();
+        }
         // With a plan check the first thing said is the plan, not "On it.".
         let planned = plan_always || plan::wants_plan(&heard.text).0;
         if !planned {
@@ -360,10 +364,9 @@ pub fn run(a: ListenArgs) -> Result<i32> {
         // From here on speech is the next request, also over the spoken answer.
         ear.set_mode(Mode::Request);
         ctl.set(Phase::Listening);
+        // Everything queued so far (the acknowledgement, a plan) was short and is over.
         let ack_sound = speaker.as_ref().and_then(|s| {
-            if single {
-                s.wait();
-            }
+            s.wait();
             s.take_first_sound()
         });
         let stopped = verdict == Some(WorkVerdict::Stopped) || out.summary == parachute_core::agent::STOPPED;

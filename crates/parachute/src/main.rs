@@ -461,13 +461,22 @@ pub(crate) fn run_agent<P: parachute_core::agent::Platform + ?Sized>(
         decider.name(),
         check_model.as_deref().map_or(model.model.clone(), |m| m.name())
     );
+    // PARACHUTE_PLAN_MODEL: a (faster) model for the plan check's planning call.
+    let plan_model = match std::env::var("PARACHUTE_PLAN_MODEL") {
+        Ok(m) if !m.trim().is_empty() && extras.plan.is_some() => Some(HttpModel::from_env(Some(m.trim()))?),
+        _ => None,
+    };
+    let plan_always = extras.plan_always;
     let (out, plan) = agent::plan::run_task_checked(
         platform,
         &model,
         decider,
         approver,
-        extras.plan,
-        extras.plan_always,
+        extras.plan.map(|approver| agent::plan::PlanCheck {
+            approver,
+            always: plan_always,
+            model: plan_model.as_ref().map(|m| m as &dyn Model),
+        }),
         task,
         &opts,
         &mut |l| eprintln!("{l}"),

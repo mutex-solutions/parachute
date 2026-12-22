@@ -464,8 +464,18 @@ pub fn check<P: Platform + ?Sized>(
     report
 }
 
-/// [`super::run_task`] with the plan check in front when `always` is set or the
-/// request asks for it ("plan first: …"). Without a `plan` approver there is
+/// The plan check of one run: who answers, when to ask, and which model plans.
+pub struct PlanCheck<'a> {
+    pub approver: &'a mut dyn PlanApprover,
+    /// Check every task. Off: only tasks that ask for it ("plan first: …").
+    pub always: bool,
+    /// The model for the planning call; `None` uses the run's planner. A faster
+    /// model shortens the wait before the plan is spoken.
+    pub model: Option<&'a dyn Model>,
+}
+
+/// [`super::run_task`] with the plan check in front when [`PlanCheck::always`] is
+/// set or the request asks for it ("plan first: …"). Without a `plan` there is
 /// nobody to ask, so the phrase is only removed and the task runs.
 #[allow(clippy::too_many_arguments)]
 pub fn run_task_checked<P: Platform + ?Sized>(
@@ -473,8 +483,7 @@ pub fn run_task_checked<P: Platform + ?Sized>(
     model: &dyn Model,
     decider: &mut dyn Decider,
     approver: &mut dyn Approver,
-    plan: Option<&mut dyn PlanApprover>,
-    always: bool,
+    plan: Option<PlanCheck>,
     task: &str,
     opts: &Options,
     log: &mut dyn FnMut(&str),
@@ -482,14 +491,21 @@ pub fn run_task_checked<P: Platform + ?Sized>(
     let (asked, task) = wants_plan(task);
     let mut report = None;
     let mut run = task.clone();
-    if (always || asked)
-        && let Some(plan) = plan
+    if let Some(plan) = plan
+        && (plan.always || asked)
     {
         let popts = PlanOptions {
             cancel: opts.cancel.clone(),
             ..PlanOptions::default()
         };
-        let r = check(platform, model, plan, &task, &popts, log);
+        let r = check(
+            platform,
+            plan.model.unwrap_or(model),
+            plan.approver,
+            &task,
+            &popts,
+            log,
+        );
         if !r.approved {
             let out = not_run(r.why.as_deref().unwrap_or("the plan was not approved"), &r);
             return (out, Some(r));
@@ -663,8 +679,11 @@ mod tests {
             &model,
             &mut Offline,
             &mut AllowAll,
-            Some(&mut user),
-            always,
+            Some(PlanCheck {
+                approver: &mut user,
+                always,
+                model: None,
+            }),
             task,
             &opts,
             &mut |_| (),
@@ -778,6 +797,37 @@ mod tests {
         assert!(!out.ok);
         assert!(report.unwrap().why.unwrap().contains("no plan could be made"));
         assert!(desk.0.log.is_empty());
+    }
+
+    #[test]
+    fn a_separate_model_can_make_the_plan() {
+        let mut desk = Desk::new();
+        let planner = Script::new(&[]);
+        let fast = Script::new(&["I'll press Tab."]);
+        let mut user = Says(vec!["yes"], Vec::new());
+        let opts = Options {
+            max_turns: 1,
+            prewarm: false,
+            ..Options::default()
+        };
+        let (out, report) = run_task_checked(
+            &mut desk,
+            &planner,
+            &mut Offline,
+            &mut AllowAll,
+            Some(PlanCheck {
+                approver: &mut user,
+                always: true,
+                model: Some(&fast),
+            }),
+            "press tab",
+            &opts,
+            &mut |_| (),
+        );
+        assert!(out.ok && report.unwrap().approved);
+        assert_eq!(fast.plan_prompts().len(), 1);
+        assert!(planner.plan_prompts().is_empty());
+        assert_eq!(planner.planner_prompts().len(), 1);
     }
 
     #[test]
