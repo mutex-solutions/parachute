@@ -233,6 +233,21 @@ pub fn shorten(s: &str, max: usize) -> String {
     format!("{}…", cut.trim_end_matches([',', '.', ';', ':', ' ']))
 }
 
+/// Cut to `max` characters by dropping words from the start ("…old-notes.txt with rm").
+pub fn keep_end(s: &str, max: usize) -> String {
+    let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let n = s.chars().count();
+    if n <= max {
+        return s;
+    }
+    let tail: String = s.chars().skip(n - max.saturating_sub(1)).collect();
+    let tail = match tail.find(' ') {
+        Some(i) if i < max / 2 => &tail[i + 1..],
+        _ => &tail,
+    };
+    format!("…{tail}")
+}
+
 impl Content {
     /// The words for the model's current phase.
     pub fn of(m: &Model, now: f64) -> Self {
@@ -365,7 +380,8 @@ impl Content {
                 } else if m.result_ok && is_instruction(&text) && !m.task.is_empty() {
                     // The agent's last step is not an answer. Say that it is done, and what was.
                     c.title = "Done".into();
-                    c.detail = shorten(&first_upper(&m.task), 48);
+                    // The thing acted on comes last in a request: keep the end.
+                    c.detail = keep_end(&first_upper(&m.task), 48);
                 } else if text.chars().count() > ONE_LINE {
                     // A long answer is read, not skimmed: give it lines.
                     c.title = if m.result_ok { "Done" } else { "Stopped" }.into();
@@ -793,6 +809,17 @@ pub(crate) mod tests {
             ("Done", "Delete the file a.txt")
         );
         assert!(!c.card);
+    }
+
+    #[test]
+    fn keep_end_drops_words_from_the_start() {
+        assert_eq!(keep_end("delete a.txt", 48), "delete a.txt");
+        let cut = keep_end(
+            "In the terminal, delete the file ~/parachute-pill-test.txt with rm.",
+            48,
+        );
+        assert_eq!(cut, "…the file ~/parachute-pill-test.txt with rm.");
+        assert!(cut.chars().count() <= 48);
     }
 
     #[test]
