@@ -2,11 +2,11 @@
 //! as a paste and the output is read back as text with `capture-pane`,
 //! so the model reads results instead of pixels. `parachute terminal` attaches
 //! a visible terminal window to it.
+use crate::child::command;
 use anyhow::{Result, bail};
-use parachute_config::store::command;
 use parachute_core::agent::shell_line::has_control_char;
 use std::io::Write;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 pub const SESSION: &str = "parachute";
 
@@ -27,7 +27,7 @@ fn tmux(args: &[&str]) -> Result<String> {
 }
 
 pub fn available() -> bool {
-    Command::new("tmux")
+    command("tmux")
         .arg("-V")
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -104,7 +104,7 @@ pub fn exists() -> bool {
 /// marked as a paste (`-p`), so that the line editor inserts it and acts on nothing in it.
 fn type_line(server: &[&str], command: &str) -> Result<()> {
     const BUFFER: &str = "parachute-command";
-    let mut load = Command::new("tmux")
+    let mut load = crate::child::command("tmux")
         .args(server)
         .args(["load-buffer", "-b", BUFFER, "-"])
         .stdin(Stdio::piped())
@@ -271,7 +271,7 @@ mod tests {
     /// sec-deps-fable #2: a pager left open by `git log` does not run what is typed next.
     #[test]
     fn a_pager_in_the_session_starts_no_program() {
-        let has_less = Command::new("less").arg("-V").stdout(Stdio::null()).status();
+        let has_less = command("less").arg("-V").stdout(Stdio::null()).status();
         if !has_less.is_ok_and(|s| s.success()) {
             eprintln!("skipped: less is not installed");
             return;
