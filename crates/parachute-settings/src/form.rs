@@ -32,6 +32,8 @@ pub enum Extra {
     ModelTest,
     /// Pick the microphone from the ones `parachute listen --list-mics` finds.
     MicList,
+    /// A live level meter of the default microphone.
+    MicMeter,
     /// Whether the keys are installed in Hyprland, and a button to install them.
     Bindings,
     /// A live swatch of the smoky gradient in the theme's colours.
@@ -58,7 +60,7 @@ pub struct Group {
 pub struct Page {
     pub id: &'static str,
     pub title: &'static str,
-    /// A glyph shown before the title.
+    /// The name of the line icon shown before the title (see `ui::icons`).
     pub icon: &'static str,
     pub help: &'static str,
     pub groups: Vec<Group>,
@@ -117,7 +119,7 @@ pub fn pages() -> Vec<Page> {
         page(
             "model",
             "Model",
-            "◆",
+            "model",
             "Parachute runs its own inference: the model that plans the work, and where it is served. Keys are stored in secrets.toml (0600).",
             vec![
                 group(
@@ -148,7 +150,7 @@ pub fn pages() -> Vec<Page> {
         page(
             "checker",
             "Checker",
-            "✓",
+            "checker",
             section_help("checker"),
             vec![
                 group("", "", &["checker.model", "checker.early_check"], None),
@@ -163,7 +165,7 @@ pub fn pages() -> Vec<Page> {
         page(
             "voice",
             "Voice",
-            "◉",
+            "voice",
             section_help("voice"),
             vec![
                 group("Microphone", "", &["voice.mic"], Some(Extra::MicList)),
@@ -204,7 +206,7 @@ pub fn pages() -> Vec<Page> {
         page(
             "turn",
             "Turn detection",
-            "≋",
+            "turns",
             section_help("turn"),
             vec![
                 group("", "", &["turn.preset", "turn.smart"], None),
@@ -222,24 +224,28 @@ pub fn pages() -> Vec<Page> {
                     ],
                     None,
                 ),
+                group("", "", &[], Some(Extra::MicMeter)),
             ],
         ),
         page(
             "keys",
             "Key bindings",
-            "⌨",
+            "keys",
             section_help("keys"),
-            vec![group(
-                "",
-                "",
-                &["keys.toggle", "keys.hold"],
-                Some(Extra::Bindings),
-            )],
+            vec![
+                group("", "", &[], Some(Extra::Bindings)),
+                group(
+                    "Change the keys",
+                    "Written the way Hyprland writes them. Then press \"Write missing bindings\".",
+                    &["keys.toggle", "keys.stop", "keys.hold"],
+                    None,
+                ),
+            ],
         ),
         page(
             "look",
             "Look",
-            "◐",
+            "look",
             section_help("look"),
             vec![
                 group("", "", &[], Some(Extra::SmokePreview)),
@@ -254,14 +260,14 @@ pub fn pages() -> Vec<Page> {
         page(
             "launch",
             "Launch overrides",
-            "▤",
+            "apps",
             "Which command opens an app when Parachute is asked for it. Stored in launch.json next to config.toml.",
             vec![group("", "", &[], Some(Extra::Launch))],
         ),
         page(
             "advanced",
             "Advanced",
-            "◇",
+            "assist",
             section_help("advanced"),
             vec![group(
                 "",
@@ -278,14 +284,14 @@ pub fn pages() -> Vec<Page> {
         page(
             "selftest",
             "Self-test",
-            "⚑",
+            "selftest",
             "Checks every part without calling any AI. Same as parachute demo and parachute doctor.",
             vec![group("", "", &[], Some(Extra::SelfTest))],
         ),
         page(
             "about",
             "Help & about",
-            "i",
+            "about",
             "An open, voice-triggered screen agent for Omarchy and Android.",
             vec![group("", "", &[], Some(Extra::About))],
         ),
@@ -357,15 +363,47 @@ pub fn short(path: &std::path::Path) -> String {
     tilde(path, home.as_deref())
 }
 
-/// The "Also: parachute config set ..." line at the foot of a page.
+/// The command for the "Same from a terminal: ..." line at the foot of a page.
 pub fn cli_hint(page: &Page) -> Option<String> {
+    match page.id {
+        "selftest" => return Some("parachute doctor".into()),
+        "about" => return Some("parachute --help".into()),
+        "launch" => return Some("parachute config path".into()),
+        _ => {}
+    }
     let key = page
         .groups
         .iter()
         .flat_map(|g| &g.rows)
         .map(|r| r.key)
         .find(|k| !k.is_secret())?;
-    Some(format!("parachute config set {} {}", key.path, key.example))
+    let example = if key.example.contains(' ') {
+        format!("\"{}\"", key.example)
+    } else {
+        key.example.to_string()
+    };
+    Some(format!("parachute config set {} {example}", key.path))
+}
+
+/// A key combination as keycaps: `SUPER + ALT + P` gives Super, Alt, P.
+pub fn keycaps(keys: &str) -> Vec<String> {
+    keys.split(['+', ','])
+        .map(str::trim)
+        .filter(|k| !k.is_empty())
+        .map(|k| {
+            let lower = k.to_lowercase();
+            match lower.as_str() {
+                "escape" => "Esc".to_string(),
+                "return" | "enter" => "↵".to_string(),
+                _ if k.chars().count() > 1 => {
+                    let mut c = lower.chars();
+                    c.next()
+                        .map_or_else(String::new, |f| f.to_uppercase().chain(c).collect())
+                }
+                _ => k.to_uppercase(),
+            }
+        })
+        .collect()
 }
 
 /// Help text for a row: the schema's sentence without Markdown backticks.
@@ -455,6 +493,12 @@ mod tests {
             cli_hint(&pages[0]).as_deref(),
             Some("parachute config set model.provider openai")
         );
-        assert_eq!(cli_hint(pages.last().unwrap()), None);
+        assert_eq!(
+            cli_hint(pages.last().unwrap()).as_deref(),
+            Some("parachute --help")
+        );
+        assert_eq!(keycaps("SUPER + ALT + P"), ["Super", "Alt", "P"]);
+        assert_eq!(keycaps("SUPER + ALT + ESCAPE"), ["Super", "Alt", "Esc"]);
+        assert!(keycaps("").is_empty());
     }
 }

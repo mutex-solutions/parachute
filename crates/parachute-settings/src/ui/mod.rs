@@ -1,7 +1,9 @@
 //! The window: a sidebar of pages and, per page, cards of rows built from [`crate::form`].
 
 mod extras;
+mod icons;
 mod launch;
+mod meter;
 mod paint;
 mod rows;
 
@@ -14,6 +16,9 @@ use std::rc::Rc;
 
 /// Re-reads one row from the settings.
 type Refresher = Box<dyn Fn(&Config)>;
+
+/// Run after a theme change.
+type Themed = Box<dyn Fn(&Theme)>;
 
 /// What every row needs: the settings, the toast layer, and the list of functions that
 /// re-read a row from the settings after the file changed on disk.
@@ -31,6 +36,10 @@ pub struct Ctx {
     provider: gtk::CssProvider,
     /// Widgets that paint with theme colours and must redraw after a theme switch.
     painted: RefCell<Vec<gtk::DrawingArea>>,
+    /// Run after every theme change, for what is neither CSS nor a drawing area.
+    themed: RefCell<Vec<Themed>>,
+    /// Started with `--self-test`: the Self-test page runs as soon as it is built.
+    pub autorun: Cell<bool>,
 }
 
 impl Ctx {
@@ -104,6 +113,12 @@ impl Ctx {
         self.painted.borrow_mut().push(area.clone());
     }
 
+    /// Run `f` now and after every theme change.
+    pub fn on_theme(&self, f: impl Fn(&Theme) + 'static) {
+        f(&self.theme.borrow());
+        self.themed.borrow_mut().push(Box::new(f));
+    }
+
     /// True when motion should be kept still.
     pub fn reduce_motion(&self) -> bool {
         match self.cfg.borrow().effective("look.reduce_motion").0.as_str() {
@@ -131,6 +146,10 @@ impl Ctx {
         self.theme.replace(theme);
         for area in self.painted.borrow().iter() {
             area.queue_draw();
+        }
+        let theme = self.theme.borrow();
+        for f in self.themed.borrow().iter() {
+            f(&theme);
         }
     }
 
@@ -215,7 +234,7 @@ pub fn run_async(mut cmd: std::process::Command, done: impl FnOnce(bool, String)
 }
 
 /// Start the application; returns when the window closes.
-pub fn run(page: Option<String>) -> std::process::ExitCode {
+pub fn run(page: Option<String>, autorun: bool) -> std::process::ExitCode {
     let app = adw::Application::builder()
         .application_id("dev.parachute.Settings")
         .build();
@@ -225,7 +244,7 @@ pub fn run(page: Option<String>) -> std::process::ExitCode {
             w.present();
             return;
         }
-        match build(app, page.as_deref()) {
+        match build(app, page.as_deref(), autorun) {
             Ok(window) => window.present(),
             Err(e) => {
                 eprintln!("parachute-settings: {e:#}");
@@ -236,7 +255,11 @@ pub fn run(page: Option<String>) -> std::process::ExitCode {
     app.run_with_args::<&str>(&[]).into()
 }
 
-fn build(app: &adw::Application, open: Option<&str>) -> Result<adw::ApplicationWindow, String> {
+fn build(
+    app: &adw::Application,
+    open: Option<&str>,
+    autorun: bool,
+) -> Result<adw::ApplicationWindow, String> {
     let paths = parachute_config::Paths::discover();
     // First run: write the documented templates so the files explain themselves.
     let _ = parachute_config::store::init(&paths);
@@ -257,6 +280,8 @@ fn build(app: &adw::Application, open: Option<&str>) -> Result<adw::ApplicationW
         loading: Cell::new(false),
         provider,
         painted: RefCell::new(Vec::new()),
+        themed: RefCell::new(Vec::new()),
+        autorun: Cell::new(autorun),
     });
     ctx.retheme();
 
@@ -281,9 +306,15 @@ fn build(app: &adw::Application, open: Option<&str>) -> Result<adw::ApplicationW
             .margin_start(12)
             .margin_end(10)
             .build();
-        let glyph = gtk::Label::builder().label(page.icon).xalign(0.0).build();
-        glyph.add_css_class("glyph");
-        row.append(&glyph);
+        let icon = gtk::Image::builder().pixel_size(16).build();
+        let name = page.icon;
+        {
+            let icon = icon.clone();
+            ctx.on_theme(move |theme| {
+                icon.set_paintable(icons::texture(name, css::accent_text(theme)).as_ref());
+            });
+        }
+        row.append(&icon);
         row.append(&gtk::Label::builder().label(page.title).xalign(0.0).build());
         nav.append(&row);
     }
@@ -332,7 +363,9 @@ fn build(app: &adw::Application, open: Option<&str>) -> Result<adw::ApplicationW
     // No header bar: on Hyprland the compositor draws the border and there are no window
     // buttons. Elsewhere a slim one keeps the window movable and closable.
     let content = adw::ToolbarView::new();
-    if std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_none() {
+    let hyprland = std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some()
+        || std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| d.to_lowercase().contains("hyprland"));
+    if !hyprland {
         content.add_top_bar(&adw::HeaderBar::builder().show_title(false).build());
     }
     content.set_content(Some(&stack));
@@ -461,8 +494,12 @@ fn build_page(ctx: &Rc<Ctx>, page: &form::Page) -> gtk::Widget {
         }
         match group.extra {
             Some(form::Extra::ModelTest) => list.append(&extras::model_test(ctx)),
-            Some(form::Extra::MicList) => list.append(&extras::mic_list(ctx)),
-            Some(form::Extra::Bindings) => list.append(&extras::bindings(ctx)),
+            Some(form::Extra::MicList) => {
+                list.append(&extras::mic_list(ctx));
+                list.append(&meter::row(ctx));
+            }
+            Some(form::Extra::MicMeter) => list.append(&meter::row(ctx)),
+            Some(form::Extra::Bindings) => boxed.append(&extras::bindings(ctx)),
             Some(form::Extra::About) => extras::about(ctx, &list),
             Some(form::Extra::SmokePreview) => boxed.append(&paint::preview(ctx)),
             Some(form::Extra::SelfTest) => boxed.append(&extras::self_test(ctx)),
@@ -476,7 +513,7 @@ fn build_page(ctx: &Rc<Ctx>, page: &form::Page) -> gtk::Widget {
     }
     if let Some(cmd) = form::cli_hint(page) {
         let also = gtk::Label::builder()
-            .label(format!("Also: {cmd}"))
+            .label(format!("Same from a terminal: {cmd}"))
             .xalign(0.0)
             .wrap(true)
             .selectable(true)

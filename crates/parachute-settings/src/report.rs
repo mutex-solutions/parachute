@@ -79,20 +79,43 @@ fn title(id: &str) -> String {
     s
 }
 
-/// One line that sums the checks up.
-pub fn summary(checks: &[Check]) -> String {
+/// The line on top of a report: "3 of 4 passed · 1 skipped · 4.1 s".
+pub fn headline(checks: &[Check], seconds: f64) -> String {
     let n = |s: Status| checks.iter().filter(|c| c.status == s).count();
-    let mut parts = vec![format!("{} passed", n(Status::Ok))];
+    let mut parts = vec![format!("{} of {} passed", n(Status::Ok), checks.len())];
     for (status, word) in [
         (Status::Fail, "failed"),
-        (Status::Warn, "warnings"),
+        (Status::Warn, "need you"),
         (Status::Skip, "skipped"),
     ] {
         if n(status) > 0 {
             parts.push(format!("{} {word}", n(status)));
         }
     }
+    parts.push(format!("{seconds:.1} s"));
     parts.join(" · ")
+}
+
+/// True when nothing failed.
+pub fn passed(checks: &[Check]) -> bool {
+    checks.iter().all(|c| c.status != Status::Fail)
+}
+
+/// What a row shows of a check: at most 60 characters. A skipped or failed check says what
+/// to do when the report has a fix.
+pub fn short(check: &Check) -> String {
+    let text = match (&check.fix, check.status) {
+        (Some(fix), Status::Skip) => format!("skipped: {fix}"),
+        (Some(fix), Status::Fail | Status::Warn) => fix.clone(),
+        _ => check.detail.clone(),
+    };
+    let line = text.lines().next().unwrap_or("").trim();
+    if line.chars().count() <= 60 {
+        line.to_string()
+    } else {
+        let cut: String = line.chars().take(59).collect();
+        format!("{}…", cut.trim_end())
+    }
 }
 
 /// The checks as plain text, for "Copy report".
@@ -124,9 +147,22 @@ mod tests {
         assert_eq!(checks[0].name, "Screen read");
         assert_eq!(checks[1].status, Status::Warn);
         assert_eq!(checks[1].fix.as_deref(), Some("run parachute setup bindings"));
-        assert_eq!(summary(&checks), "1 passed · 1 warnings · 1 skipped");
         assert!(text(&checks).contains("! Keys: not bound\n    fix: run"));
         assert_eq!(parse("error: unrecognized subcommand 'demo'"), None);
         assert_eq!(parse("{\"steps\":[]}"), None);
+        assert_eq!(
+            headline(&checks, 4.12),
+            "1 of 3 passed · 1 need you · 1 skipped · 4.1 s"
+        );
+        assert!(passed(&checks));
+        assert_eq!(short(&checks[0]), "412 nodes");
+        assert_eq!(short(&checks[1]), "run parachute setup bindings");
+        let long = Check {
+            name: "X".into(),
+            status: Status::Ok,
+            detail: "a".repeat(80),
+            fix: None,
+        };
+        assert_eq!(short(&long).chars().count(), 60);
     }
 }

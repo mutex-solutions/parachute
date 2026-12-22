@@ -129,56 +129,219 @@ fn bindings_file() -> std::path::PathBuf {
     config.join("hypr/parachute.lua")
 }
 
-fn bindings_status(row: &adw::ActionRow) {
-    let file = bindings_file();
-    if file.is_file() {
-        set_result(
-            row,
-            "result-ok",
-            &format!("✓  installed in {}", crate::form::short(&file)),
-        );
-    } else {
-        set_result(
-            row,
-            "result-busy",
-            "not installed yet · Apply writes them to ~/.config/hypr/parachute.lua",
-        );
-    }
+/// One line of the key list: what it does, when, and which setting holds the key (`None`
+/// for keys that are fixed).
+struct Shortcut {
+    title: &'static str,
+    when: &'static str,
+    key: Option<&'static str>,
+    fixed: &'static str,
 }
 
-/// Whether the keys are installed in Hyprland, and a button that installs them.
-pub fn bindings(ctx: &Rc<Ctx>) -> adw::ActionRow {
-    let row = action_row("Hyprland", "");
-    bindings_status(&row);
-    let apply = button("Apply to Hyprland");
-    row.add_suffix(&apply);
-    let (ctx, row2) = (ctx.clone(), row.clone());
-    apply.connect_clicked(move |b| {
-        b.set_sensitive(false);
-        let mut cmd = parachute();
-        cmd.args(["setup", "bindings", "--yes"]);
-        let (ctx, row, b) = (ctx.clone(), row2.clone(), b.clone());
-        run_async(cmd, move |ok, text| {
-            b.set_sensitive(true);
-            if ok {
-                bindings_status(&row);
-                ctx.toast("Key bindings applied");
+const SHORTCUTS: &[Shortcut] = &[
+    Shortcut {
+        title: "Talk to Parachute",
+        when: "opens or closes the assistant",
+        key: Some("keys.toggle"),
+        fixed: "",
+    },
+    Shortcut {
+        title: "Stop",
+        when: "from anywhere · plain Esc works while it runs",
+        key: Some("keys.stop"),
+        fixed: "",
+    },
+    Shortcut {
+        title: "Hold to talk",
+        when: "hold, speak, let go",
+        key: Some("keys.hold"),
+        fixed: "",
+    },
+    Shortcut {
+        title: "Approve / refuse",
+        when: "only while it asks",
+        key: None,
+        fixed: "RETURN / ESCAPE",
+    },
+];
+
+fn keycap_box(keys: &str) -> gtk::Box {
+    let caps = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(5)
+        .halign(gtk::Align::End)
+        .build();
+    for (i, group) in keys.split('/').enumerate() {
+        if i > 0 {
+            let or = gtk::Label::new(Some("or"));
+            or.add_css_class("check-detail");
+            caps.append(&or);
+        }
+        for cap in crate::form::keycaps(group) {
+            let l = gtk::Label::new(Some(&cap));
+            l.add_css_class("keycap");
+            caps.append(&l);
+        }
+    }
+    caps
+}
+
+/// Fill the key list from the settings and the bindings file. Returns how many keys that
+/// are set are not bound yet.
+fn fill_shortcuts(list: &gtk::Box, cfg: &parachute_config::Config) -> usize {
+    while let Some(child) = list.first_child() {
+        list.remove(&child);
+    }
+    let written = std::fs::read_to_string(bindings_file()).unwrap_or_default();
+    let mut missing = 0;
+    for s in SHORTCUTS {
+        let line = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(16)
+            .build();
+        line.add_css_class("krow");
+        let text = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(3)
+            .hexpand(true)
+            .valign(gtk::Align::Center)
+            .build();
+        let title = gtk::Label::builder().label(s.title).xalign(0.0).build();
+        title.add_css_class("krow-title");
+        text.append(&title);
+        let when = match s.key {
+            Some(key) => format!("{key} · {}", s.when),
+            None => s.when.to_string(),
+        };
+        let when = gtk::Label::builder().label(&when).xalign(0.0).build();
+        when.add_css_class("check-detail");
+        text.append(&when);
+        line.append(&text);
+
+        let side = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(5)
+            .valign(gtk::Align::Center)
+            .build();
+        let keys = s.key.map_or_else(|| s.fixed.to_string(), |k| cfg.get(k));
+        if keys.trim().is_empty() {
+            let none = gtk::Label::builder()
+                .label("no key")
+                .halign(gtk::Align::End)
+                .build();
+            none.add_css_class("keycap");
+            none.add_css_class("unset");
+            side.append(&none);
+        } else {
+            side.append(&keycap_box(&keys));
+            if s.key.is_some() {
+                let bound = written.contains(&format!("\"{}\"", keys.trim()));
+                let state = gtk::Label::builder()
+                    .label(if bound { "✓ bound" } else { "⚠ not bound yet" })
+                    .halign(gtk::Align::End)
+                    .build();
+                state.add_css_class(if bound { "ok-line" } else { "warn-line" });
+                side.append(&state);
+                if !bound {
+                    missing += 1;
+                }
+            }
+        }
+        line.append(&side);
+        list.append(&line);
+    }
+    missing
+}
+
+/// The keys as keycaps, one row per action, with what is not bound yet and a button that
+/// writes the missing bindings.
+pub fn bindings(ctx: &Rc<Ctx>) -> gtk::Widget {
+    let column = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(16)
+        .build();
+    let list = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .build();
+    column.append(&list);
+    let buttons = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(10)
+        .build();
+    let write = gtk::Button::builder().label("Write missing bindings").build();
+    write.add_css_class("primary");
+    let open = button("Open bindings file");
+    buttons.append(&write);
+    buttons.append(&open);
+    column.append(&buttons);
+
+    let refresh: Rc<dyn Fn(&parachute_config::Config)> = {
+        let (list, write) = (list.clone(), write.clone());
+        Rc::new(move |cfg| {
+            let missing = fill_shortcuts(&list, cfg);
+            write.set_label(if missing > 0 {
+                "Write missing bindings"
             } else {
-                let last = text
-                    .lines()
-                    .rev()
-                    .find(|l| !l.trim().is_empty())
-                    .unwrap_or("it failed");
-                set_result(&row, "result-bad", &format!("✗  {last}"));
+                "Write bindings again"
+            });
+            if missing > 0 {
+                write.add_css_class("primary");
+                write.remove_css_class("flat-line");
+            } else {
+                write.remove_css_class("primary");
+                write.add_css_class("flat-line");
+            }
+        })
+    };
+    refresh(&ctx.cfg.borrow());
+    {
+        let refresh = refresh.clone();
+        ctx.on_reload(move |cfg| refresh(cfg));
+    }
+    {
+        let ctx = ctx.clone();
+        write.connect_clicked(move |b| {
+            b.set_sensitive(false);
+            let mut cmd = parachute();
+            cmd.args(["setup", "bindings", "--yes"]);
+            let (ctx, refresh, b) = (ctx.clone(), refresh.clone(), b.clone());
+            run_async(cmd, move |ok, text| {
+                b.set_sensitive(true);
+                refresh(&ctx.cfg.borrow());
+                if ok {
+                    ctx.toast("Key bindings written");
+                } else {
+                    let last = text
+                        .lines()
+                        .rev()
+                        .find(|l| !l.trim().is_empty())
+                        .unwrap_or("it failed");
+                    ctx.toast(&format!("Not written: {last}"));
+                }
+            });
+        });
+    }
+    {
+        let ctx = ctx.clone();
+        open.connect_clicked(move |_| {
+            let file = bindings_file();
+            if !file.is_file() {
+                ctx.toast("There is no bindings file yet. Write the bindings first.");
+                return;
+            }
+            let uri = gio::File::for_path(&file).uri();
+            if gio::AppInfo::launch_default_for_uri(&uri, gio::AppLaunchContext::NONE).is_err() {
+                ctx.toast(&format!("No app opens {}", crate::form::short(&file)));
             }
         });
-    });
-    row
+    }
+    column.upcast()
 }
 
-/// Show the outcome of `parachute demo|doctor --json` as a checklist, or as plain text when
-/// it is not a report. Returns the text for "Copy report".
-fn show_report(into: &gtk::Box, command: &str, ok: bool, output: &str) -> String {
+/// Show the outcome of `parachute demo|doctor --json`: a boxed result line, then one row per
+/// check (mark, name, short result; the whole detail is in the tooltip). Plain text when
+/// the output is not a report. Returns the text for "Copy report".
+fn show_report(into: &gtk::Box, command: &str, ok: bool, output: &str, seconds: f64) -> String {
     while let Some(child) = into.first_child() {
         into.remove(&child);
     }
@@ -206,32 +369,41 @@ fn show_report(into: &gtk::Box, command: &str, ok: bool, output: &str) -> String
         into.append(&label);
         return text;
     };
-    let grid = gtk::Grid::builder().column_spacing(16).row_spacing(11).build();
+    let headline = report::headline(&checks, seconds);
+    let top = gtk::Label::builder().label(&headline).xalign(0.0).build();
+    top.add_css_class("result-box");
+    if !report::passed(&checks) {
+        top.add_css_class("bad");
+    }
+    into.append(&top);
+    let grid = gtk::Grid::builder()
+        .column_spacing(14)
+        .row_spacing(9)
+        .margin_top(6)
+        .build();
     for (i, check) in checks.iter().enumerate() {
         let row = i32::try_from(i).unwrap_or(0);
         let mark = gtk::Label::builder()
             .label(check.status.mark())
             .xalign(0.0)
-            .yalign(0.0)
             .build();
         mark.add_css_class(check.status.class());
         let name = gtk::Label::builder()
             .label(&check.name)
             .xalign(0.0)
-            .yalign(0.0)
-            .width_request(190)
+            .width_request(150)
             .build();
         name.add_css_class("check-name");
-        let mut detail_text = check.detail.clone();
+        let mut full = check.detail.clone();
         if let Some(fix) = &check.fix {
-            detail_text.push_str(&format!("\n→ {fix}"));
+            full.push_str(&format!("\n→ {fix}"));
         }
         let detail = gtk::Label::builder()
-            .label(&detail_text)
+            .label(report::short(check))
             .xalign(0.0)
-            .wrap(true)
             .hexpand(true)
-            .selectable(true)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .tooltip_text(&full)
             .build();
         detail.add_css_class("check-detail");
         grid.attach(&mark, 0, row, 1, 1);
@@ -239,17 +411,11 @@ fn show_report(into: &gtk::Box, command: &str, ok: bool, output: &str) -> String
         grid.attach(&detail, 2, row, 1, 1);
     }
     into.append(&grid);
-    let sum = gtk::Label::builder()
-        .label(report::summary(&checks))
-        .xalign(0.0)
-        .margin_top(6)
-        .build();
-    sum.add_css_class("check-detail");
-    into.append(&sum);
-    format!("$ parachute {command}\n{}", report::text(&checks))
+    format!("$ parachute {command}\n{headline}\n{}", report::text(&checks))
 }
 
-/// The self-test: the checklist, then "Run self-test", "Run doctor" and "Copy report".
+/// The self-test: the result, then "Run self-test", "Play pill demo", "Run doctor" and
+/// "Copy report".
 pub fn self_test(ctx: &Rc<Ctx>) -> gtk::Widget {
     let column = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
@@ -265,7 +431,7 @@ pub fn self_test(ctx: &Rc<Ctx>) -> gtk::Widget {
         .xalign(0.0)
         .wrap(true)
         .build();
-    hint.add_css_class("check-detail");
+    hint.add_css_class("page-help");
     result.append(&hint);
     column.append(&result);
 
@@ -275,10 +441,12 @@ pub fn self_test(ctx: &Rc<Ctx>) -> gtk::Widget {
         .build();
     let run = gtk::Button::builder().label("Run self-test").build();
     run.add_css_class("primary");
+    let pill = button("Play pill demo");
     let doctor = button("Run doctor");
     let copy = button("Copy report");
     copy.set_sensitive(false);
     buttons.append(&run);
+    buttons.append(&pill);
     buttons.append(&doctor);
     buttons.append(&copy);
     column.append(&buttons);
@@ -313,11 +481,13 @@ pub fn self_test(ctx: &Rc<Ctx>) -> gtk::Widget {
                 other.clone(),
                 b.clone(),
             );
+            let started = std::time::Instant::now();
             run_async(cmd, move |ok, text| {
                 b.set_sensitive(true);
                 other.set_sensitive(true);
                 b.set_label(idle);
-                last.replace(show_report(&result, command, ok, &text));
+                let seconds = started.elapsed().as_secs_f64();
+                last.replace(show_report(&result, command, ok, &text, seconds));
                 copy.set_sensitive(true);
                 let what = if command == "demo" { "Self-test" } else { "Doctor" };
                 ctx.toast(&if ok {
@@ -326,6 +496,30 @@ pub fn self_test(ctx: &Rc<Ctx>) -> gtk::Widget {
                     format!("{what} found problems")
                 });
             });
+        });
+    }
+    {
+        // The pill plays every state by itself: no model, no microphone.
+        let ctx = ctx.clone();
+        pill.connect_clicked(move |b| {
+            b.set_sensitive(false);
+            let mut cmd = parachute();
+            cmd.args(["overlay", "--demo"]);
+            let (ctx, b) = (ctx.clone(), b.clone());
+            run_async(cmd, move |ok, text| {
+                b.set_sensitive(true);
+                if text.contains("unrecognized subcommand") {
+                    ctx.toast("This build of parachute has no on-screen pill yet");
+                } else if !ok {
+                    ctx.toast("The pill demo could not run here");
+                }
+            });
+        });
+    }
+    if ctx.autorun.replace(false) {
+        let run = run.clone();
+        glib::timeout_add_local_once(std::time::Duration::from_millis(500), move || {
+            run.emit_clicked();
         });
     }
     let ctx = ctx.clone();

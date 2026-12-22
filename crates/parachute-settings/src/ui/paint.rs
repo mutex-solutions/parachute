@@ -183,59 +183,141 @@ pub fn brand(ctx: &Rc<Ctx>) -> gtk::Widget {
     row.upcast()
 }
 
-/// The Look page's swatch: the smoke at full strength with a pill outline on it.
+/// The pill as it looks on screen: a dark surface with the theme's smoke along its edge,
+/// the canopy with its mic-live dot, the word, and the Close button.
+fn pill(cr: &cairo::Context, w: f64, h: f64, ctx: &Ctx) {
+    use std::f64::consts::{FRAC_PI_2, TAU};
+    let theme = ctx.theme.borrow();
+    let square = ctx.cfg.borrow().effective("look.shape").0 == "theme";
+    let r = if square { 3.0 } else { h / 2.0 - 1.0 };
+    let outline = |cr: &cairo::Context| {
+        cr.new_path();
+        cr.arc(w - r - 1.0, r + 1.0, r, -FRAC_PI_2, 0.0);
+        cr.arc(w - r - 1.0, h - r - 1.0, r, 0.0, FRAC_PI_2);
+        cr.arc(r + 1.0, h - r - 1.0, r, FRAC_PI_2, 2.0 * FRAC_PI_2);
+        cr.arc(r + 1.0, r + 1.0, r, 2.0 * FRAC_PI_2, 3.0 * FRAC_PI_2);
+        cr.close_path();
+    };
+    // The surface: the theme's background pushed towards black, as the pill does.
+    let surface = if theme.dark {
+        theme.background.mix(Rgb(0, 0, 0), 0.35)
+    } else {
+        Rgb(0x16, 0x16, 0x1e)
+    };
+    let ink = Rgb(0xe6, 0xe6, 0xf0);
+    let _ = cr.save();
+    outline(cr);
+    cr.clip();
+    let (sr, sg, sb) = rgb(surface);
+    cr.set_source_rgb(sr, sg, sb);
+    let _ = cr.paint();
+    // Smoke hugs the edge: bright at the ends and along the rim, quiet under the text.
+    let colours = smoke_colours(&theme);
+    let spots = [
+        (colours[0], 0.0, h * 0.5, h * 1.5, 0.85),
+        (colours[1], w * 0.34, -h * 0.25, h * 1.1, 0.5),
+        (colours[2], w, h * 0.5, h * 1.5, 0.8),
+        (colours[3], w * 0.7, h * 1.25, h * 1.1, 0.5),
+    ];
+    for (colour, x, y, radius, alpha) in spots {
+        let (cr_, cg, cb) = rgb(colour);
+        let grad = cairo::RadialGradient::new(x, y, 0.0, x, y, radius);
+        grad.add_color_stop_rgba(0.0, cr_, cg, cb, alpha);
+        grad.add_color_stop_rgba(0.5, cr_, cg, cb, alpha * 0.3);
+        grad.add_color_stop_rgba(1.0, cr_, cg, cb, 0.0);
+        let _ = cr.set_source(&grad);
+        let _ = cr.paint();
+    }
+    let _ = cr.restore();
+    let (ir, ig, ib) = rgb(ink);
+    outline(cr);
+    cr.set_source_rgba(ir, ig, ib, 0.18);
+    cr.set_line_width(1.0);
+    let _ = cr.stroke();
+    // Canopy, 21 across, on a seat of the surface; the dome is filled 16 %.
+    let (cx, cy) = (h / 2.0 + 4.0, h / 2.0);
+    cr.arc(cx, cy, 15.0, 0.0, TAU);
+    cr.set_source_rgba(sr, sg, sb, 0.58);
+    let _ = cr.fill();
+    let k = 21.0 / 24.0;
+    cr.new_path();
+    cr.arc(cx, cy - 1.0, 8.0 * k, 2.0 * FRAC_PI_2, 0.0);
+    cr.close_path();
+    cr.set_source_rgba(ir, ig, ib, 0.16);
+    let _ = cr.fill();
+    mark(cr, cx, cy - 1.0, 21.0, ink);
+    // Mic-live dot.
+    let (gr, gg, gb) = rgb(theme.green);
+    cr.arc(cx + 9.0, cy - 9.0, 3.0, 0.0, TAU);
+    cr.set_source_rgb(gr, gg, gb);
+    let _ = cr.fill();
+    // The word.
+    cr.set_source_rgba(ir, ig, ib, 0.96);
+    cr.select_font_face(
+        theme.font.as_deref().unwrap_or("sans-serif"),
+        cairo::FontSlant::Normal,
+        cairo::FontWeight::Bold,
+    );
+    cr.set_font_size(13.0);
+    cr.move_to(h + 12.0, h / 2.0 + 4.5);
+    let _ = cr.show_text("Listening");
+    // Close.
+    let (bx, by) = (w - h / 2.0 - 2.0, h / 2.0);
+    cr.new_path();
+    cr.arc(bx, by, 11.0, 0.0, TAU);
+    cr.set_source_rgba(ir, ig, ib, 0.14);
+    let _ = cr.fill();
+    cr.set_source_rgba(ir, ig, ib, 0.9);
+    cr.set_line_width(1.6);
+    cr.set_line_cap(cairo::LineCap::Round);
+    for (dx, dy) in [(1.0, 1.0), (1.0, -1.0)] {
+        cr.move_to(bx - 3.6 * dx, by - 3.6 * dy);
+        cr.line_to(bx + 3.6 * dx, by + 3.6 * dy);
+    }
+    let _ = cr.stroke();
+}
+
+/// The desktop's wallpaper, when Omarchy has one.
+fn wallpaper() -> Option<std::path::PathBuf> {
+    let file = parachute_config::theme::current_dir()?.join("background");
+    file.exists().then_some(file)
+}
+
+/// The Look page's preview: the pill as it looks on screen, over the current wallpaper
+/// (over the theme's smoke when there is no wallpaper).
 pub fn preview(ctx: &Rc<Ctx>) -> gtk::Widget {
     let overlay = gtk::Overlay::new();
     overlay.add_css_class("hero");
     overlay.set_overflow(gtk::Overflow::Hidden);
     overlay.set_child(Some(&smoke_area(ctx, 132, 0.8)));
-    let pill = gtk::DrawingArea::builder()
-        .content_width(240)
-        .content_height(44)
+    let picture = gtk::Picture::builder()
+        .content_fit(gtk::ContentFit::Cover)
+        .can_shrink(true)
+        .build();
+    overlay.add_overlay(&picture);
+    {
+        let picture = picture.clone();
+        ctx.on_theme(move |_| match wallpaper() {
+            Some(file) => {
+                picture.set_filename(Some(&file));
+                picture.set_visible(true);
+            }
+            None => picture.set_visible(false),
+        });
+    }
+    let area = gtk::DrawingArea::builder()
+        .content_width(236)
+        .content_height(42)
         .halign(gtk::Align::Center)
         .valign(gtk::Align::Center)
         .build();
-    ctx.paints(&pill);
+    ctx.paints(&area);
     let weak = Rc::downgrade(ctx);
-    pill.set_draw_func(move |_, cr, w, h| {
-        let Some(ctx) = weak.upgrade() else { return };
-        let theme = ctx.theme.borrow();
-        let (w, h) = (f64::from(w), f64::from(h));
-        let r = h / 2.0 - 1.0;
-        cr.new_path();
-        cr.arc(
-            w - r - 1.0,
-            h / 2.0,
-            r,
-            -std::f64::consts::FRAC_PI_2,
-            std::f64::consts::FRAC_PI_2,
-        );
-        cr.arc(
-            r + 1.0,
-            h / 2.0,
-            r,
-            std::f64::consts::FRAC_PI_2,
-            3.0 * std::f64::consts::FRAC_PI_2,
-        );
-        cr.close_path();
-        let (br, bg, bb) = rgb(theme.background);
-        cr.set_source_rgba(br, bg, bb, if theme.dark { 0.72 } else { 0.78 });
-        let _ = cr.fill_preserve();
-        let (fr, fg, fb) = rgb(theme.foreground);
-        cr.set_source_rgba(fr, fg, fb, 0.16);
-        cr.set_line_width(1.0);
-        let _ = cr.stroke();
-        mark(cr, h / 2.0 + 2.0, h / 2.0 - 1.0, h * 0.5, theme.foreground);
-        cr.set_source_rgba(fr, fg, fb, 0.92);
-        cr.select_font_face(
-            theme.font.as_deref().unwrap_or("sans-serif"),
-            cairo::FontSlant::Normal,
-            cairo::FontWeight::Normal,
-        );
-        cr.set_font_size(13.0);
-        cr.move_to(h + 4.0, h / 2.0 + 4.5);
-        let _ = cr.show_text("Listening");
+    area.set_draw_func(move |_, cr, w, h| {
+        if let Some(ctx) = weak.upgrade() {
+            pill(cr, f64::from(w), f64::from(h), &ctx);
+        }
     });
-    overlay.add_overlay(&pill);
+    overlay.add_overlay(&area);
     overlay.upcast()
 }

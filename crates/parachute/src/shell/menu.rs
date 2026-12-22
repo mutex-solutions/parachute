@@ -53,9 +53,15 @@ fn pick() -> Result<Option<Action>> {
     let toggle = parachute_config::Config::load()
         .map(|c| c.get("keys.toggle"))
         .unwrap_or_default();
+    // Stop says so when there is nothing to stop.
+    let busy = !matches!(
+        super::state::current().state,
+        super::state::State::Idle | super::state::State::Done | super::state::State::Error
+    );
     let hint = |a: Action| match a {
         Action::Talk => toggle.as_str(),
-        Action::Stop => "Esc",
+        Action::Stop if busy => "Esc",
+        Action::Stop => "nothing is running",
         _ => "",
     };
     if on_path("omarchy-menu-select") {

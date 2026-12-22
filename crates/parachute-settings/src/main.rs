@@ -5,7 +5,8 @@
 //! picks up edits made elsewhere.
 //!
 //! Options: `--page ID` opens a page (model, checker, assistant, voice, turn, keys, look,
-//! launch, advanced, selftest, about); `--print-css` prints the generated stylesheet.
+//! launch, advanced, selftest, about); `--self-test` opens the Self-test page and runs it at
+//! once; `--print-css` prints the generated stylesheet.
 
 #![cfg_attr(not(feature = "gui"), allow(dead_code))]
 
@@ -20,7 +21,7 @@ fn main() -> std::process::ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--help" || a == "-h") {
         println!(
-            "parachute-settings [--page ID] [--print-css]\nPages: {}",
+            "parachute-settings [--page ID] [--self-test] [--print-css]\nPages: {}",
             form::pages().iter().map(|p| p.id).collect::<Vec<_>>().join(", ")
         );
         return std::process::ExitCode::SUCCESS;
@@ -37,16 +38,17 @@ fn main() -> std::process::ExitCode {
         .position(|a| a == "--page")
         .and_then(|i| args.get(i + 1))
         .cloned();
-    run(page)
+    let self_test = args.iter().any(|a| a == "--self-test");
+    run(if self_test { Some("selftest".into()) } else { page }, self_test)
 }
 
 #[cfg(feature = "gui")]
-fn run(page: Option<String>) -> std::process::ExitCode {
-    ui::run(page)
+fn run(page: Option<String>, self_test: bool) -> std::process::ExitCode {
+    ui::run(page, self_test)
 }
 
 #[cfg(not(feature = "gui"))]
-fn run(_page: Option<String>) -> std::process::ExitCode {
+fn run(_page: Option<String>, _self_test: bool) -> std::process::ExitCode {
     // Keep the GTK-free modules "used" in this build.
     let _ = (form::pages().len(), probe::plan_from("", "", "", "").url.len());
     eprintln!(
