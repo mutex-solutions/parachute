@@ -208,9 +208,12 @@ impl Anim {
             };
         }
         match m.phase {
-            Phase::Listening | Phase::Heard | Phase::Working | Phase::Opening => Some(1.0 / 60.0),
-            Phase::PlanCheck | Phase::Approval => Some(1.0 / 30.0),
-            Phase::Error | Phase::Done if since < 3.0 => Some(1.0 / 60.0),
+            // Morphs run at the display's rate (above). Settled smoke is slow: these rates keep the
+            // whole overlay under a tenth of one core (see `examples/bench.rs`).
+            Phase::Listening | Phase::Heard | Phase::Opening => Some(1.0 / 30.0),
+            Phase::Working => Some(1.0 / 20.0),
+            Phase::PlanCheck | Phase::Approval => Some(1.0 / 15.0),
+            Phase::Error | Phase::Done if since < 3.0 => Some(1.0 / 30.0),
             Phase::Idle | Phase::Done | Phase::Error if since < 20.0 => Some(1.0 / 12.0),
             // Long idle: freeze the smoke; nothing is drawn until the next event.
             _ => None,
@@ -305,7 +308,7 @@ mod tests {
         let next = run(&m, &mut a, 0.5, 1.5);
         assert_eq!(a.drawn(2.0).w, 228.0);
         assert_eq!(a.drawn(2.0).y, crate::layout::TOP_GAP);
-        assert_eq!(next, Some(1.0 / 60.0));
+        assert_eq!(next, Some(1.0 / 30.0));
     }
 
     #[test]

@@ -42,6 +42,8 @@ pub struct Painter {
     field: Field,
     body: Option<Mask>,
     rim: Option<Mask>,
+    /// Grid cell and fraction of each painted column (scratch, reused between frames).
+    cols: Vec<(usize, u32)>,
 }
 
 /// Path of a rounded rectangle.
@@ -261,41 +263,57 @@ impl Painter {
         let (body_m, rim_m) = (body.data(), rim.data());
         let field = &self.field;
         let data = px.data_mut();
+        // Grid cell and fraction of every column, once per frame.
+        self.cols.clear();
+        self.cols
+            .extend((x0..x1).map(|x| Field::axis((x as f32 + 0.5) / s - d.x, field.cols)));
         for y in y0..y1 {
-            let uy = (y as f32 + 0.5) / s - d.y;
-            for x in x0..x1 {
-                let i = (y * pw + x) as usize;
-                let ux = (x as f32 + 0.5) / s - d.x;
-                let cov = u32::from(body_m[i]);
+            let (iy, fy) = Field::axis((y as f32 + 0.5) / s - d.y, field.rows);
+            let row = iy * field.cols;
+            let at = (y * pw + x0) as usize;
+            let n = (x1 - x0) as usize;
+            let (body_r, rim_r) = (&body_m[at..at + n], &rim_m[at..at + n]);
+            let out_r = &mut data[4 * at..4 * (at + n)];
+            for (((&(ix, fx), &cov), &rc), px4) in self
+                .cols
+                .iter()
+                .zip(body_r)
+                .zip(rim_r)
+                .zip(out_r.chunks_exact_mut(4))
+            {
+                let i = row + ix;
+                let cov = u32::from(cov);
                 let mut out = if cov == 0 {
-                    field.sample(&field.halo, ux, uy)
+                    field.at(&field.halo, i, fx, fy)
                 } else {
-                    let smoke = field.sample(&field.inside, ux, uy);
+                    let smoke = field.at(&field.inside, i, fx, fy);
                     let mut o = [0u32; 4];
                     for k in 0..4 {
                         o[k] = smoke[k] + base[k] * (255 - smoke[3]) / 255;
                     }
                     if cov < 255 {
-                        let halo = field.sample(&field.halo, ux, uy);
+                        let halo = field.at(&field.halo, i, fx, fy);
                         for k in 0..4 {
                             o[k] = (o[k] * cov + halo[k] * (255 - cov)) / 255;
                         }
                     }
                     o
                 };
-                let rc = u32::from(rim_m[i]);
+                let rc = u32::from(rc);
                 if rc > 0 {
-                    let lit = field.sample(&field.rim, ux, uy);
+                    let lit = field.at(&field.rim, i, fx, fy);
+                    let sa = (lit[3] + hair[3] * (255 - lit[3]) / 255) * rc / 255;
                     for k in 0..4 {
                         let src = (lit[k] + hair[k] * (255 - lit[3]) / 255) * rc / 255;
-                        let sa = (lit[3] + hair[3] * (255 - lit[3]) / 255) * rc / 255;
                         out[k] = src + out[k] * (255 - sa) / 255;
                     }
                 }
-                data[4 * i] = out[0].min(255) as u8;
-                data[4 * i + 1] = out[1].min(255) as u8;
-                data[4 * i + 2] = out[2].min(255) as u8;
-                data[4 * i + 3] = out[3].min(255) as u8;
+                px4.copy_from_slice(&[
+                    out[0].min(255) as u8,
+                    out[1].min(255) as u8,
+                    out[2].min(255) as u8,
+                    out[3].min(255) as u8,
+                ]);
             }
         }
 

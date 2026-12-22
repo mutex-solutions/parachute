@@ -155,6 +155,14 @@ impl AuraAnim {
         on || self.fade > 0.001
     }
 
+    /// Frames per second worth drawing now: the sweep in, the way out and a change of colour
+    /// are quick; the breathing in between is slow enough for half of that.
+    pub fn rate(&self, now: f64) -> f64 {
+        let settled = now - self.since > 1.4 && self.mode != Aura::Off;
+        let blending = self.hold > 0.03 && self.hold < 0.97;
+        if settled && !blending { 15.0 } else { 30.0 }
+    }
+
     pub fn frame(&self, theme: &Theme, now: f64) -> AuraFrame {
         let t = (now - self.since) as f32;
         let on = self.mode != Aura::Off;
@@ -198,40 +206,78 @@ fn ramp4(pal: &[Rgb; 4], x: f32) -> Rgb {
     mix(pal[i], pal[(i + 1) % 4], smoothstep(0.0, 1.0, x - i as f32))
 }
 
-/// Glow colour and alpha at a point of an output (`w` x `h` logical pixels). Not premultiplied.
-pub fn glow_at(x: f32, y: f32, w: f32, h: f32, f: &AuraFrame) -> (Rgb, f32) {
-    let d_in = x.min(y).min(w - x).min(h - y).max(0.0);
+/// The part of the glow that only depends on where along the border a point is.
+#[derive(Debug, Clone, Copy)]
+struct Along {
+    colour: Rgb,
+    reach: f32,
+    reveal: f32,
+}
+
+fn along(x: f32, y: f32, w: f32, h: f32, f: &AuraFrame) -> Along {
     let th = (y - h / 2.0).atan2((x - w / 2.0) * h / w);
     let s = th / std::f32::consts::TAU + 0.5;
     let (rx, ry) = (th.cos(), th.sin());
     let n1 = fbm(rx * 1.6 + 0.13 * f.ph, ry * 1.6 - 0.09 * f.ph, 2);
-    let n2 = snoise(x * 0.011 + 0.07 * f.ph, y * 0.011 - 0.05 * f.ph);
-    let reach = f.reach * (0.55 + 0.45 * (0.5 + 0.5 * n1));
-    let mut i = 0.90 * (-d_in / 2.0).exp()
-        + 0.60 * (-d_in / (0.26 * reach)).exp()
-        + 0.30 * (-d_in / (0.62 * reach)).exp();
-    i *= smoothstep(f.reach * 1.6, f.reach * 0.6, d_in);
     // The sweep from the pill (top centre) both ways round to the bottom centre.
     let from_top = (th + std::f32::consts::FRAC_PI_2).rem_euclid(std::f32::consts::TAU);
     let from_top = from_top.min(std::f32::consts::TAU - from_top) / std::f32::consts::PI;
-    let reveal = 1.0 - smoothstep(f.reveal - 0.18, f.reveal, from_top);
-    i *= (0.80 + 0.20 * n2) * f.gain * reveal;
-    (ramp4(&f.pal, 2.0 * s + f.lap + 0.10 * n1), i.min(0.92))
+    Along {
+        colour: ramp4(&f.pal, 2.0 * s + f.lap + 0.10 * n1),
+        reach: f.reach * (0.55 + 0.45 * (0.5 + 0.5 * n1)),
+        reveal: 1.0 - smoothstep(f.reveal - 0.18, f.reveal, from_top),
+    }
 }
 
-/// Fill a strip's buffer (`wl_shm` ARGB8888, premultiplied) for one frame.
+/// The glow's alpha at a point, given its border part.
+fn alpha(x: f32, y: f32, w: f32, h: f32, f: &AuraFrame, al: &Along) -> f32 {
+    let d_in = x.min(y).min(w - x).min(h - y).max(0.0);
+    if d_in >= f.reach * 1.6 || al.reveal <= 0.0 {
+        return 0.0;
+    }
+    let n2 = snoise(x * 0.011 + 0.07 * f.ph, y * 0.011 - 0.05 * f.ph);
+    let mut i = 0.90 * (-d_in / 2.0).exp()
+        + 0.60 * (-d_in / (0.26 * al.reach)).exp()
+        + 0.30 * (-d_in / (0.62 * al.reach)).exp();
+    i *= smoothstep(f.reach * 1.6, f.reach * 0.6, d_in);
+    i *= (0.80 + 0.20 * n2) * f.gain * al.reveal;
+    i.min(0.92)
+}
+
+/// Glow colour and alpha at a point of an output (`w` x `h` logical pixels). Not premultiplied.
+pub fn glow_at(x: f32, y: f32, w: f32, h: f32, f: &AuraFrame) -> (Rgb, f32) {
+    let al = along(x, y, w, h, f);
+    (al.colour, alpha(x, y, w, h, f, &al))
+}
+
+/// Fill a strip's buffer (`wl_shm` ARGB8888, premultiplied) for one frame. The colour and the
+/// reach are worked out once per position along the border, not per cell: across the strip's
+/// 48 pixels they hardly change.
 pub fn render_strip(dst: &mut [u8], edge: Edge, w: u32, h: u32, f: &AuraFrame) {
     let (cols, rows) = edge.cells(w, h);
     let (rx, ry, rw, rh) = edge.rect(w, h);
     let (sx, sy) = (rw as f32 / cols.max(1) as f32, rh as f32 / rows.max(1) as f32);
-    for row in 0..rows {
-        let y = ry as f32 + (row as f32 + 0.5) * sy;
-        for col in 0..cols {
+    let (wf, hf) = (w as f32, h as f32);
+    let horizontal = matches!(edge, Edge::Top | Edge::Bottom);
+    let (outer, inner) = if horizontal { (cols, rows) } else { (rows, cols) };
+    for o in 0..outer {
+        // The border point this line of cells belongs to.
+        let (ex, ey) = match edge {
+            Edge::Top => (rx as f32 + (o as f32 + 0.5) * sx, 0.0),
+            Edge::Bottom => (rx as f32 + (o as f32 + 0.5) * sx, hf),
+            Edge::Left => (0.0, ry as f32 + (o as f32 + 0.5) * sy),
+            Edge::Right => (wf, ry as f32 + (o as f32 + 0.5) * sy),
+        };
+        let al = along(ex, ey, wf, hf, f);
+        let c = al.colour.map(|v| v.clamp(0.0, 1.0) * 255.0);
+        for n in 0..inner {
+            let (col, row) = if horizontal { (o, n) } else { (n, o) };
             let x = rx as f32 + (col as f32 + 0.5) * sx;
-            let (c, a) = glow_at(x, y, w as f32, h as f32, f);
+            let y = ry as f32 + (row as f32 + 0.5) * sy;
+            let a = alpha(x, y, wf, hf, f, &al);
             let i = 4 * (row * cols + col) as usize;
-            let q = |v: f32| (v.clamp(0.0, 1.0) * a * 255.0 + 0.5) as u8;
             if let Some(p) = dst.get_mut(i..i + 4) {
+                let q = |v: f32| (v * a + 0.5) as u8;
                 p.copy_from_slice(&[q(c[2]), q(c[1]), q(c[0]), (a * 255.0 + 0.5) as u8]);
             }
         }

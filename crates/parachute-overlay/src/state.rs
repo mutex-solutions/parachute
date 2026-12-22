@@ -97,6 +97,8 @@ pub const CLICK_GUARD: f64 = 0.4;
 /// After Esc stopped the work, a second Esc within this time closes the assistant.
 pub const ESC_GRACE: f64 = 2.5;
 const DISMISS_TIME: f64 = 0.22;
+/// An opened pill with no event yet becomes the idle pill after this long.
+const OPEN_REST: f64 = 1.5;
 /// A pill nobody opened as an assistant leaves this long after the result.
 const LINGER: f64 = 5.0;
 
@@ -409,6 +411,8 @@ impl Model {
                     self.enter(Phase::Idle, now);
                 }
             }
+            // Opened and nothing asked for yet: rest.
+            Phase::Opening if now - self.since > OPEN_REST => self.enter(Phase::Idle, now),
             Phase::Dismissing if now - self.since > DISMISS_TIME => {
                 self.enter(Phase::Hidden, now);
                 out.push(Out::Quit);

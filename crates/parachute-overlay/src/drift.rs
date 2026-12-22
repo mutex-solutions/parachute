@@ -267,23 +267,19 @@ impl Field {
         }
     }
 
-    /// Bilinear sample of a layer at pill coordinates (logical pixels), premultiplied RGBA 0..255.
+    /// Grid cell and 8-bit fraction of one pill coordinate along an axis with `n` cells.
     #[inline]
-    pub fn sample(&self, layer: &[[u8; 4]], x: f32, y: f32) -> [u32; 4] {
-        let gx = ((x + MARGIN) / CELL).clamp(0.0, (self.cols - 2) as f32);
-        let gy = ((y + MARGIN) / CELL).clamp(0.0, (self.rows - 2) as f32);
-        let (ix, iy) = (gx as usize, gy as usize);
-        let (fx, fy) = (
-            ((gx - ix as f32) * 256.0) as u32,
-            ((gy - iy as f32) * 256.0) as u32,
-        );
-        let i = iy * self.cols + ix;
-        let (a, b, c, d) = (
-            layer[i],
-            layer[i + 1],
-            layer[i + self.cols],
-            layer[i + self.cols + 1],
-        );
+    pub fn axis(v: f32, n: usize) -> (usize, u32) {
+        let g = ((v + MARGIN) / CELL).clamp(0.0, n.saturating_sub(2) as f32);
+        let i = g as usize;
+        (i, ((g - i as f32) * 256.0) as u32)
+    }
+
+    /// Bilinear sample at a cell index with fractions from [`Field::axis`], premultiplied RGBA 0..255.
+    #[inline]
+    pub fn at(&self, layer: &[[u8; 4]], i: usize, fx: u32, fy: u32) -> [u32; 4] {
+        let quad = &layer[i..i + self.cols + 2];
+        let (a, b, c, d) = (quad[0], quad[1], quad[self.cols], quad[self.cols + 1]);
         let mut out = [0u32; 4];
         for k in 0..4 {
             let top = u32::from(a[k]) * (256 - fx) + u32::from(b[k]) * fx;
@@ -291,6 +287,13 @@ impl Field {
             out[k] = (top * (256 - fy) + bot * fy) >> 16;
         }
         out
+    }
+
+    /// Bilinear sample of a layer at pill coordinates (logical pixels), premultiplied RGBA 0..255.
+    #[inline]
+    pub fn sample(&self, layer: &[[u8; 4]], x: f32, y: f32) -> [u32; 4] {
+        let ((ix, fx), (iy, fy)) = (Self::axis(x, self.cols), Self::axis(y, self.rows));
+        self.at(layer, iy * self.cols + ix, fx, fy)
     }
 }
 

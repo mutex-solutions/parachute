@@ -490,6 +490,7 @@ impl App {
         {
             self.ensure_auras();
             let frame = self.aura.frame(&theme, now);
+            let rate = self.aura.rate(now);
             for a in &mut self.auras {
                 if a.surf.ready(now) && now >= a.surf.due {
                     let (cols, rows) = a.edge.cells(a.out.0, a.out.1);
@@ -497,10 +498,10 @@ impl App {
                     Self::present(&mut self.pool, &self.qh, &mut a.surf, cols, rows, now, |canvas| {
                         render_strip(canvas, edge, out.0, out.1, &frame);
                     });
-                    a.surf.due = now + 1.0 / 31.0;
+                    a.surf.due = now + 1.0 / (rate + 1.0);
                 }
             }
-            wait = wait.min(1.0 / 30.0);
+            wait = wait.min(1.0 / rate);
         } else if !self.auras.is_empty() {
             self.auras.clear();
         }
