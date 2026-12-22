@@ -165,7 +165,7 @@ const SHORTCUTS: &[Shortcut] = &[
     },
     Shortcut {
         title: "Refuse an action",
-        when: "while it asks · to approve, click the named button or say it",
+        when: "while it asks · to approve, click the named button",
         key: None,
         fixed: "ESCAPE",
     },
@@ -426,12 +426,20 @@ fn show_report(
             full.push_str(&format!("\n→ {fix}"));
         }
         let fine = check.status == report::Status::Ok;
-        // A passed check is one short line (the rest is in the tooltip); anything else is
-        // shown in full, with a way to fix it where the window has one.
+        // A passed check is at most two lines (the rest is in the tooltip); a problem people
+        // meet often is one plain sentence; anything else is shown in full. Where the window
+        // can fix it, a button goes there.
         let detail = gtk::Label::builder().xalign(0.0).hexpand(true).build();
         if fine {
             detail.set_label(&report::short(check));
+            detail.set_wrap(true);
+            detail.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+            detail.set_lines(2);
             detail.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            detail.set_tooltip_text(Some(&full));
+        } else if let Some(lead) = report::lead(check) {
+            detail.set_label(lead);
+            detail.set_wrap(true);
             detail.set_tooltip_text(Some(&full));
         } else {
             detail.set_label(&full);

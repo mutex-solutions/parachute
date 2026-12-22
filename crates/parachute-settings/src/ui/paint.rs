@@ -183,9 +183,71 @@ pub fn brand(ctx: &Rc<Ctx>) -> gtk::Widget {
     row.upcast()
 }
 
-/// The pill as it looks on screen: a dark surface with the theme's smoke along its edge,
-/// the canopy with its mic-live dot, the word, and the Close button.
-fn pill(cr: &cairo::Context, w: f64, h: f64, ctx: &Ctx) {
+/// What the preview shows, in turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Phase {
+    Listening,
+    Working,
+    Done,
+}
+
+/// The preview's loop: 4 s listening, 4 s working, 2 s done. Returns the phase at `t`
+/// seconds and how strong the screen glow is (0 to 1: it fades in and out over half a
+/// second and breathes while working).
+pub fn phase_at(t: f64) -> (Phase, f64) {
+    let t = t.rem_euclid(10.0);
+    if t < 4.0 {
+        (Phase::Listening, 0.0)
+    } else if t < 8.0 {
+        let edge = ((t - 4.0) / 0.5).min((8.0 - t) / 0.5).clamp(0.0, 1.0);
+        let breath = 0.85 + 0.15 * ((t - 4.0) * 2.4).sin();
+        (Phase::Working, edge * breath)
+    } else {
+        (Phase::Done, 0.0)
+    }
+}
+
+/// The time the preview is at: the frame clock, or a still listening pill with
+/// reduce-motion.
+fn preview_time(area: &gtk::DrawingArea, ctx: &Ctx) -> f64 {
+    if ctx.reduce_motion() {
+        return 1.0;
+    }
+    area.frame_clock()
+        .map_or(1.0, |c| c.frame_time() as f64 / 1_000_000.0)
+}
+
+/// The glow around the screen while Parachute works, drawn inside the preview: a soft band
+/// of the theme's smoke colours along the four edges.
+fn screen_glow(cr: &cairo::Context, w: f64, h: f64, ctx: &Ctx, strength: f64) {
+    if strength <= 0.0 {
+        return;
+    }
+    let theme = ctx.theme.borrow();
+    let colours = smoke_colours(&theme);
+    let band = 26.0;
+    let alpha = strength * if theme.dark { 0.8 } else { 0.7 };
+    // (colour, from x, from y, to x, to y): top, right, bottom, left.
+    let edges = [
+        (colours[0], 0.0, 0.0, 0.0, band),
+        (colours[1], w, 0.0, w - band, 0.0),
+        (colours[2], 0.0, h, 0.0, h - band),
+        (colours[3], 0.0, 0.0, band, 0.0),
+    ];
+    for (colour, x0, y0, x1, y1) in edges {
+        let (r, g, b) = rgb(colour);
+        let grad = cairo::LinearGradient::new(x0, y0, x1, y1);
+        grad.add_color_stop_rgba(0.0, r, g, b, alpha);
+        grad.add_color_stop_rgba(0.35, r, g, b, alpha * 0.35);
+        grad.add_color_stop_rgba(1.0, r, g, b, 0.0);
+        let _ = cr.set_source(&grad);
+        let _ = cr.paint();
+    }
+}
+
+/// The pill as it looks on screen: a dark surface with the theme's smoke trailing from the
+/// canopy, the canopy with its mic-live dot, the word, and the Close button.
+fn pill(cr: &cairo::Context, w: f64, h: f64, ctx: &Ctx, phase: Phase) {
     use std::f64::consts::{FRAC_PI_2, TAU};
     let theme = ctx.theme.borrow();
     let square = ctx.cfg.borrow().effective("look.shape").0 == "theme";
@@ -212,14 +274,15 @@ fn pill(cr: &cairo::Context, w: f64, h: f64, ctx: &Ctx) {
     let (sr, sg, sb) = rgb(surface);
     cr.set_source_rgb(sr, sg, sb);
     let _ = cr.paint();
-    // Smoke hugs the edge: bright at the ends and along the rim, quiet under the text.
+    // Smoke trails 80 units from the canopy and thins out under the text; the Close end
+    // stays plain.
     let colours = smoke_colours(&theme);
     let glow = if theme.dark { 1.0 } else { 0.6 };
     let spots = [
-        (colours[0], 0.0, h * 0.5, h * 1.5, 0.85 * glow),
-        (colours[1], w * 0.34, -h * 0.25, h * 1.1, 0.5 * glow),
-        (colours[2], w, h * 0.5, h * 1.5, 0.8 * glow),
-        (colours[3], w * 0.7, h * 1.25, h * 1.1, 0.5 * glow),
+        (colours[0], 0.0, h * 0.5, 80.0, 0.9 * glow),
+        (colours[1], h * 1.1, -h * 0.3, 62.0, 0.55 * glow),
+        (colours[2], h * 1.9, h * 1.3, 58.0, 0.5 * glow),
+        (colours[3], h * 0.4, h * 1.2, 40.0, 0.35 * glow),
     ];
     for (colour, x, y, radius, alpha) in spots {
         let (cr_, cg, cb) = rgb(colour);
@@ -248,11 +311,18 @@ fn pill(cr: &cairo::Context, w: f64, h: f64, ctx: &Ctx) {
     cr.set_source_rgba(ir, ig, ib, 0.16);
     let _ = cr.fill();
     mark(cr, cx, cy - 1.0, 21.0, ink);
-    // Mic-live dot.
+    // Mic-live dot, at the canopy's bottom right, while it listens.
     let (gr, gg, gb) = rgb(theme.green);
-    cr.arc(cx + 9.0, cy - 9.0, 3.0, 0.0, TAU);
-    cr.set_source_rgb(gr, gg, gb);
-    let _ = cr.fill();
+    if phase == Phase::Listening {
+        cr.arc(cx + 9.0, cy + 8.0, 3.0, 0.0, TAU);
+        cr.set_source_rgb(gr, gg, gb);
+        let _ = cr.fill();
+    }
+    let word = match phase {
+        Phase::Listening => "Listening",
+        Phase::Working => "Working",
+        Phase::Done => "Done",
+    };
     // The word.
     cr.set_source_rgba(ir, ig, ib, 0.96);
     cr.select_font_face(
@@ -262,7 +332,19 @@ fn pill(cr: &cairo::Context, w: f64, h: f64, ctx: &Ctx) {
     );
     cr.set_font_size(13.0);
     cr.move_to(h + 12.0, h / 2.0 + 4.5);
-    let _ = cr.show_text("Listening");
+    let _ = cr.show_text(word);
+    if phase == Phase::Done {
+        // A quiet check after the word.
+        let (x, y) = cr.current_point().unwrap_or((h + 50.0, h / 2.0));
+        cr.new_path();
+        cr.set_source_rgb(gr, gg, gb);
+        cr.set_line_width(1.8);
+        cr.set_line_cap(cairo::LineCap::Round);
+        cr.move_to(x + 8.0, y - 5.0);
+        cr.line_to(x + 11.5, y - 1.5);
+        cr.line_to(x + 17.5, y - 8.5);
+        let _ = cr.stroke();
+    }
     // Close.
     let (bx, by) = (w - h / 2.0 - 2.0, h / 2.0);
     cr.new_path();
@@ -286,7 +368,8 @@ fn wallpaper() -> Option<std::path::PathBuf> {
 }
 
 /// The Look page's preview: the pill as it looks on screen, over the current wallpaper
-/// (over the theme's smoke when there is no wallpaper).
+/// (over the theme's smoke when there is no wallpaper). It loops through listening, working
+/// (with the glow around the screen) and done; with reduce-motion it stands still.
 pub fn preview(ctx: &Rc<Ctx>) -> gtk::Widget {
     let overlay = gtk::Overlay::new();
     overlay.add_css_class("hero");
@@ -313,13 +396,49 @@ pub fn preview(ctx: &Rc<Ctx>) -> gtk::Widget {
         .halign(gtk::Align::Center)
         .valign(gtk::Align::Center)
         .build();
-    ctx.paints(&area);
+    let glow = gtk::DrawingArea::builder().can_target(false).build();
+    for a in [&glow, &area] {
+        ctx.paints(a);
+        let weak = Rc::downgrade(ctx);
+        a.add_tick_callback(move |a, _| {
+            if weak.upgrade().is_some_and(|c| !c.reduce_motion()) && a.is_mapped() {
+                a.queue_draw();
+            }
+            gtk::glib::ControlFlow::Continue
+        });
+    }
     let weak = Rc::downgrade(ctx);
-    area.set_draw_func(move |_, cr, w, h| {
+    glow.set_draw_func(move |a, cr, w, h| {
         if let Some(ctx) = weak.upgrade() {
-            pill(cr, f64::from(w), f64::from(h), &ctx);
+            let (_, strength) = phase_at(preview_time(a, &ctx));
+            screen_glow(cr, f64::from(w), f64::from(h), &ctx, strength);
         }
     });
+    let weak = Rc::downgrade(ctx);
+    area.set_draw_func(move |a, cr, w, h| {
+        if let Some(ctx) = weak.upgrade() {
+            let (phase, _) = phase_at(preview_time(a, &ctx));
+            pill(cr, f64::from(w), f64::from(h), &ctx, phase);
+        }
+    });
+    overlay.add_overlay(&glow);
     overlay.add_overlay(&area);
     overlay.upcast()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_preview_loops_through_three_phases() {
+        assert_eq!(phase_at(1.0), (Phase::Listening, 0.0));
+        let (phase, glow) = phase_at(6.0);
+        assert_eq!(phase, Phase::Working);
+        assert!(glow > 0.6 && glow <= 1.0);
+        // The glow starts and ends at nothing.
+        assert!(phase_at(4.01).1 < 0.05 && phase_at(7.99).1 < 0.05);
+        assert_eq!(phase_at(9.0), (Phase::Done, 0.0));
+        assert_eq!(phase_at(11.0).0, Phase::Listening);
+    }
 }

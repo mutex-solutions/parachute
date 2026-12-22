@@ -106,7 +106,7 @@ pub fn passed(checks: &[Check]) -> bool {
     checks.iter().all(|c| c.status != Status::Fail)
 }
 
-/// What a row shows of a check: at most 60 characters. A skipped or failed check says what
+/// What a row shows of a check: at most 120 characters (two lines). A skipped or failed check says what
 /// to do when the report has a fix.
 pub fn short(check: &Check) -> String {
     let text = match (&check.fix, check.status) {
@@ -115,11 +115,29 @@ pub fn short(check: &Check) -> String {
         _ => check.detail.clone(),
     };
     let line = text.lines().next().unwrap_or("").trim();
-    if line.chars().count() <= 60 {
+    if line.chars().count() <= 120 {
         line.to_string()
     } else {
-        let cut: String = line.chars().take(59).collect();
+        let cut: String = line.chars().take(119).collect();
         format!("{}…", cut.trim_end())
+    }
+}
+
+/// A plain sentence for a problem people meet often, shown instead of the raw detail (which
+/// stays in the tooltip and in "Copy report"). `None`: show the detail.
+pub fn lead(check: &Check) -> Option<&'static str> {
+    if check.status == Status::Ok || !check.name.to_lowercase().contains("voice") {
+        return None;
+    }
+    let d = check.detail.to_lowercase();
+    if d.contains("no speech backend") {
+        Some("No voice set up yet. Add a speech server or a key on the Voice page.")
+    } else if d.contains("connect") || d.contains("refused") || d.contains("timed out") {
+        Some("The speech server does not answer. Check its address on the Voice page.")
+    } else if d.contains("401") || d.contains("403") || d.contains("unauthorized") {
+        Some("The speech server refused the key. Check it on the Voice page.")
+    } else {
+        None
     }
 }
 
@@ -166,9 +184,22 @@ mod tests {
         let long = Check {
             name: "X".into(),
             status: Status::Ok,
-            detail: "a".repeat(80),
+            detail: "a".repeat(200),
             fix: None,
         };
-        assert_eq!(short(&long).chars().count(), 60);
+        assert_eq!(short(&long).chars().count(), 120);
+        let voice = |detail: &str, status| Check {
+            name: "Voice".into(),
+            status,
+            detail: detail.into(),
+            fix: None,
+        };
+        assert_eq!(
+            lead(&voice("no speech backend (set SPEECH_BASE_URL)", Status::Skip)),
+            Some("No voice set up yet. Add a speech server or a key on the Voice page.")
+        );
+        assert!(lead(&voice("request failed: Connection refused", Status::Fail)).is_some());
+        assert_eq!(lead(&voice("spoke 1.2 s", Status::Ok)), None);
+        assert_eq!(lead(&checks[1]), None);
     }
 }

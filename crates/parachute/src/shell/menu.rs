@@ -31,7 +31,7 @@ const ROWS: &[(&str, &str, Action)] = &[
     ("\u{f04db}", "Stop", Action::Stop),
     ("\u{f0493}", "Settings…", Action::Settings),
     ("\u{f0e1e}", "Self-test", Action::Selftest),
-    ("\u{f02d7}", "Help / Docs", Action::Help),
+    ("\u{f02d7}", "Help", Action::Help),
     ("\u{f0156}", "Quit", Action::Quit),
 ];
 
