@@ -18,7 +18,12 @@ pub enum ShellCmd {
         cmd: config_cmd::ConfigCmd,
     },
     /// Open the Settings window
-    Settings,
+    Settings {
+        /// The page to show: model, checker, voice, turn, keys, look, launch, advanced,
+        /// selftest or about
+        #[arg(long)]
+        page: Option<String>,
+    },
     /// The top-bar item: print Parachute's state as Waybar JSON
     Bar {
         /// Stay and print a line on every change (Waybar: "exec" without "interval")
@@ -27,7 +32,7 @@ pub enum ShellCmd {
         #[arg(long, value_enum, default_value = "waybar")]
         format: bar::Format,
     },
-    /// The bar item's menu (Talk, Stop, Settings…, Self-test, Help, Quit), or one of its actions
+    /// The bar item's menu (Talk, Stop, Settings, Self-test, Help), or one of its actions
     Menu {
         #[arg(value_enum)]
         action: Option<menu::Action>,
@@ -65,7 +70,7 @@ pub enum StateCmd {
 pub fn run(cmd: ShellCmd) -> Result<()> {
     match cmd {
         ShellCmd::Config { cmd } => config_cmd::run(cmd),
-        ShellCmd::Settings => settings(),
+        ShellCmd::Settings { page } => settings(page.as_deref()),
         ShellCmd::Bar { watch, format } => bar::run(watch, format),
         ShellCmd::Menu { action } => menu::run(action),
         ShellCmd::Setup { cmd } => setup::run(cmd),
@@ -80,13 +85,14 @@ pub fn run(cmd: ShellCmd) -> Result<()> {
 }
 
 /// Start the Settings window: the `parachute-settings` program next to this one, else on PATH.
-pub fn settings() -> Result<()> {
+pub fn settings(page: Option<&str>) -> Result<()> {
     let beside = std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(|d| d.join("parachute-settings")))
         .filter(|p| p.is_file());
     let bin = beside.unwrap_or_else(|| "parachute-settings".into());
-    match std::process::Command::new(&bin).spawn() {
+    let page = page.into_iter().flat_map(|p| ["--page", p]);
+    match std::process::Command::new(&bin).args(page).spawn() {
         Ok(_) => Ok(()),
         Err(e) => bail!(
             "cannot start the Settings window ({}: {e}). It is the `parachute-settings` program; \
