@@ -88,8 +88,12 @@ class SettingsActivity : Activity() {
             addView(Kit.navRow(context, R.drawable.ic_assistant, "Digital assistant", "Long-press power or swipe from a corner to open Parachute.") { startActivity(AssistService.settingsIntent()) })
             addView(assistant, Kit.lp(start = dp(context, 72), bottom = dp(context, 8)))
             addView(Kit.navRow(context, R.drawable.ic_accessibility, "Accessibility service", "Needed to see and tap. Turn it off to take all access away.") { startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)) })
+            addView(Kit.navRow(context, R.drawable.ic_parachute_small, "Quick Settings tile", "One tap in the shade opens or closes Parachute. Add it from the setup screen.") { startActivity(Intent(context, OnboardingActivity::class.java)) })
+        }
+        section(root, "SELF-TEST AND HELP", pad = 8) {
             addView(Kit.navRow(context, R.drawable.ic_check_circle, "Self-test", "Check everything without any AI.") { startActivity(Intent(context, SelfTestActivity::class.java)) })
-            addView(Kit.navRow(context, R.drawable.ic_parachute, "Welcome steps", "Go through the setup again.") { startActivity(Intent(context, OnboardingActivity::class.java)) })
+            addView(Kit.navRow(context, R.drawable.ic_help, "Help", "What to say, how to open and stop Parachute.") { startActivity(Intent(context, HelpActivity::class.java)) })
+            addView(Kit.navRow(context, R.drawable.ic_parachute, "Setup", "Go through the welcome steps again.") { startActivity(Intent(context, OnboardingActivity::class.java)) })
         }
         root.addView(Kit.body(this, "Parachute ${runCatching { Core.nativeVersion().substringAfterLast(' ') }.getOrDefault("")} · open source, MIT OR Apache-2.0").apply { gravity = android.view.Gravity.CENTER }, Kit.lp(top = dp(this, 20)))
         Kit.enter(root)

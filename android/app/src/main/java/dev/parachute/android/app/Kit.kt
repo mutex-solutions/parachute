@@ -180,7 +180,8 @@ object Kit {
     fun switchRow(c: Context, titleText: String, sub: String?, checked: Boolean, onChange: (Boolean) -> Unit): LinearLayout {
         val sw = Toggle(c).apply { isChecked = checked; this.onChange = onChange }
         return row(c) {
-            minimumHeight = dp(c, 56)
+            minimumHeight = dp(c, 64)
+            setPadding(0, dp(c, 8), 0, dp(c, 8))
             addView(column(c) {
                 addView(text(c, titleText, 15f, medium = true))
                 if (sub != null) addView(text(c, sub, 13f, R.color.on_surface_variant), lp(top = dp(c, 2)))
