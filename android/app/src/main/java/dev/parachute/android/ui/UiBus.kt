@@ -1,0 +1,68 @@
+package dev.parachute.android.ui
+
+import android.os.Handler
+import android.os.Looper
+import java.util.concurrent.CopyOnWriteArrayList
+
+/**
+ * The one contract between what drives Parachute (the assistant session, voice, [dev.parachute.android.TaskRunner])
+ * and what draws it (the pill, the screen-edge glow, the tap marks). Producers call [publish]; the overlay listens.
+ * The overlay sends the user's choices back with [act]. Listeners are called on the main thread.
+ */
+sealed class UiState {
+    /** Nothing on screen. */
+    object Hidden : UiState()
+    /** The assistant is open and waiting (the pill stays on top until dismissed). */
+    object Idle : UiState()
+    /** Listening; [level] is the live microphone level 0..1, [partial] the words heard so far. */
+    data class Listening(val level: Float, val partial: String) : UiState()
+    /** The request as understood, before the agent starts. */
+    data class Heard(val text: String) : UiState()
+    /** Plan-check mode: the short plan, waiting for yes/no (spoken or tapped). */
+    data class Plan(val summary: String) : UiState()
+    /** The agent is in charge: [title] of the task, current [step], steps done, start time (uptime ms). Glow on. */
+    data class Working(val title: String, val step: String, val stepsDone: Int, val startedAt: Long) : UiState()
+    /** A risky step waits for approval; no answer by [deadlineAt] (uptime ms) means no. */
+    data class Approval(val id: Long, val action: String, val deadlineAt: Long) : UiState()
+    /** The agent is about to act at this screen rectangle (pixels), for the tap mark. Transient. */
+    data class ActingAt(val left: Int, val top: Int, val right: Int, val bottom: Int) : UiState()
+    /** The run ended: [ok], the [result] to show (also spoken). */
+    data class Done(val ok: Boolean, val result: String) : UiState()
+    /** Something went wrong, in plain words. */
+    data class Error(val message: String) : UiState()
+}
+
+/** What the user did on the overlay. */
+sealed class UiAction {
+    object TapToTalk : UiAction()
+    object Stop : UiAction()
+    object Dismiss : UiAction()
+    object OpenSettings : UiAction()
+    data class Answer(val approvalId: Long, val allow: Boolean) : UiAction()
+    data class PlanAnswer(val go: Boolean) : UiAction()
+}
+
+object UiBus {
+    fun interface StateListener { fun onState(state: UiState) }
+    fun interface ActionListener { fun onAction(action: UiAction) }
+
+    private val main = Handler(Looper.getMainLooper())
+    private val states = CopyOnWriteArrayList<StateListener>()
+    private val actions = CopyOnWriteArrayList<ActionListener>()
+
+    /** The last published state (ActingAt is transient and not kept). */
+    @Volatile var current: UiState = UiState.Hidden
+        private set
+
+    fun publish(state: UiState) {
+        if (state !is UiState.ActingAt) current = state
+        main.post { states.forEach { it.onState(state) } }
+    }
+
+    fun act(action: UiAction) = main.post { actions.forEach { it.onAction(action) } }
+
+    fun addStateListener(l: StateListener) { states.add(l); main.post { l.onState(current) } }
+    fun removeStateListener(l: StateListener) = states.remove(l)
+    fun addActionListener(l: ActionListener) = actions.add(l)
+    fun removeActionListener(l: ActionListener) = actions.remove(l)
+}
