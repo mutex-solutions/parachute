@@ -7,6 +7,8 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <!-- The open assistant listens from a foreground service, in any app. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <queries>
         <intent>
             <action android:name="android.intent.action.MAIN" />
@@ -23,7 +25,8 @@
     -->
     <application
         android:label="@string/app_name"
-        android:icon="@drawable/ic_parachute"
+        android:icon="@mipmap/ic_launcher"
+        android:theme="@style/Theme.Parachute"
         android:allowBackup="false"
         android:networkSecurityConfig="@xml/network_security_config">
         <activity
@@ -35,8 +38,77 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity>
         <activity android:name=".SettingsActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
+        <activity android:name=".OnboardingActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
+        <activity android:name=".SelfTestActivity" android:exported="false" android:launchMode="singleTop" />
+        <activity android:name=".HelpActivity" android:exported="false" />
+        <!--
+          Opens the assistant and shows nothing itself: the launcher shortcut, the Quick Settings tile and the
+          assist intents land here. Exported because the launcher and the system start it; it takes no words or
+          instructions from the intent, it only opens the assistant.
+        -->
+        <activity
+            android:name=".assist.TalkActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:taskAffinity="dev.parachute.android.talk"
+            android:launchMode="singleInstance"
+            android:noHistory="true"
+            android:theme="@style/Theme.Parachute.Invisible">
+            <intent-filter>
+                <action android:name="dev.parachute.android.TALK" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.ASSIST" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VOICE_COMMAND" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+        <!-- The persistent assistant: up from the moment Parachute is opened until it is dismissed. -->
+        <service
+            android:name=".assist.AssistantService"
+            android:exported="false"
+            android:foregroundServiceType="microphone|specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Keeps the assistant the user opened on top of other apps, ready for the next request, until the user closes it." />
+        </service>
+        <!--
+          Digital assistant: with these three the phone lists Parachute under Settings > Apps > Default apps >
+          Digital assistant app. Only the system can bind the first two (BIND_VOICE_INTERACTION).
+        -->
+        <service
+            android:name=".assist.AssistService"
+            android:exported="true"
+            android:label="@string/app_name"
+            android:permission="android.permission.BIND_VOICE_INTERACTION">
+            <meta-data android:name="android.voice_interaction" android:resource="@xml/assist_service" />
+            <intent-filter><action android:name="android.service.voice.VoiceInteractionService" /></intent-filter>
+        </service>
+        <service
+            android:name=".assist.AssistSessionService"
+            android:exported="true"
+            android:permission="android.permission.BIND_VOICE_INTERACTION" />
+        <!-- Every assistant must name a recogniser; this one passes speech on to the phone's own. -->
+        <service android:name=".assist.AssistRecognitionService" android:exported="true" android:label="@string/app_name">
+            <intent-filter><action android:name="android.speech.RecognitionService" /></intent-filter>
+        </service>
+        <!-- The Quick Settings tile. Only the system can bind it. -->
+        <service
+            android:name=".assist.ParachuteTile"
+            android:exported="true"
+            android:icon="@drawable/ic_parachute"
+            android:label="@string/tile_label"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE" /></intent-filter>
+            <meta-data android:name="android.service.quicksettings.TOGGLEABLE_TILE" android:value="true" />
+        </service>
         <service
             android:name=".AgentService"
             android:exported="false"

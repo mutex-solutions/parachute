@@ -44,6 +44,33 @@ pub struct LinuxBackend {
     pub dry_run: bool,
     /// Hyprland's event socket: wakes `advance` early when windows change.
     events: Option<hypr::Events>,
+    /// Called just before each effect is delivered, so a viewer (the overlay) can show where
+    /// the agent acts. Not called in a dry run.
+    pub on_effect: Option<EffectHook>,
+}
+
+/// A callback for [`LinuxBackend::on_effect`].
+pub type EffectHook = Box<dyn FnMut(&EffectNote)>;
+
+/// What the backend is about to do, for an on-screen viewer.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EffectNote {
+    /// The log's description of the effect, e.g. `click "Documents"`.
+    pub label: String,
+    pub kind: EffectKind,
+    /// The target's rectangle `[x, y, w, h]` in global logical pixels, when it is known.
+    pub rect: Option<[i32; 4]>,
+    /// The chord of a key effect.
+    pub chord: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EffectKind {
+    Click,
+    Focus,
+    Type,
+    Key,
+    Other,
 }
 
 fn expand(path: &str) -> PathBuf {
@@ -89,6 +116,45 @@ fn keysym(key: &str) -> Option<u32> {
 }
 
 impl LinuxBackend {
+    /// Tell the viewer what is about to happen. Costs one bounds read, and only when someone listens.
+    fn note_effect(&mut self, effect: &Effect, desc: &str) {
+        if self.on_effect.is_none() {
+            return;
+        }
+        let (kind, rect, chord) = match effect {
+            Effect::Act { id, action, .. } => {
+                let rect = self
+                    .atspi
+                    .resolve(*id)
+                    .cloned()
+                    .and_then(|obj| self.rt.block_on(self.atspi.extents(&obj)))
+                    .filter(|(_, _, w, h)| *w > 0 && *h > 0)
+                    .and_then(|(x, y, w, h)| {
+                        // Bounds are window-relative; Hyprland knows where the window is.
+                        let at = hypr::active_window()?.at?;
+                        Some([at[0] + x, at[1] + y, w, h])
+                    });
+                let kind = match action {
+                    Action::Click => EffectKind::Click,
+                    Action::Focus => EffectKind::Focus,
+                    Action::SetValue(_) => EffectKind::Type,
+                };
+                (kind, rect, None)
+            }
+            Effect::Key { chord, .. } => (EffectKind::Key, None, Some(chord.clone())),
+            Effect::Type { .. } => (EffectKind::Type, None, None),
+            _ => (EffectKind::Other, None, None),
+        };
+        if let Some(f) = &mut self.on_effect {
+            f(&EffectNote {
+                label: desc.to_string(),
+                kind,
+                rect,
+                chord,
+            });
+        }
+    }
+
     pub fn new(app: Option<String>) -> Result<Self> {
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -122,6 +188,7 @@ impl LinuxBackend {
             log: Vec::new(),
             dry_run: false,
             events: hypr::Events::open(),
+            on_effect: None,
         };
         b.refresh();
         Ok(b)
@@ -462,6 +529,7 @@ impl Backend for LinuxBackend {
             });
             return Ok(());
         }
+        self.note_effect(&effect, &desc);
         let r = self.run_effect(&effect);
         let (ok, note) = match &r {
             Ok(n) => (true, n.clone()),

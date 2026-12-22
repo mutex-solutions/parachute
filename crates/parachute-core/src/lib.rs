@@ -6,6 +6,7 @@ mod runtime;
 
 pub mod agent;
 pub mod mock;
+pub mod ui_event;
 pub mod view;
 
 pub use language::{Action, MAX_PROGRAM_STEPS, Patch, Predicate, Program, Query, Step};

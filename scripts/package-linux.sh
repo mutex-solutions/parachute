@@ -5,6 +5,9 @@
 #   scripts/package-linux.sh --binary PATH   package a binary that is already built
 #   scripts/package-linux.sh --out DIR       write there instead of dist/
 #
+# The Settings window (parachute-settings) goes in too when it is there: built here
+# when this machine has GTK 4.12 and libadwaita 1.5 or newer, or found beside --binary.
+#
 # The tarball unpacks to parachute-<version>-<arch>-linux/ with the binary,
 # install.sh, LICENSE, NOTICE, README.md and docs/omarchy.md. Used by
 # .github/workflows/release.yml and for local test releases (docs/releasing.md).
@@ -28,6 +31,13 @@ VERSION=$("$ROOT/scripts/version.sh")
 if [ -z "$BINARY" ]; then
   (cd "$ROOT" && cargo build --release --locked -p parachute-agent)
   BINARY=${CARGO_TARGET_DIR:-$ROOT/target}/release/parachute
+  if pkg-config --atleast-version=4.12 gtk4 2>/dev/null &&
+    pkg-config --atleast-version=1.5 libadwaita-1 2>/dev/null; then
+    (cd "$ROOT" && cargo build --release --locked -p parachute-settings --features gui)
+  else
+    rm -f "$(dirname "$BINARY")/parachute-settings"
+    echo "package-linux.sh: no Settings window in this tarball (needs GTK 4.12 and libadwaita 1.5 to build)" >&2
+  fi
 fi
 [ -x "$BINARY" ] || { echo "package-linux.sh: no binary at $BINARY" >&2; exit 1; }
 built=$("$BINARY" --version)
@@ -42,6 +52,12 @@ mkdir -p "$STAGE/$NAME/docs"
 cp "$BINARY" "$STAGE/$NAME/parachute"
 strip "$STAGE/$NAME/parachute" 2>/dev/null || true
 chmod 755 "$STAGE/$NAME/parachute"
+SETTINGS=$(dirname "$BINARY")/parachute-settings
+if [ -x "$SETTINGS" ]; then
+  cp "$SETTINGS" "$STAGE/$NAME/parachute-settings"
+  strip "$STAGE/$NAME/parachute-settings" 2>/dev/null || true
+  chmod 755 "$STAGE/$NAME/parachute-settings"
+fi
 cp "$ROOT/install.sh" "$ROOT/LICENSE" "$ROOT/NOTICE" "$ROOT/README.md" "$STAGE/$NAME/"
 cp "$ROOT/docs/omarchy.md" "$STAGE/$NAME/docs/"
 chmod 755 "$STAGE/$NAME/install.sh"

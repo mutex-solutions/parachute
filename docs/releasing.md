@@ -5,7 +5,7 @@ A release is a git tag `vX.Y.Z` on `main`. Pushing the tag starts
 
 | File | What it is |
 |---|---|
-| `parachute-X.Y.Z-x86_64-linux.tar.gz` | The `parachute` binary, `install.sh`, `LICENSE`, `NOTICE`, `README.md`, `docs/omarchy.md`. Built on Ubuntu 22.04, so it needs glibc 2.35 or newer, and `libasound.so.2` (alsa-lib). |
+| `parachute-X.Y.Z-x86_64-linux.tar.gz` | The `parachute` binary, `install.sh`, `LICENSE`, `NOTICE`, `README.md`, `docs/omarchy.md`. Built on Ubuntu 24.04, so it needs glibc 2.39 or newer; it also carries `parachute-settings`, the Settings window (GTK 4 + libadwaita), and `libasound.so.2` (alsa-lib). |
 | `parachute-X.Y.Z-aarch64-linux.tar.gz` | The same for 64-bit ARM. If this build fails, the release is still published without it. |
 | `parachute-X.Y.Z.apk` | The Android app (arm64-v8a and x86_64), release build, signed with your key. |
 | `SHA256SUMS` | Checksums of the files above. `install.sh` checks its download against it. |

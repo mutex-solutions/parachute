@@ -174,7 +174,7 @@ remove_include() { # remove_include file pattern
 
 uninstall() {
     step 'Removing Parachute'
-    for f in "$BIN_DIR/parachute" "$BIN_DIR/parachute-listen"; do
+    for f in "$BIN_DIR/parachute" "$BIN_DIR/parachute-settings" "$BIN_DIR/parachute-listen"; do
         if [ -e "$f" ]; then
             rm -f "$f"
             ok "removed $f"
@@ -299,6 +299,17 @@ download_release() {
     entry=$(tar -tzf "$STAGE/$asset" | awk -F/ '$NF == "parachute" { n++; file = $0 } END { if (n != 1) exit 1; print file }') ||
         fail "expected one parachute binary in $asset"
     tar -xOzf "$STAGE/$asset" "$entry" >"$STAGE/parachute"
+    # The Settings window is a second binary; a release may or may not carry it.
+    extra=$(tar -tzf "$STAGE/$asset" | awk -F/ '$NF == "parachute-settings" { print; exit }')
+    if [ -n "$extra" ]; then
+        tar -xOzf "$STAGE/$asset" "$extra" >"$STAGE/parachute-settings"
+    fi
+}
+
+# The Settings window needs GTK 4.12 and libadwaita 1.5 or newer to build.
+can_build_settings() {
+    have pkg-config && pkg-config --atleast-version=4.12 gtk4 2>/dev/null &&
+        pkg-config --atleast-version=1.5 libadwaita-1 2>/dev/null
 }
 
 build_from_source() {
@@ -320,6 +331,16 @@ build_from_source() {
         fail 'the build failed (see above)'
     target=${CARGO_TARGET_DIR:-$src/target}
     cp "$target/release/parachute" "$STAGE/parachute"
+    if can_build_settings; then
+        say '  cargo build --release -p parachute-settings --features gui (the Settings window)'
+        if (cd "$src" && cargo build --release --locked -p parachute-settings --features gui); then
+            cp "$target/release/parachute-settings" "$STAGE/parachute-settings"
+        else
+            warn 'the Settings window did not build; everything else works without it'
+        fi
+    else
+        say '  no Settings window: it needs the GTK 4.12 and libadwaita 1.5 development files'
+    fi
 }
 
 step 'Getting parachute'
@@ -329,6 +350,9 @@ elif [ -n "$SELF_DIR" ] && [ -x "$SELF_DIR/parachute" ] && [ -z "${PARACHUTE_REL
     # Run from an unpacked release tarball: install the binary next to this script.
     say "  using $SELF_DIR/parachute"
     cp "$SELF_DIR/parachute" "$STAGE/parachute"
+    if [ -x "$SELF_DIR/parachute-settings" ]; then
+        cp "$SELF_DIR/parachute-settings" "$STAGE/parachute-settings"
+    fi
 else
     download_release
 fi
@@ -336,10 +360,17 @@ fi
 chmod 755 "$STAGE/parachute"
 if ! shown=$("$STAGE/parachute" --version 2>&1); then
     fail "the binary does not run here: $shown
-Release builds need glibc 2.35 or newer and libasound.so.2 (alsa-lib). Try: install.sh --from-source"
+Release builds need glibc 2.39 or newer and libasound.so.2 (alsa-lib). Try: install.sh --from-source"
 fi
 mv -f "$STAGE/parachute" "$BIN_DIR/parachute"
 ok "installed $BIN_DIR/parachute ($shown)"
+if [ -s "$STAGE/parachute-settings" ]; then
+    chmod 755 "$STAGE/parachute-settings"
+    mv -f "$STAGE/parachute-settings" "$BIN_DIR/parachute-settings"
+    ok "installed $BIN_DIR/parachute-settings (the Settings window: parachute settings)"
+else
+    say '  no Settings window in this build; "parachute config" does the same from a terminal'
+fi
 
 # ---------------------------------------------------------------- settings
 
