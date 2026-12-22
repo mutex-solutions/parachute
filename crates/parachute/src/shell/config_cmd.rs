@@ -27,6 +27,7 @@ pub enum ConfigCmd {
         /// For example model.name
         key: String,
         /// The new value. Empty ("") clears it.
+        #[arg(allow_negative_numbers = true)]
         value: Option<String>,
     },
     /// Remove one setting, so its default applies
@@ -93,9 +94,10 @@ pub fn run(cmd: ConfigCmd) -> Result<()> {
                 None if secret => read_secret(&key)?,
                 None => bail!("say what to set it to: parachute config set {key} VALUE"),
             };
-            store::init(&Paths::discover())?;
             let mut c = Config::load()?;
             c.set(&key, &value)?;
+            // Only now: a refused value creates nothing.
+            store::init(&c.paths)?;
             c.save()?;
             let k = schema::key(&key).with_context(|| unknown(&key))?;
             let shown = k.shown(&value);
@@ -113,7 +115,15 @@ pub fn run(cmd: ConfigCmd) -> Result<()> {
             let mut c = Config::load()?;
             c.unset(&key)?;
             c.save()?;
-            println!("{key} unset (default: {:?})", c.get(&key));
+            let k = schema::key(&key).with_context(|| unknown(&key))?;
+            match c.effective(k.path) {
+                (_, store::Source::Default) => println!("{key} unset (default: {:?})", c.get(&key)),
+                (v, from) => println!(
+                    "{key} unset in the file; the {} still sets it to {:?}",
+                    from.name(),
+                    k.shown(&v)
+                ),
+            }
         }
         ConfigCmd::Edit { secrets } => edit(secrets)?,
         ConfigCmd::Init => {
@@ -278,6 +288,7 @@ fn edit(secrets: bool) -> Result<()> {
     if !status.success() {
         bail!("the editor exited with {status}");
     }
+    store::make_private(&paths.secrets)?;
     let problems = Config::load()?.problems();
     for p in &problems {
         println!("problem: {p}");
@@ -287,6 +298,9 @@ fn edit(secrets: bool) -> Result<()> {
 
 fn migrate(retire: bool) -> Result<()> {
     let mut c = Config::load()?;
+    if let Some(e) = c.legacy_error() {
+        bail!("{e}");
+    }
     if !c.has_legacy() {
         println!(
             "nothing to migrate: no settings in {}",
@@ -302,13 +316,15 @@ fn migrate(retire: bool) -> Result<()> {
         println!("moved {k}");
     }
     for name in &unknown {
-        println!("left  {name} (not a Parachute setting; it still applies from the env file)");
+        println!(
+            "left  {name} (not a setting of config.toml, or not a value it can have; it still applies from the env file)"
+        );
     }
     if retire && unknown.is_empty() {
         let to = c.retire_legacy()?;
         println!("renamed the env file to {}", to.display());
     } else if retire {
-        println!("kept the env file: it has variables Parachute does not know");
+        println!("kept the env file: not everything in it could be moved");
     } else {
         println!(
             "The env file still applies where the new files say nothing. Retire it with `parachute config migrate --retire`."

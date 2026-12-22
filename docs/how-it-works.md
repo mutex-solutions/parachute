@@ -679,7 +679,7 @@ Other numbers from the same report:
 | The log (stderr; logcat tag `Parachute` on Android) | Per segment: `segment 1: <note> (2098 ms model, first text at 1531 ms)`, the effects, `(3 steps ran while the reply streamed, 2097 ms)`, `-> ok: … (2104 ms)`. Per check: `check (chain): Confirmed, jev: jev p(done)=1.00 (253 ms)`. |
 | `parachute run --json` | The `Outcome`: `ms`, `model_calls`, `model_calls_ms`, `model_first_text_ms`, token counts, `turns` (note, result, `model_ms`, `run_ms`, actions), and `timing`. |
 | `timing` | `observe_ms`, `model_ms`, `run_ms`, `check_ms`, `first_action_ms` (start of the run to the first effect; 0 if none) and `harness_ms` (the total minus model and checker time). |
-| `~/.local/state/parachute/runs.jsonl` | One line per task on Linux, readable only by you: `{"task": ..., "outcome": ...}` (`log_outcome` in `crates/parachute/src/main.rs`). |
+| `$XDG_STATE_HOME/parachute/runs.jsonl` (`~/.local/state/parachute/runs.jsonl`) | One line per task on Linux, readable only by you: `{"task": ..., "outcome": ...}` (`log_outcome` in `crates/parachute/src/main.rs`). |
 | `files/runs.jsonl` in the Android app's data | One line per run: task, ok, stopped, summary, text (what was shown), model, timing, outcome. |
 | The Android `timing {…}` log line | With voice it adds `speech_end_to_transcript_ms`, `speech_end_to_first_action_ms`, `speech_end_to_task_done_ms` and `speech_end_to_result_spoken_ms` (`TaskRunner.kt`). |
 | `parachute listen` | A `timing:` line per request, or `--json` (see [omarchy.md](omarchy.md)). |

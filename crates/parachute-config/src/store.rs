@@ -8,7 +8,7 @@ use crate::schema::{self, Key, Kind};
 use anyhow::{Context, Result, bail};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use toml_edit::{DocumentMut, Item, Table, Value};
+use toml_edit::{DocumentMut, Item, Table, TableLike, Value};
 
 /// Where the files are.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,6 +56,18 @@ impl Paths {
     pub fn retired_env(&self) -> PathBuf {
         self.legacy_env.with_extension("migrated")
     }
+
+    /// A free name for the next retired env file: `env.migrated`, else `env.migrated.1`, ...
+    fn free_retired_env(&self) -> PathBuf {
+        let first = self.retired_env();
+        if first.symlink_metadata().is_err() {
+            return first;
+        }
+        (1..)
+            .map(|n| self.legacy_env.with_extension(format!("migrated.{n}")))
+            .find(|p| p.symlink_metadata().is_err())
+            .unwrap_or(first)
+    }
 }
 
 /// Where an effective value came from.
@@ -85,6 +97,11 @@ pub struct Config {
     doc: DocumentMut,
     secrets: DocumentMut,
     legacy: BTreeMap<String, String>,
+    /// Why the legacy env file could not be read, when it is there.
+    legacy_error: Option<String>,
+    /// What `set` and `unset` changed since the last load or save: the key, and its new value
+    /// or `None` for removed. `save` applies only these to what is on disk by then.
+    edits: Vec<(&'static Key, Option<Value>)>,
 }
 
 impl Config {
@@ -97,14 +114,22 @@ impl Config {
     pub fn load_from(paths: Paths) -> Result<Self> {
         let doc = read_doc(&paths.config, false)?;
         let secrets = read_doc(&paths.secrets, true)?;
-        let legacy = std::fs::read_to_string(&paths.legacy_env)
-            .map(|t| crate::legacy::parse(&t))
-            .unwrap_or_default();
+        // An empty name is "read none".
+        let (legacy, legacy_error) = match std::fs::read(&paths.legacy_env) {
+            Ok(t) => (crate::legacy::parse(&String::from_utf8_lossy(&t)), None),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (BTreeMap::new(), None),
+            Err(e) => (
+                BTreeMap::new(),
+                Some(format!("cannot read {}: {e}", paths.legacy_env.display())),
+            ),
+        };
         Ok(Self {
             paths,
             doc,
             secrets,
             legacy,
+            legacy_error,
+            edits: Vec::new(),
         })
     }
 
@@ -156,6 +181,13 @@ impl Config {
         (key.default.to_string(), Source::Default)
     }
 
+    /// The effective value as a boolean. A variable may say it in its own words (`1`, `on`,
+    /// `0`, `off`, ...); one that says neither counts as the default.
+    pub fn effective_bool(&self, path: &str) -> bool {
+        parse_bool(&self.effective(path).0)
+            .unwrap_or_else(|| schema::key(path).is_some_and(|k| k.default == "true"))
+    }
+
     /// Set a key after checking the value. An empty value for a number removes the key.
     pub fn set(&mut self, path: &str, value: &str) -> Result<()> {
         let key = schema::key(path).with_context(|| unknown_key(path))?;
@@ -171,9 +203,27 @@ impl Config {
             Kind::Float { .. } => value.parse::<f64>()?.into(),
             Kind::Text | Kind::Choice(_) => value.into(),
         };
-        if key.is_secret() {
-            self.secrets[key.name()] = Item::Value(v);
+        self.change(key, Some(v.clone()))?;
+        self.edits.push((key, Some(v)));
+        Ok(())
+    }
+
+    /// Remove a key, so its default applies.
+    pub fn unset(&mut self, path: &str) -> Result<()> {
+        let key = schema::key(path).with_context(|| unknown_key(path))?;
+        self.change(key, None)?;
+        self.edits.push((key, None));
+        Ok(())
+    }
+
+    /// Put `value` into the right document, or take the key out.
+    fn change(&mut self, key: &Key, value: Option<Value>) -> Result<()> {
+        let table: &mut dyn TableLike = if key.is_secret() {
+            self.secrets.as_table_mut()
         } else {
+            if value.is_none() && self.doc.get(key.section()).is_none() {
+                return Ok(());
+            }
             let table = self.doc.entry(key.section()).or_insert(Item::Table(Table::new()));
             let Some(table) = table.as_table_like_mut() else {
                 bail!(
@@ -182,48 +232,49 @@ impl Config {
                     self.paths.config.display()
                 );
             };
-            // Keep the comment and spacing of a line that is already there.
-            match table.get_mut(key.name()).and_then(Item::as_value_mut) {
-                Some(old) => {
-                    let decor = old.decor().clone();
-                    *old = v;
-                    *old.decor_mut() = decor;
-                }
-                None => {
-                    table.insert(key.name(), Item::Value(v));
-                }
+            table
+        };
+        let Some(v) = value else {
+            table.remove(key.name());
+            return Ok(());
+        };
+        // Keep the comment and spacing of a line that is already there.
+        match table.get_mut(key.name()).and_then(Item::as_value_mut) {
+            Some(old) => {
+                let decor = old.decor().clone();
+                *old = v;
+                *old.decor_mut() = decor;
+            }
+            None => {
+                table.insert(key.name(), Item::Value(v));
             }
         }
         Ok(())
     }
 
-    /// Remove a key, so its default applies.
-    pub fn unset(&mut self, path: &str) -> Result<()> {
-        let key = schema::key(path).with_context(|| unknown_key(path))?;
-        if key.is_secret() {
-            self.secrets.remove(key.name());
-        } else if let Some(t) = self.doc.get_mut(key.section()).and_then(Item::as_table_like_mut) {
-            t.remove(key.name());
-        }
-        Ok(())
-    }
-
-    /// Write both files. `secrets.toml` is created with mode 0600 and the directory with 0700.
-    /// A file that would not change is left alone.
-    pub fn save(&self) -> Result<()> {
+    /// Write the changes made since the last load or save. Another program may have saved in
+    /// the meantime, so the files are locked, read again, and only the changed keys are
+    /// applied. A file none of them is in is not written. `secrets.toml` is private (0600)
+    /// afterwards and the directory is created with 0700.
+    pub fn save(&mut self) -> Result<()> {
         make_dir(&self.paths.dir)?;
-        let config = if self.paths.config.exists() || !self.doc.is_empty() {
-            self.doc.to_string()
-        } else {
-            String::new()
-        };
-        if !config.is_empty() || self.paths.config.exists() {
-            write_if_changed(&self.paths.config, &config, 0o644)?;
+        let _lock = lock(&self.paths.dir)?;
+        self.doc = read_doc(&self.paths.config, false)?;
+        self.secrets = read_doc(&self.paths.secrets, true)?;
+        for (key, value) in self.edits.clone() {
+            self.change(key, value)?;
         }
-        let secrets = self.secrets.to_string();
-        if !secrets.trim().is_empty() || self.paths.secrets.exists() {
-            write_if_changed(&self.paths.secrets, &secrets, 0o600)?;
+        // Both new texts are on disk before either file is replaced.
+        let mut staged = Vec::new();
+        if self.edits.iter().any(|(k, _)| !k.is_secret()) {
+            staged.extend(stage(&self.paths.config, &self.doc.to_string(), 0o644)?);
         }
+        if self.edits.iter().any(|(k, _)| k.is_secret()) {
+            staged.extend(stage(&self.paths.secrets, &self.secrets.to_string(), 0o600)?);
+        }
+        commit(staged)?;
+        make_private(&self.paths.secrets)?;
+        self.edits.clear();
         Ok(())
     }
 
@@ -251,6 +302,8 @@ impl Config {
         for (name, value) in self.secrets.iter() {
             self.check_item(&format!("secrets.{name}"), value, &mut out);
         }
+        out.extend(self.legacy_error.clone());
+        out.extend(self.turn_problem());
         #[cfg(unix)]
         for file in [
             &self.paths.secrets,
@@ -270,6 +323,25 @@ impl Config {
             }
         }
         out
+    }
+
+    /// The three silences of turn detection must be in order once the preset and the single
+    /// values are put together; `parachute listen` refuses to start otherwise.
+    fn turn_problem(&self) -> Option<String> {
+        let ms = |name: &str| self.get(&format!("turn.{name}_ms")).parse::<u32>().ok();
+        let (mut min, mut normal, mut max) = schema::turn_preset_silences(&self.get("turn.preset"));
+        if let Some(v) = ms("silence") {
+            // As the turn detector does: one value moves the other two along.
+            (min, normal, max) = (min.min(v), v, max.max(v));
+        }
+        min = ms("min_silence").unwrap_or(min);
+        max = ms("max_silence").unwrap_or(max);
+        (min > normal || normal > max).then(|| {
+            format!(
+                "turn.min_silence_ms, turn.silence_ms and turn.max_silence_ms must be in rising order \
+                 (with the preset they are {min}, {normal} and {max})"
+            )
+        })
     }
 
     fn check_item(&self, path: &str, item: &Item, out: &mut Vec<String>) {
@@ -337,15 +409,20 @@ impl Config {
         !self.legacy.is_empty()
     }
 
+    /// Why the legacy env file could not be read, when it exists.
+    pub fn legacy_error(&self) -> Option<&str> {
+        self.legacy_error.as_deref()
+    }
+
     /// How many variables the legacy env file sets.
     pub fn legacy_count(&self) -> usize {
         self.legacy.len()
     }
 
     /// Rename the legacy env file to `env.migrated`, readable only by the user: the keys are
-    /// still in it. Returns the new path.
+    /// still in it. An older `env.migrated` is kept. Returns the new path.
     pub fn retire_legacy(&self) -> Result<PathBuf> {
-        let (from, to) = (&self.paths.legacy_env, self.paths.retired_env());
+        let (from, to) = (&self.paths.legacy_env, self.paths.free_retired_env());
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -369,12 +446,14 @@ impl Config {
                 continue;
             }
             let text = match key.kind {
-                Kind::Bool => if matches!(value.trim(), "0" | "false" | "off" | "no") {
-                    "false"
-                } else {
-                    "true"
-                }
-                .to_string(),
+                Kind::Bool => match parse_bool(&value) {
+                    Some(on) => on.to_string(),
+                    // Not a guess: the file keeps it.
+                    None => {
+                        unknown.push(name);
+                        continue;
+                    }
+                },
                 _ => value.clone(),
             };
             if self.set(key.path, &text).is_ok() {
@@ -396,16 +475,58 @@ pub fn env_overrides(name: &str) -> bool {
     std::env::var_os(name).is_some_and(|v| !v.is_empty()) && !from_files().iter().any(|n| n == name)
 }
 
-/// The names noted in [`FROM_FILES_VAR`].
+/// The names noted in [`FROM_FILES_VAR`] whose variable still has the value the files gave it.
+/// One that was changed since (`PARACHUTE_MODEL=x parachute run` in a shell Parachute
+/// started) is the user's own.
 pub fn from_files() -> Vec<String> {
-    std::env::var(FROM_FILES_VAR)
-        .map(|v| {
-            v.split(',')
-                .filter(|n| !n.is_empty())
-                .map(str::to_string)
-                .collect()
+    noted()
+        .into_iter()
+        .filter(|(name, sum)| {
+            sum.as_ref()
+                .is_none_or(|sum| std::env::var(name).is_ok_and(|v| checksum(&v) == *sum))
         })
+        .map(|(name, _)| name)
+        .collect()
+}
+
+/// The entries of [`FROM_FILES_VAR`]: the name, and the checksum of its value.
+fn noted() -> Vec<(String, Option<String>)> {
+    std::env::var(FROM_FILES_VAR)
         .unwrap_or_default()
+        .split(',')
+        .filter(|n| !n.is_empty())
+        .map(|n| match n.split_once(':') {
+            Some((name, sum)) => (name.to_string(), Some(sum.to_string())),
+            None => (n.to_string(), None),
+        })
+        .collect()
+}
+
+/// The entry of [`FROM_FILES_VAR`] for a variable set from the files. The value of a key is
+/// not summed: a program the key is withheld from must not learn anything about it.
+pub fn note(name: &str, value: &str) -> String {
+    if holds_key(name) {
+        name.to_string()
+    } else {
+        format!("{name}:{}", checksum(value))
+    }
+}
+
+/// FNV-1a: tells a changed value from the noted one, the same in every build.
+fn checksum(value: &str) -> String {
+    let sum = value.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    });
+    format!("{sum:x}")
+}
+
+/// `1`, `on`, `true`, `yes` and their opposites, in any case. `None`: neither.
+pub fn parse_bool(value: &str) -> Option<bool> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "1" | "on" | "true" | "yes" => Some(true),
+        "0" | "off" | "false" | "no" => Some(false),
+        _ => None,
+    }
 }
 
 /// A command for a program that has no use for Parachute's keys (an editor, an app, a shell):
@@ -413,9 +534,13 @@ pub fn from_files() -> Vec<String> {
 /// are the user's environment and stay.
 pub fn command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
     let mut cmd = std::process::Command::new(program);
-    let (keys, rest): (Vec<_>, Vec<_>) = from_files().into_iter().partition(|n| holds_key(n));
-    for name in &keys {
-        cmd.env_remove(name);
+    let mut rest = Vec::new();
+    for (name, sum) in noted() {
+        if holds_key(&name) {
+            cmd.env_remove(&name);
+        } else {
+            rest.push(sum.map_or(name.clone(), |sum| format!("{name}:{sum}")));
+        }
     }
     // A key exported in there later is the user's own.
     cmd.env(FROM_FILES_VAR, rest.join(","));
@@ -480,13 +605,18 @@ pub fn secrets_template() -> String {
 /// Returns the files it created.
 pub fn init(paths: &Paths) -> Result<Vec<PathBuf>> {
     make_dir(&paths.dir)?;
+    let _lock = lock(&paths.dir)?;
     let mut made = Vec::new();
     if !paths.config.exists() {
-        write_if_changed(&paths.config, &template(), 0o644)?;
+        commit(stage(&paths.config, &template(), 0o644)?.into_iter().collect())?;
         made.push(paths.config.clone());
     }
     if !paths.secrets.exists() {
-        write_if_changed(&paths.secrets, &secrets_template(), 0o600)?;
+        commit(
+            stage(&paths.secrets, &secrets_template(), 0o600)?
+                .into_iter()
+                .collect(),
+        )?;
         made.push(paths.secrets.clone());
     }
     Ok(made)
@@ -566,40 +696,102 @@ fn make_dir(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Write through a temporary file in the same directory, then rename: a reader never sees
-/// half a file, and a secrets file is never world-readable, not even for a moment.
-fn write_if_changed(path: &Path, text: &str, mode: u32) -> Result<()> {
-    if std::fs::read_to_string(path).is_ok_and(|old| old == text) {
-        return Ok(());
-    }
-    let tmp = path.with_extension(format!("tmp{}", std::process::id()));
+/// One writer at a time, held until the file is dropped. The lock is on the directory
+/// itself, so no lock file is left lying in it. A file system without locks saves unlocked.
+fn lock(dir: &Path) -> Result<std::fs::File> {
+    let f = std::fs::File::open(dir).with_context(|| format!("cannot open {}", dir.display()))?;
+    let _ = f.lock();
+    Ok(f)
+}
+
+/// Take a file's access away from other users. A missing file is fine.
+pub fn make_private(path: &Path) -> Result<()> {
+    #[cfg(unix)]
     {
-        use std::io::Write;
-        let mut opts = std::fs::OpenOptions::new();
-        opts.write(true).create(true).truncate(true);
-        #[cfg(unix)]
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(meta) = std::fs::metadata(path)
+            && meta.permissions().mode() & 0o077 != 0
         {
-            use std::os::unix::fs::OpenOptionsExt;
-            // An existing file keeps its (possibly stricter) mode.
-            let keep = std::fs::metadata(path).ok().map(|m| {
-                use std::os::unix::fs::PermissionsExt;
-                m.permissions().mode() & 0o777
-            });
-            opts.mode(if mode == 0o600 {
-                0o600
-            } else {
-                keep.unwrap_or(mode)
-            });
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+                .with_context(|| format!("cannot make {} private", path.display()))?;
         }
-        #[cfg(not(unix))]
-        let _ = mode;
-        let mut f = opts
-            .open(&tmp)
-            .with_context(|| format!("cannot write {}", tmp.display()))?;
-        f.write_all(text.as_bytes())?;
-        f.sync_all().ok();
     }
-    std::fs::rename(&tmp, path).with_context(|| format!("cannot write {}", path.display()))?;
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
+}
+
+/// A new text written beside its file, not yet in its place. Dropped: thrown away.
+struct Staged {
+    tmp: PathBuf,
+    path: PathBuf,
+    /// The text it replaces, to put back if a later file cannot be replaced.
+    old: Option<Vec<u8>>,
+}
+
+impl Drop for Staged {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.tmp);
+    }
+}
+
+/// Write `text` to a temporary file next to `path`. A symbolic link (a dotfiles folder) is
+/// followed, so the real file changes and the link stays. `None`: nothing would change.
+fn stage(path: &Path, text: &str, mode: u32) -> Result<Option<Staged>> {
+    let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    if path.is_dir() {
+        bail!("cannot write {}: it is a directory", path.display());
+    }
+    let old = std::fs::read(&path).ok();
+    if old.as_deref() == Some(text.as_bytes()) {
+        return Ok(None);
+    }
+    let staged = Staged {
+        tmp: path.with_extension(format!("tmp{}", std::process::id())),
+        path,
+        old,
+    };
+    write_new(&staged.tmp, text.as_bytes(), &staged.path, mode)?;
+    Ok(Some(staged))
+}
+
+/// Write a temporary file, with the mode of the file it will replace, or with `mode`. A
+/// secrets file (0600) is never readable by others, not even for a moment.
+fn write_new(tmp: &Path, text: &[u8], like: &Path, mode: u32) -> Result<()> {
+    use std::io::Write;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let keep = std::fs::metadata(like)
+            .ok()
+            .map(|m| m.permissions().mode() & 0o777);
+        opts.mode(if mode == 0o600 { mode } else { keep.unwrap_or(mode) });
+    }
+    #[cfg(not(unix))]
+    let _ = (like, mode);
+    let written = opts.open(tmp).and_then(|mut f| {
+        f.write_all(text)?;
+        f.sync_all()
+    });
+    written.with_context(|| format!("cannot write {}", tmp.display()))
+}
+
+/// Rename every staged file into place: a reader never sees half a file. When one cannot be
+/// replaced, the ones before it get their old text back.
+fn commit(staged: Vec<Staged>) -> Result<()> {
+    for (i, s) in staged.iter().enumerate() {
+        if let Err(e) = std::fs::rename(&s.tmp, &s.path) {
+            for done in &staged[..i] {
+                let _ = match &done.old {
+                    Some(old) => std::fs::write(&done.path, old),
+                    None => std::fs::remove_file(&done.path),
+                };
+            }
+            return Err(e).with_context(|| format!("cannot write {}", s.path.display()));
+        }
+    }
     Ok(())
 }
 
@@ -698,6 +890,176 @@ mod tests {
         assert_eq!(c.get("model.name"), "new-model");
         assert_eq!(c.get("model.stream"), "false");
         let _ = std::fs::remove_dir_all(&paths.dir);
+    }
+
+    fn write(paths: &Paths, config: &str, secrets: &str) {
+        std::fs::create_dir_all(&paths.dir).unwrap();
+        std::fs::write(&paths.config, config).unwrap();
+        std::fs::write(&paths.secrets, secrets).unwrap();
+    }
+
+    #[cfg(unix)]
+    fn mode(path: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    #[test]
+    fn a_save_keeps_what_others_saved_meanwhile() {
+        let paths = temp("concurrent");
+        write(&paths, "[model]\nname = \"a\" # mine\n", "");
+        let mut mic = Config::load_from(paths.clone()).unwrap();
+        let mut model = Config::load_from(paths.clone()).unwrap();
+        model.set("model.name", "b").unwrap();
+        model.set("secrets.api_key", "k").unwrap();
+        model.save().unwrap();
+        mic.set("voice.mic", "USB").unwrap();
+        mic.save().unwrap();
+        let c = Config::load_from(paths.clone()).unwrap();
+        assert_eq!(c.get("model.name"), "b");
+        assert_eq!(c.get("secrets.api_key"), "k");
+        assert_eq!(c.get("voice.mic"), "USB");
+        // A second save repeats nothing.
+        model.set("model.name", "c").unwrap();
+        model.save().unwrap();
+        mic.unset("voice.mic").unwrap();
+        mic.save().unwrap();
+        assert_eq!(Config::load_from(paths.clone()).unwrap().get("model.name"), "c");
+        // Many at once.
+        std::thread::scope(|s| {
+            for key in [
+                "voice.tts_voice",
+                "voice.stt_language",
+                "keys.hold",
+                "checker.model",
+            ] {
+                let paths = paths.clone();
+                s.spawn(move || {
+                    let mut c = Config::load_from(paths).unwrap();
+                    c.set(key, "x").unwrap();
+                    c.save().unwrap();
+                });
+            }
+        });
+        let c = Config::load_from(paths.clone()).unwrap();
+        for key in [
+            "voice.tts_voice",
+            "voice.stt_language",
+            "keys.hold",
+            "checker.model",
+        ] {
+            assert_eq!(c.get(key), "x", "{key}");
+        }
+        let _ = std::fs::remove_dir_all(&paths.dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_save_follows_links_and_keeps_comments_and_closes_the_secrets() {
+        use std::os::unix::fs::PermissionsExt;
+        let paths = temp("links");
+        let dots = paths.dir.join("dots");
+        std::fs::create_dir_all(&dots).unwrap();
+        std::fs::write(dots.join("c"), "[model]\n").unwrap();
+        std::fs::write(dots.join("s"), "api_key = \"\" # from the vault\n").unwrap();
+        std::fs::set_permissions(dots.join("s"), std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::os::unix::fs::symlink(dots.join("c"), &paths.config).unwrap();
+        std::os::unix::fs::symlink(dots.join("s"), &paths.secrets).unwrap();
+        let mut c = Config::load_from(paths.clone()).unwrap();
+        c.set("model.name", "m").unwrap();
+        c.set("secrets.api_key", "k").unwrap();
+        c.save().unwrap();
+        assert!(std::fs::symlink_metadata(&paths.config).unwrap().is_symlink());
+        assert!(std::fs::read_to_string(dots.join("c")).unwrap().contains("\"m\""));
+        assert_eq!(
+            std::fs::read_to_string(dots.join("s")).unwrap(),
+            "api_key = \"k\" # from the vault\n"
+        );
+        assert_eq!(mode(&paths.secrets), 0o600);
+        // Saving the same key again closes the file too.
+        std::fs::set_permissions(dots.join("s"), std::fs::Permissions::from_mode(0o644)).unwrap();
+        c.set("secrets.api_key", "k").unwrap();
+        c.save().unwrap();
+        assert_eq!(mode(&paths.secrets), 0o600);
+        let _ = std::fs::remove_dir_all(&paths.dir);
+    }
+
+    #[test]
+    fn a_save_that_fails_changes_neither_file() {
+        let paths = temp("half");
+        write(&paths, "[model]\nname = \"old\"\n", "");
+        let mut c = Config::load_from(paths.clone()).unwrap();
+        c.set("model.name", "new").unwrap();
+        c.set("secrets.api_key", "k").unwrap();
+        // Something in the way of the second file's temporary copy.
+        std::fs::create_dir(paths.secrets.with_extension(format!("tmp{}", std::process::id()))).unwrap();
+        assert!(c.save().is_err());
+        assert_eq!(
+            std::fs::read_to_string(&paths.config).unwrap(),
+            "[model]\nname = \"old\"\n"
+        );
+        let _ = std::fs::remove_dir_all(&paths.dir);
+    }
+
+    #[test]
+    fn migration_reads_flags_in_any_case_and_leaves_the_unclear_ones() {
+        let paths = temp("flags");
+        std::fs::create_dir_all(&paths.dir).unwrap();
+        let env = "PARACHUTE_PLAN_CHECK=OFF\nPARACHUTE_BARGE_IN=FALSE\nPARACHUTE_STREAM=maybe\nPARACHUTE_PLAN_MODEL=mini\n";
+        std::fs::write(&paths.legacy_env, env).unwrap();
+        std::fs::write(paths.retired_env(), "older").unwrap();
+        let mut c = Config::load_from(paths.clone()).unwrap();
+        let (moved, left) = c.migrate_legacy();
+        assert_eq!(
+            moved,
+            ["turn.barge_in", "assistant.plan_check", "model.plan_model"]
+        );
+        assert_eq!(left, ["PARACHUTE_STREAM"]);
+        assert_eq!(c.get("assistant.plan_check"), "false");
+        assert_eq!(c.get("turn.barge_in"), "false");
+        // The archive of an earlier migration stays.
+        let to = c.retire_legacy().unwrap();
+        assert_eq!(std::fs::read_to_string(paths.retired_env()).unwrap(), "older");
+        assert_eq!(std::fs::read_to_string(to).unwrap(), env);
+        let _ = std::fs::remove_dir_all(&paths.dir);
+    }
+
+    #[test]
+    fn turn_values_listen_refuses_are_problems() {
+        let paths = temp("turn");
+        let mut c = Config::load_from(paths).unwrap();
+        assert!(c.set("turn.silence_ms", "12000").is_err());
+        assert!(c.set("turn.max_silence_ms", "12000").is_ok());
+        assert!(c.problems().is_empty());
+        c.set("turn.min_silence_ms", "8000").unwrap();
+        assert!(
+            c.problems().join("\n").contains("rising order"),
+            "{:?}",
+            c.problems()
+        );
+        // One raw silence moves the other two with it.
+        c.unset("turn.min_silence_ms").unwrap();
+        c.unset("turn.max_silence_ms").unwrap();
+        c.set("turn.silence_ms", "9000").unwrap();
+        assert!(c.problems().is_empty(), "{:?}", c.problems());
+    }
+
+    #[test]
+    fn a_key_chord_is_one_line() {
+        let mut c = Config::load_from(temp("chord")).unwrap();
+        assert!(c.set("keys.toggle", "SUPER + ALT +\n P").is_err());
+        assert!(c.set("keys.toggle", "SUPER + ALT + P").is_ok());
+    }
+
+    #[test]
+    fn words_for_yes_and_no() {
+        for v in ["1", "ON", "True", " yes "] {
+            assert_eq!(parse_bool(v), Some(true), "{v}");
+        }
+        for v in ["0", "OFF", "False", "no"] {
+            assert_eq!(parse_bool(v), Some(false), "{v}");
+        }
+        assert_eq!(parse_bool("maybe"), None);
     }
 
     #[test]

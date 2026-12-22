@@ -6,6 +6,7 @@ use clap::Subcommand;
 
 pub mod bar;
 pub mod config_cmd;
+mod jsonc;
 pub mod menu;
 pub mod setup;
 pub mod state;
@@ -72,7 +73,10 @@ pub fn run(cmd: ShellCmd) -> Result<()> {
         ShellCmd::State { cmd } => {
             match cmd {
                 StateCmd::Get => println!("{}", state::current().state.name()),
-                StateCmd::Set { state, detail, pid } => state::write(&state::Status { state, detail }, pid)?,
+                StateCmd::Set { state, detail, pid } => {
+                    let open = false;
+                    state::write(&state::Status { state, detail, open }, pid)?;
+                }
             }
             Ok(())
         }
@@ -86,14 +90,14 @@ pub fn settings() -> Result<()> {
         .and_then(|p| p.parent().map(|d| d.join("parachute-settings")))
         .filter(|p| p.is_file());
     let bin = beside.unwrap_or_else(|| "parachute-settings".into());
-    match std::process::Command::new(&bin).spawn() {
-        Ok(_) => Ok(()),
-        Err(e) => bail!(
-            "cannot start the Settings window ({}: {e}). It is the `parachute-settings` program; \
-             until it is installed, use `parachute config show` and `parachute config set`.",
-            bin.display()
-        ),
-    }
+    // In place of this process, so its exit code is the window's own.
+    use std::os::unix::process::CommandExt;
+    let e = std::process::Command::new(&bin).exec();
+    bail!(
+        "cannot start the Settings window ({}: {e}). It is the `parachute-settings` program; \
+         until it is installed, use `parachute config show` and `parachute config set`.",
+        bin.display()
+    )
 }
 
 /// Make the settings files count: for every setting they hold, set its environment variable
@@ -107,8 +111,12 @@ pub fn apply_config_env() {
             return;
         }
     };
-    // Names a parent `parachute` took from the files stay marked as such.
-    let mut set = parachute_config::store::from_files();
+    // What a parent `parachute` took from the files is read afresh: they may have changed
+    // since (the Settings window starts `doctor` after an edit).
+    for name in parachute_config::store::from_files() {
+        unset_env(&name);
+    }
+    let mut set = Vec::new();
     for (name, value) in config.env_pairs() {
         // `set_var` panics on these, and prints the value.
         if value.contains('\0') {
@@ -117,13 +125,20 @@ pub fn apply_config_env() {
         }
         if std::env::var_os(&name).is_none_or(|v| v.is_empty()) {
             set_env(&name, &value);
-            set.push(name);
+            set.push(parachute_config::store::note(&name, &value));
         }
     }
     set_env(parachute_config::store::FROM_FILES_VAR, &set.join(","));
 }
 
-/// The one place Parachute changes its own environment.
+/// See [`set_env`].
+#[allow(unsafe_code)]
+fn unset_env(name: &str) {
+    // SAFETY: as in `set_env`.
+    unsafe { std::env::remove_var(name) }
+}
+
+/// Where Parachute changes its own environment.
 #[allow(unsafe_code)]
 fn set_env(name: &str, value: &str) {
     // SAFETY: called only from `apply_config_env`, which `main` runs before it starts any
