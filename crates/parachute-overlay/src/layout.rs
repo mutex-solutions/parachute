@@ -521,7 +521,16 @@ impl Content {
                             "Checking the result" => "Checking",
                             other => other,
                         };
-                        shorten(&format!("{}…", first_upper(status)), 44)
+                        // Three dots mean that it waits; an action is named without them.
+                        let waits = ["Thinking", "Planning", "Checking", "Waiting"]
+                            .iter()
+                            .any(|w| status.starts_with(w));
+                        let status = shorten(&first_upper(status), HEADLINE_MAX);
+                        if waits && !status.ends_with('…') {
+                            status + "…"
+                        } else {
+                            status
+                        }
                     } else if m.step_title.is_empty() && m.actions > 0 {
                         // It acts before it named a step: the edge glows, so do not say "Thinking".
                         "Working…".into()
@@ -536,7 +545,7 @@ impl Content {
                         whole_words(&doing(&first_upper(&m.step_title)), HEADLINE_MAX)
                     };
                     // The request is shown whole: the pill is sized for it, and a longer row scrolls.
-                    c.detail = shorten(&first_upper(&m.task), 160);
+                    c.detail = shorten(first_upper(&m.task).trim_end_matches('.'), 160);
                     // A one-step task and its step are the same words: say them once.
                     if same_words(&m.step_title, &m.task) {
                         c.detail.clear();

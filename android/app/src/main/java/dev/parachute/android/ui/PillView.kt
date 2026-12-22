@@ -499,13 +499,14 @@ internal class PillView(context: Context) : ViewGroup(context) {
                 val thing = Regex("[“\"]([^”\"]{2,24})[”\"]").find(what)?.groupValues?.get(1)?.trim()
                 val named = tapped?.takeIf { it.length in 2..16 && it.count { c -> c == ' ' } <= 1 }
                 // What the tap is about, when the screen says it: "1m Timer · 00:51" and the app, not the button again.
-                val subject = state.subject.trim().let { if (it.length <= 22) it else it.take(21).trimEnd() + "…" }
+                // A label under the button that only repeats a word of it ("SMS" under "Send SMS") names nothing.
+                val subject = state.subject.trim().takeUnless { it.lowercase() in tapped?.lowercase()?.split(' ').orEmpty() }.orEmpty().let { if (it.length <= 22) it else it.take(21).trimEnd() + "…" }
                 val where = if (state.app.isBlank()) "on this screen" else "in ${state.app.trim()}"
                 val about = "Parachute is about to tap “$tapped” $where."
                 val lead = if (send) (if (state.to.isNotBlank() && toWhom == null) "To ${state.to}" else "") else if (subject.isEmpty() || tapped == null) "" else listOf(state.subject.trim(), state.detail.trim()).filter { it.isNotEmpty() }.joinToString(" · ")
                 val (body, no, yes) = when {
                     send -> Triple(state.message.trim(), "Don’t send", "Send")
-                    named != null -> Triple(about, "Don’t ${named.lowercase()}", named.replaceFirstChar { it.uppercase() })
+                    named != null -> Triple(about, "Don’t ${lower(named)}", named.replaceFirstChar { it.uppercase() })
                     tapped != null -> Triple(about, "Don’t tap", "Tap it")
                     mayPress != null -> Triple("This may send your message. Check the text and who it goes to on the screen first.", "Don’t send", "Send")
                     what.startsWith("press ") -> Triple("Press ${what.removePrefix("press ")}", "Don’t press", "Press")
@@ -530,6 +531,9 @@ internal class PillView(context: Context) : ViewGroup(context) {
             else -> null
         }
     }
+
+    /** A button's name inside a sentence: "Send SMS" is "send SMS". */
+    private fun lower(name: String) = name.split(' ').joinToString(" ") { w -> if (w.length > 1 && w == w.uppercase()) w else w.lowercase() }
 
     /** [task] + [tail] on one line: when it is too long the task is shortened, the count after it stays whole. */
     private fun fitTask(task: String, tail: String, w: Float): String {

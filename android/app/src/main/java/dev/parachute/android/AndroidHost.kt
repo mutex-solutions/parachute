@@ -180,35 +180,37 @@ class AndroidHost : Host {
     data class Draft(val text: String, val to: String)
 
     /**
-     * The message in the field that has the input focus, read from the screen now (not from the last read, which may
-     * be older than the typing). The name is given only where it is certain: in a known chat app, with no second
+     * The message about to be sent: the text of the field with the input focus, or in a chat app the only field there
+     * is (text can be set without a focus). Read from the screen now, not from the last read, which may be older than
+     * the typing. The name is given only where it is certain: in a known chat app, with no second
      * field to type in (such as a list of recipients), when one single text stands in the bar at the top.
      */
     fun draft(): Draft? = runCatching {
         val service = PhoneUseAccessibilityService.instance ?: return null
-        val field = service.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return null
-        val pkg = field.packageName?.toString().orEmpty()
-        val text = field.text?.toString()?.trim().orEmpty()
-        if (pkg == AccessibilityTreeReader.OWN_PACKAGE || field.isPassword || field.isShowingHintText || text.isEmpty()) return null
-        val root = service.rootInActiveWindow?.takeIf { it.packageName?.toString() == pkg && CHATS.any { c -> pkg == c || pkg.startsWith("$c.") } }
-            ?: return Draft(text, "")
+        fun words(f: AccessibilityNodeInfo?): String? = f
+            ?.takeIf { it.packageName?.toString() != AccessibilityTreeReader.OWN_PACKAGE && !it.isPassword && !it.isShowingHintText }
+            ?.text?.toString()?.trim()?.ifEmpty { null }
+        val focused = words(service.findFocus(AccessibilityNodeInfo.FOCUS_INPUT))
+        val root = service.rootInActiveWindow?.takeIf { r -> r.packageName?.toString().orEmpty().let { pkg -> CHATS.any { c -> pkg == c || pkg.startsWith("$c.") } } }
+            ?: return focused?.let { Draft(it, "") }
         val barBottom = service.resources.displayMetrics.heightPixels * 13 / 100
         val names = LinkedHashSet<String>()
-        var fields = 0
+        val fields = ArrayList<AccessibilityNodeInfo>()
         val r = android.graphics.Rect()
         val queue = ArrayDeque(listOf(root))
         var seen = 0
         while (queue.isNotEmpty() && seen++ < 600) {
             val n = queue.removeFirst()
-            if (n.isEditable && n.isVisibleToUser) fields++
+            if (n.isEditable && n.isVisibleToUser) fields.add(n)
             n.getBoundsInScreen(r)
-            val words = n.text?.toString()?.trim().orEmpty()
-            if (n.isVisibleToUser && !n.isEditable && r.centerY() < barBottom && words.length in 1..40 && words.any { it.isLetterOrDigit() } &&
+            val label = n.text?.toString()?.trim().orEmpty()
+            if (n.isVisibleToUser && !n.isEditable && r.centerY() < barBottom && label.length in 1..40 && label.any { it.isLetterOrDigit() } &&
                 n.className?.endsWith("Button") != true
-            ) names.add(words)
+            ) names.add(label)
             for (i in 0 until n.childCount) n.getChild(i)?.let { queue.add(it) }
         }
-        Draft(text, if (fields == 1 && queue.isEmpty()) names.singleOrNull().orEmpty() else "")
+        val only = fields.singleOrNull()?.takeIf { queue.isEmpty() }
+        (focused ?: words(only))?.let { Draft(it, if (only != null) names.singleOrNull().orEmpty() else "") }
     }.getOrNull()
 
     /** Tells the overlay where the agent is about to act, for the tap mark. */
