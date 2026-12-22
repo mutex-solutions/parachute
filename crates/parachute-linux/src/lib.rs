@@ -691,8 +691,18 @@ impl Backend for LinuxBackend {
                 ..Ui::default()
             },
         };
+        let clients = if hypr::detected() {
+            hypr::clients_within(Duration::from_millis(500)).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let front = self.atspi.front.address.as_deref();
+        let shown = front.and_then(|a| clients.iter().find(|w| w.address == a));
+        // The keyboard goes to the active window, also when the view shows another app.
+        let active = hypr::active_within(Duration::from_millis(500)).ok().flatten();
+        ui.terminal_in_front = active.iter().chain(shown).any(term_context::is_terminal);
         if self.app.is_none()
-            && let Some(note) = active_terminal_note(self.atspi.front.address.as_deref())
+            && let Some(note) = shown.and_then(|w| active_terminal_note(w, &clients))
         {
             ui.context = Some(match ui.context.take() {
                 Some(c) => format!("{note} {c}"),
@@ -779,10 +789,8 @@ impl Backend for LinuxBackend {
 
 /// On Hyprland, when the shown window is a terminal: its tty, foreground
 /// command and cwd, read from /proc.
-fn active_terminal_note(address: Option<&str>) -> Option<String> {
-    let clients = hypr::clients_within(Duration::from_millis(500)).ok()?;
-    let hw = clients.iter().find(|w| Some(w.address.as_str()) == address)?;
-    term_context::context_for(hw, &clients).map(|c| term_context::summary(&c))
+fn active_terminal_note(window: &hypr::Window, clients: &[hypr::Window]) -> Option<String> {
+    term_context::context_for(window, clients).map(|c| term_context::summary(&c))
 }
 
 /// One log line for an effect; acted-on nodes are named from `ui`, the

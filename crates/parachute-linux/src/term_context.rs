@@ -213,6 +213,16 @@ fn process_depth(pid: u32, ancestor: u32, by_pid: &HashMap<u32, &ProcessInfo>) -
     usize::MAX
 }
 
+/// Whether the window belongs to a terminal emulator, for the policy. The class alone does not
+/// say: `foot --app-id=anything` is still a terminal, so the process behind the window counts
+/// too. The title does not count, because a web page can choose it.
+pub fn is_terminal(w: &Window) -> bool {
+    use parachute_core::agent::risk::is_terminal_app;
+    is_terminal_app(&w.class)
+        || w.pid != 0
+            && fs::read_to_string(format!("/proc/{}/comm", w.pid)).is_ok_and(|name| is_terminal_app(&name))
+}
+
 /// By its class only: a web page can have "kitty" in its title.
 pub fn looks_like_terminal_window(w: &Window) -> bool {
     let class = w.class.trim().to_ascii_lowercase();
@@ -535,6 +545,32 @@ mod tests {
         ];
         let c = contexts_with_processes(&[terminal_window(1, 100)], &processes);
         assert_eq!(c["0x1"].active_process.as_ref().unwrap().command_name, "zsh");
+    }
+
+    #[test]
+    fn a_terminal_under_another_app_id_is_known_by_its_process() {
+        // A copy of `sleep` named like the terminal stands in for `foot --app-id=notes`.
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target")
+            .join(format!("comm-test-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::copy("/bin/sleep", dir.join("foot")).unwrap();
+        let mut child = std::process::Command::new(dir.join("foot"))
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let mut w = terminal_window(1, child.id());
+        w.class = "notes".into();
+        w.title = "notes".into();
+        let found = is_terminal(&w);
+        w.pid = std::process::id();
+        let other = is_terminal(&w);
+        w.title = "Hello Kitty terminal shop".into();
+        let titled = is_terminal(&w);
+        child.kill().unwrap();
+        child.wait().unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(found && !other && !titled);
     }
 
     #[test]

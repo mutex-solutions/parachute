@@ -450,7 +450,10 @@ fn a_partial_view_proves_neither_absence_nor_uniqueness() {
 
     let bare = program(json!([click()]));
     assert_eq!(
-        Session::new(&bare, Mock::new(ui.clone(), vec![])).run().unwrap_err().reason,
+        Session::new(&bare, Mock::new(ui.clone(), vec![]))
+            .run()
+            .unwrap_err()
+            .reason,
         Reason::Ambiguous
     );
 }

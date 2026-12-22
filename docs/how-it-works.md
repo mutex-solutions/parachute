@@ -244,7 +244,7 @@ For an effect step (`act`, `key`, `type`, `open`, `switch`, `shell`, `call`) the
 
 1. `backend.refresh()`: read the screen again.
 2. Check the window is the one named. If not: `wrong_window`. If the tree is unavailable: `unknown`.
-3. For `act`: find the nodes matching `Q`. None: `missing`. More than one: `ambiguous`, unless `Q` has `nth`. Not enabled: `disabled`.
+3. For `act`: find the nodes matching `Q`. None: `missing`. More than one: `ambiguous`, unless `Q` has `nth`. Not enabled: `disabled`. If part of the window could not be read, the screen is read once more; if it is still incomplete, no match is `unknown` and a single match without `nth` is `ambiguous`, because the unread part may hold it or its twin.
 4. `backend.dispatch(effect)` with that node's id. The platform checks the node again and delivers the action.
 
 There is no cached target and no retry. A success from `dispatch` means the action was sent. It is not proof that the task moved on; only predicates on later reads are.
@@ -267,7 +267,7 @@ This one is from a real run (a gpt-6.1-terra end-to-end test run): eBay returned
 | Reason | Meaning |
 |---|---|
 | `assertion` | An `assert` or the goal was false. |
-| `unknown` | The tree was unavailable, so the answer is not known. |
+| `unknown` | The tree was unavailable or incomplete, so the answer is not known. |
 | `timeout` | A wait ended without the predicate holding. |
 | `wrong_window` | The named window is not in front. |
 | `missing`, `ambiguous`, `disabled` | No node, several nodes, or a disabled node matched the target. |
@@ -523,12 +523,17 @@ Streamed steps go through the same wrapper (`Live::run` in `core/agent/segment.r
 
 | Class | Rule |
 |---|---|
-| Risky clicks | A click on a node whose name or value contains one of these as a whole word or phrase: delete, remove, erase, format, uninstall, install, send, post, publish, pay, buy, purchase, checkout, check out, place order, confirm and pay, commit to buy, bid, transfer, submit order, subscribe, allow, grant, call, empty trash, factory reset, sign out, log out, discard. "Callout" and "Sender details" do not match. |
-| Permanent delete | The chord `Shift+Delete`. |
+| Risky clicks | A click on a node whose name or value contains a word that buys, sends, deletes or changes the system, as a whole word or phrase: delete, remove, install, send, submit, reply, post, pay, buy, order, donate, confirm, subscribe, allow, call, move to trash, sign out and more, also in Vietnamese, German, Spanish, Portuguese, French, Italian, Dutch, Polish, Turkish, Russian, Ukrainian, Arabic, Hindi, Japanese, Chinese, Korean and Thai. The lists are in `core/agent/risk.rs`. All languages are always on. Invisible characters and line breaks in a label are ignored. "Callout", "Orders" and "Order history" do not match. |
+| Unknown buttons | On a window whose title says checkout or payment, every button except plain ones such as Cancel, Back or Edit. On a window where a message is written, a button without a name. |
+| Enter or Space on a button | Pressing Enter or Space, or typing a space or a line break, while a risky button has the focus asks like a click on it. So does a Tab followed by such a press in one step, when a risky button is on the screen. |
+| Permanent delete | A chord with Shift and Delete, in any spelling or order. |
+| Running a line in a terminal | When a terminal has the keyboard: typed text with a line break or control character, `Enter`, `Ctrl+J`, `Ctrl+M`, `Ctrl+O` and the paste chords. This asks for every command, also a read-only one, because the line may already hold something else. A terminal is known by its app id, by the process behind the window, or by the role of the focused node. |
 | Enter that sends | `Enter` (also with modifiers), or typed text with a line break in it, when the app in front is a chat app: Google Messages, Telegram, WhatsApp, Signal, Slack, Discord, Messenger, Element. |
 | Shell commands | Every `shell` step asks, unless each command on the line is on the read-only list (`ls`, `cat`, `grep`, `find`, `git status`, …). Editors, pagers, `man` and `cargo` are not on it, because they can start other programs. These always ask: `sudo`, `rm`, `mkfs`, `dd`, `shutdown`, `reboot`, `chmod -R`, `chown -R`, pipes into `sh` or `bash`, `curl`, `wget`, `git push`, `git reset --hard`, `pacman`, `yay`, `npm publish`; a redirect into a file (`>`, `>>`, `>&name`, except to `/dev/null`); command substitution (`$(…)`, backticks); options that write a file, delete or start a program (`find -delete`, `-exec`, `-fprint`; `rg --pre`; `git diff --output`; `tree -o`; `file -C`; `history -w`); `git branch` unless it only lists. Options are checked after quotes and backslashes are removed, and a word that the shell could still turn into an option (`$X`, `-del*`) asks. So does a line the check cannot follow exactly: here-documents, `${…}`, comments, tabs (`core/agent/shell_line.rs`). A command with any other control character is refused, also with `--yes`. |
 | Reading secrets | A read-only command still asks when it may print a key: `env`, `ps e`, `$..._KEY` and similar variables, `/proc/*/environ`, and anything in `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.config/parachute`, `.env` files and the like, also through a shell pattern, and `grep -r` over the home folder (`agent/private.rs`). |
 | Sending terminal text | Putting a web address in a field, or pressing Enter on one, asks when the address holds a piece of the agent terminal's output, or a long code while there is such output. The question names the site only. |
+
+Text from a model or a screen is escaped before it goes into a question (`risk::printable`), so an escape code cannot redraw the question in a terminal.
 
 The prompt also tells the model never to press Allow or Grant and never to delete, send, buy, post or install unless the task asks. The policy does not rely on that.
 
@@ -698,14 +703,15 @@ A platform implements two traits.
 | `advance(until)` | Wait for the next change or until `until`, whichever is first. Must make progress and must not overshoot. |
 | `dispatch(effect)` | Deliver one effect. Check the target again first. Return `Stale` or `Denied` only if nothing was sent, `Indeterminate` if unsure. |
 
-`Platform` (`core/agent/mod.rs`) adds what the agent loop needs: `platform()` (its name), `other_windows()`, `watch_files()`, `drain_log()` (the effects delivered, for the log and the history) and `notes()` (rules added to the system prompt).
+`Platform` (`core/agent/mod.rs`) adds what the agent loop needs: `platform()` (its name), `other_windows()`, `watch_files()`, `drain_log()` (the effects delivered, for the log and the history), `set_cancel()` (the user's Stop, checked during a long effect such as typing) and `notes()` (rules added to the system prompt).
 
 ### 8.1 Linux (`crates/parachute-linux`)
 
 **Reading.** The tree comes from AT-SPI, the Linux accessibility bus (`atspi.rs`).
 
 - On Hyprland, AT-SPI does not know which window has focus. Parachute asks Hyprland (`j/activewindow`) and matches the window's process id to the AT-SPI application (`pick_hypr`). Elsewhere it takes the window with the AT-SPI `active` state.
-- The walk is breadth-first, with a 2-second deadline and at most 2,000 nodes (`PARACHUTE_TREE_DEADLINE_MS`, `PARACHUTE_MAX_NODES`). A tree cut by the deadline says so on the window line.
+- Other windows of the same app are left out. If two of them cannot be told apart (same title, state and size), neither is shown; keys still work.
+- The walk is breadth-first, with a 2-second deadline and at most 6,000 objects (`PARACHUTE_TREE_DEADLINE_MS`; `PARACHUTE_MAX_NODES` lowers the number of nodes shown). When the deadline, the limit or an object that does not answer leaves a gap, the window line says `tree incomplete`, and absence cannot be tested. One app that hangs does not hide the others.
 - AT-SPI roles are shortened: push button → `button`, entry → `input`, page tab → `tab`, document web → `document`, and so on (`short_role`).
 - `enabled` means AT-SPI `sensitive`. `offscreen` means the node's rectangle lies wholly outside its scrolling ancestor.
 - Password values are never read.
@@ -715,20 +721,20 @@ A platform implements two traits.
 
 | Effect | How |
 |---|---|
-| click | AT-SPI `Action.DoAction` (the action named click, press, activate, …). |
-| focus | AT-SPI `Component.GrabFocus`. |
-| set_value | AT-SPI `EditableText.SetTextContents`, then the value is read back for up to 1 s (`atspi_verify.rs`). If the app has no such method or the value does not match: focus, `Ctrl+A`, type the text. |
-| key, type | A virtual keyboard through `/dev/uinput` (`input.rs`; US layout). If that cannot be opened: GNOME's Mutter RemoteDesktop D-Bus interface (`mutter.rs`), then AT-SPI key events. |
-| open | Finds the `.desktop` entry by id or name and starts it with `uwsm app` on Hyprland, else `gtk-launch` or `gio launch` (`launch.rs`). |
-| switch | Hyprland IPC: focus the window whose class or title matches (Hyprland only). |
+| click | AT-SPI `Action.DoAction` (the action named click, press, activate, …; never a menu). On a text field: focus it, because its "activate" is Enter. |
+| focus | AT-SPI `Component.GrabFocus`. For a text field it fails if the field does not have the focus afterwards. |
+| set_value | AT-SPI `EditableText.SetTextContents`, then the value is read back for up to 1 s (`atspi_verify.rs`). If the app has no such method or the value does not match: focus, `Ctrl+A`, type the text; without a keyboard, delete and insert it with `EditableText`. A tab, or a line break in a one-line field, is refused. |
+| key, type | A virtual keyboard through `/dev/uinput` (`input.rs`; US layout). If that cannot be opened: GNOME's Mutter RemoteDesktop D-Bus interface (`mutter.rs`), then AT-SPI key events. Text with other characters goes through `wtype` on Hyprland, else it is inserted into the focused field. The window in front is checked again right before the first key and before every following one; if it changed, or the user pressed Stop, typing ends there. |
+| open | Finds the `.desktop` entry by id or name and starts it with `uwsm app` on Hyprland, else `gtk-launch` or `gio launch` (`launch.rs`). On Hyprland the step ends when a new window, or an open one of that app, is in front; if none comes within 6 seconds it fails. |
+| switch | Hyprland IPC: focus the window whose class or title matches; exact names first, then the one used last (Hyprland only). |
 | shell | Sends the line to the tmux session `parachute` (`terminal.rs`). |
 | call | Refused: there are no skills. |
 
-Before an `act`, the backend checks that the window is still in front and that the node id is in the latest snapshot. Otherwise it returns `stale`. After every effect it waits 40 ms.
+Before an `act`, the backend checks that the window is still in front and that the node id is in the latest snapshot. Otherwise it returns `stale`. An app has 3 seconds to answer an action: an answer of "no" is `denied`, no answer is `indeterminate`. After every effect it waits 40 ms.
 
 **Waiting.** `advance` sleeps, and wakes early on Hyprland events (a window opened, closed, focused or renamed) read from Hyprland's event socket (`hypr.rs`).
 
-**The agent terminal.** `shell` steps run in a detached tmux session named `parachute`, not in your terminal windows. The last 60 lines are captured on every read; the view shows the last 40 under `AGENT TERMINAL`. The `output` predicate reads them. `parachute terminal` opens a window attached to that session, so you can watch.
+**The agent terminal.** `shell` steps run in a detached tmux session named `parachute`, not in your terminal windows. The last 60 lines are captured on every read; the view shows the last 40 under `AGENT TERMINAL`. The `output` predicate reads them without the command lines the agent typed, so `make; echo DONE-1` does not count as the output `DONE-1`. `parachute terminal` opens a window attached to that session, so you can watch.
 
 **Launch overrides.** `~/.config/parachute/launch.json` maps an app name to the command line used to open it. It wins over the desktop entry. Use it to make the agent open a browser with its own profile and `--force-renderer-accessibility`.
 

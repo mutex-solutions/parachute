@@ -78,6 +78,9 @@ pub struct Ui {
     /// line, e.g. a terminal's tty, foreground command and cwd, or a note
     /// that the tree was cut off at its deadline.
     pub context: Option<String>,
+    /// The platform knows that the window with the keyboard is a terminal, whatever `app` says
+    /// (a terminal can be started under any app id).
+    pub terminal_in_front: bool,
 }
 
 impl Ui {

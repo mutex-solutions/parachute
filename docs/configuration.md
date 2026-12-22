@@ -239,7 +239,7 @@ that opens it. Use it to give the agent its own browser profile, for example:
 {"chromium": ["chromium", "--user-data-dir=/home/me/agent-profile", "--force-renderer-accessibility"]}
 ```
 
-The Settings window has a page for this file ("Launch overrides").
+The Settings window has a page for this file ("App commands").
 
 ## App maps
 

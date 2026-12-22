@@ -2,10 +2,12 @@
 
 mod extras;
 mod icons;
+mod keys;
 mod launch;
 mod meter;
 mod paint;
 mod rows;
+mod selftest;
 
 use crate::{css, form};
 use adw::prelude::*;
@@ -13,6 +15,9 @@ use gtk::{gdk, gio, glib};
 use parachute_config::{Config, Theme};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+
+/// The widest a page's content gets: in a full-width tile a row's control stays near its text.
+const PAGE_WIDTH: i32 = 860;
 
 /// Re-reads one row from the settings.
 type Refresher = Box<dyn Fn(&Config)>;
@@ -45,6 +50,8 @@ pub struct Ctx {
     pub autorun: Cell<bool>,
     /// Opens a page by its id; set once the sidebar exists.
     goto: RefCell<Option<Goto>>,
+    /// The command line on the Self-test page.
+    ran: RefCell<Option<gtk::Label>>,
 }
 
 impl Ctx {
@@ -240,7 +247,7 @@ pub fn run_async(mut cmd: std::process::Command, done: impl FnOnce(bool, String)
             }
         })
         .await;
-        let (ok, text) = result.unwrap_or((false, "the command panicked".into()));
+        let (ok, text) = result.unwrap_or((false, "It stopped unexpectedly.".into()));
         done(ok, text);
     });
 }
@@ -250,6 +257,28 @@ pub fn run(page: Option<String>, autorun: bool) -> std::process::ExitCode {
     let app = adw::Application::builder()
         .application_id("dev.parachute.Settings")
         .build();
+    // `parachute settings --page X` while the window is open: this process hands the page
+    // to that window and ends.
+    let goto = gio::SimpleAction::new("page", Some(glib::VariantTy::STRING));
+    {
+        let app = app.downgrade();
+        goto.connect_activate(move |_, id| {
+            if let Some(w) = app.upgrade().and_then(|a| a.active_window()) {
+                let _ = w.activate_action("win.page", id);
+                w.present();
+            }
+        });
+    }
+    app.add_action(&goto);
+    if app.register(gio::Cancellable::NONE).is_ok()
+        && app.is_remote()
+        && let Some(id) = &page
+    {
+        app.activate_action("page", Some(&id.to_variant()));
+        // Runs as a second instance: it only raises the open window, then ends.
+        app.run_with_args::<&str>(&[]);
+        return std::process::ExitCode::SUCCESS;
+    }
     app.connect_activate(move |app| {
         // A second `parachute settings` raises the window that is already open.
         if let Some(w) = app.active_window() {
@@ -295,6 +324,7 @@ fn build(
         themed: RefCell::new(Vec::new()),
         autorun: Cell::new(autorun),
         goto: RefCell::new(None),
+        ran: RefCell::new(None),
     });
     ctx.retheme();
 
@@ -309,6 +339,8 @@ fn build(
         .selection_mode(gtk::SelectionMode::Single)
         .build();
     nav.add_css_class("nav");
+    // What a narrow window leaves out: the sidebar is then a column of icons.
+    let mut wide_only: Vec<gtk::Widget> = Vec::new();
     for page in &pages {
         stack.add_named(&build_page(&ctx, page), Some(page.id));
         let row = gtk::Box::builder()
@@ -328,13 +360,21 @@ fn build(
             });
         }
         row.append(&icon);
-        row.append(&gtk::Label::builder().label(page.title).xalign(0.0).build());
+        let label = gtk::Label::builder().label(page.title).xalign(0.0).build();
+        row.append(&label);
+        row.set_tooltip_text(Some(page.title));
+        wide_only.push(label.upcast());
         nav.append(&row);
     }
+    // Set while the window changes between its wide and narrow form.
+    let hold = Rc::new(Cell::new(false));
     {
-        let stack = stack.clone();
+        let (stack, hold) = (stack.clone(), hold.clone());
         let ids: Vec<&'static str> = pages.iter().map(|p| p.id).collect();
         nav.connect_row_selected(move |_, row| {
+            if hold.get() {
+                return;
+            }
             if let Some(id) = row.and_then(|r| ids.get(usize::try_from(r.index()).ok()?)) {
                 stack.set_visible_child_name(id);
             }
@@ -365,7 +405,9 @@ fn build(
         .hexpand(false)
         .build();
     sidebar.add_css_class("sidebar-pane");
-    sidebar.append(&paint::brand(&ctx));
+    let (brand, brand_name) = paint::brand(&ctx);
+    wide_only.push(brand_name);
+    sidebar.append(&brand);
     let nav_scroll = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
         .vexpand(true)
@@ -375,7 +417,7 @@ fn build(
     let foot = gtk::Label::builder()
         // One short line under the icons' column that fits in a monospace font too; the
         // version is this crate's (the workspace version), never a constant kept by hand.
-        .label(format!("v{} · autosaved", env!("CARGO_PKG_VERSION")))
+        .label(format!("{} · Saved automatically", env!("CARGO_PKG_VERSION")))
         .tooltip_text(
             "Settings are saved as you change them. A running assistant uses them the next time it starts.",
         )
@@ -388,6 +430,7 @@ fn build(
         .build();
     foot.add_css_class("foot");
     sidebar.append(&foot);
+    wide_only.push(foot.upcast());
 
     // Content: window controls on top of the page.
     // No header bar: on Hyprland the compositor draws the border and there are no window
@@ -414,11 +457,55 @@ fn build(
         .title("Parachute Settings")
         .default_width(940)
         .default_height(690)
-        .width_request(680)
+        .width_request(620)
         .height_request(480)
         .content(&toasts)
         .build();
     window.add_css_class("parachute");
+    // Half a screen: the words and fields of the page get the room of the sidebar's names.
+    let narrow = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
+        adw::BreakpointConditionLengthType::MaxWidth,
+        820.0,
+        adw::LengthUnit::Px,
+    ));
+    narrow.add_setter(&sidebar, "width-request", Some(&60i32.to_value()));
+    for w in &wide_only {
+        narrow.add_setter(w, "visible", Some(&false.to_value()));
+    }
+    // GTK moves the keyboard focus when the form changes, and the selected page with it to
+    // the next one: keep the page that is open.
+    let keep = {
+        let (nav, hold, ctx) = (nav.clone(), hold.clone(), Rc::downgrade(&ctx));
+        let stack = stack.clone();
+        move |_: &adw::Breakpoint| {
+            if hold.replace(true) {
+                return;
+            }
+            let (nav, hold, ctx, stack) = (nav.clone(), hold.clone(), ctx.clone(), stack.clone());
+            glib::timeout_add_local_once(std::time::Duration::from_millis(120), move || {
+                if let (Some(ctx), Some(page)) = (ctx.upgrade(), stack.visible_child_name()) {
+                    ctx.open_page(&page);
+                }
+                hold.set(false);
+                if let Some(row) = nav.selected_row() {
+                    row.grab_focus();
+                }
+            });
+        }
+    };
+    narrow.connect_apply(keep.clone());
+    narrow.connect_unapply(keep);
+    window.add_breakpoint(narrow);
+    let goto = gio::SimpleAction::new("page", Some(glib::VariantTy::STRING));
+    {
+        let ctx = Rc::downgrade(&ctx);
+        goto.connect_activate(move |_, id| {
+            if let (Some(ctx), Some(id)) = (ctx.upgrade(), id.and_then(glib::Variant::str)) {
+                ctx.open_page(id);
+            }
+        });
+    }
+    window.add_action(&goto);
     // The keyboard starts on the list of pages, not in the page's first field (which
     // would open with its text selected).
     {
@@ -466,18 +553,6 @@ fn build(
             None => glib::ControlFlow::Break,
         });
     }
-    // Start with the keyboard in the page, not in the sidebar.
-    {
-        let stack = stack.clone();
-        window.connect_map(move |_| {
-            let stack = stack.clone();
-            glib::timeout_add_local_once(std::time::Duration::from_millis(150), move || {
-                if let Some(page) = stack.visible_child() {
-                    page.child_focus(gtk::DirectionType::TabForward);
-                }
-            });
-        });
-    }
     // Keep the context alive as long as the window.
     window.connect_destroy(move |_| {
         let _ = &ctx;
@@ -518,7 +593,7 @@ fn build_page(ctx: &Rc<Ctx>, page: &form::Page) -> gtk::Widget {
             .build();
         if !group.title.is_empty() {
             let t = gtk::Label::builder()
-                .label(group.title.to_uppercase())
+                .label(group.title)
                 .xalign(0.0)
                 .margin_top(8)
                 .build();
@@ -538,20 +613,21 @@ fn build_page(ctx: &Rc<Ctx>, page: &form::Page) -> gtk::Widget {
             .selection_mode(gtk::SelectionMode::None)
             .build();
         list.add_css_class("flat");
-        for row in &group.rows {
+        if group.extra == Some(form::Extra::MicList) {
+            list.append(&extras::mic_list(ctx));
+        }
+        // The key page draws its own rows.
+        let own = group.extra == Some(form::Extra::Bindings);
+        for row in group.rows.iter().filter(|_| !own) {
             list.append(&rows::build(ctx, row));
         }
         match group.extra {
             Some(form::Extra::ModelTest) => list.append(&extras::model_test(ctx)),
-            Some(form::Extra::MicList) => {
-                list.append(&extras::mic_list(ctx));
-                list.append(&meter::row(ctx));
-            }
-            Some(form::Extra::MicMeter) => list.append(&meter::row(ctx)),
-            Some(form::Extra::Bindings) => boxed.append(&extras::bindings(ctx)),
+            Some(form::Extra::MicList | form::Extra::MicMeter) => list.append(&meter::row(ctx)),
+            Some(form::Extra::Bindings) => boxed.append(&keys::page(ctx)),
             Some(form::Extra::About) => extras::about(ctx, &list),
             Some(form::Extra::SmokePreview) => boxed.append(&paint::preview(ctx)),
-            Some(form::Extra::SelfTest) => boxed.append(&extras::self_test(ctx)),
+            Some(form::Extra::SelfTest) => boxed.append(&selftest::page(ctx)),
             Some(form::Extra::Launch) => boxed.append(&launch::editor(ctx)),
             None => {}
         }
@@ -560,20 +636,70 @@ fn build_page(ctx: &Rc<Ctx>, page: &form::Page) -> gtk::Widget {
         }
         column.append(&boxed);
     }
-    if let Some(cmd) = form::cli_hint(page) {
-        let also = gtk::Label::builder()
-            .label(format!("Same from a terminal: {cmd}"))
-            .xalign(0.0)
-            .wrap(true)
-            .selectable(true)
-            .margin_top(4)
-            .build();
-        also.add_css_class("also");
-        column.append(&also);
+    if let Some(line) = terminal_line(ctx, page.id) {
+        column.append(&line);
     }
+    let clamp = adw::Clamp::builder()
+        .maximum_size(PAGE_WIDTH)
+        .tightening_threshold(PAGE_WIDTH)
+        .child(&column)
+        .build();
     gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
-        .child(&column)
+        .child(&clamp)
         .build()
         .upcast()
+}
+
+/// Lines a menu's list up with the button's right edge, where the page's column ends.
+pub(super) fn align_list(drop: &gtk::DropDown) {
+    if let Some(list) = drop.last_child().and_downcast::<gtk::Popover>() {
+        list.set_halign(gtk::Align::End);
+    }
+}
+
+/// "In a terminal", the command in its own box, and a button that copies it.
+fn terminal_line(ctx: &Rc<Ctx>, id: &'static str) -> Option<gtk::Widget> {
+    let command = move |cfg: &parachute_config::Config| {
+        let pages = form::pages();
+        form::cli_hint(pages.iter().find(|p| p.id == id)?, cfg)
+    };
+    let first = command(&ctx.cfg.borrow())?;
+    let line = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(10)
+        .margin_top(6)
+        .build();
+    let lead = gtk::Label::new(Some("In a terminal"));
+    lead.add_css_class("also");
+    line.append(&lead);
+    let code = gtk::Label::builder()
+        .label(&first)
+        .xalign(0.0)
+        .ellipsize(gtk::pango::EllipsizeMode::End)
+        .selectable(true)
+        .build();
+    code.add_css_class("command");
+    line.append(&code);
+    let copy = gtk::Button::builder().label("Copy").build();
+    copy.add_css_class("quiet");
+    copy.set_tooltip_text(Some("Copy the command"));
+    line.append(&copy);
+    if id == "selftest" {
+        // The page shows the command of what ran last.
+        ctx.ran.replace(Some(code.clone()));
+    } else {
+        let code = code.clone();
+        ctx.on_reload(move |cfg| {
+            if let Some(now) = command(cfg) {
+                code.set_label(&now);
+            }
+        });
+    }
+    let ctx = ctx.clone();
+    copy.connect_clicked(move |b| {
+        b.clipboard().set_text(&code.label());
+        ctx.toast("Command copied");
+    });
+    Some(line.upcast())
 }

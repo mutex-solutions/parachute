@@ -150,7 +150,7 @@ pub fn smoke_area(ctx: &Rc<Ctx>, height: i32, strength: f64) -> gtk::DrawingArea
 }
 
 /// The top of the sidebar: the mark and the name.
-pub fn brand(ctx: &Rc<Ctx>) -> gtk::Widget {
+pub fn brand(ctx: &Rc<Ctx>) -> (gtk::Widget, gtk::Widget) {
     let row = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
         .spacing(10)
@@ -180,7 +180,7 @@ pub fn brand(ctx: &Rc<Ctx>) -> gtk::Widget {
     let title = gtk::Label::builder().label("Parachute").xalign(0.0).build();
     title.add_css_class("brand-title");
     row.append(&title);
-    row.upcast()
+    (row.upcast(), title.upcast())
 }
 
 /// What the preview shows, in turn.
