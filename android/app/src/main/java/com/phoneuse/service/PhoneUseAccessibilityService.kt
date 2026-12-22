@@ -26,6 +26,8 @@ class PhoneUseAccessibilityService : AccessibilityService() {
         hostSocket = dev.parachute.android.HostSocket(dev.parachute.android.AndroidHost.shared).also { it.start() }
         // Parachute's pill, edge glow and tap marks are windows of this service.
         dev.parachute.android.ui.Overlay.attach(this)
+        // The welcome steps wait for this: they come back to the front by themselves (Parachute's addition).
+        onConnected?.let { hook -> onConnected = null; runCatching { hook(this) } }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -86,5 +88,9 @@ class PhoneUseAccessibilityService : AccessibilityService() {
         @Volatile
         var instance: PhoneUseAccessibilityService? = null
             private set
+
+        /** Called once, on the main thread, the next time the service is switched on. */
+        @Volatile
+        var onConnected: ((PhoneUseAccessibilityService) -> Unit)? = null
     }
 }

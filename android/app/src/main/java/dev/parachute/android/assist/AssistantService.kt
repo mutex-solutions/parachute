@@ -81,7 +81,7 @@ class AssistantService : Service(), TaskRunner.Listener {
                 state.result.startsWith("Cancelled") -> "Cancelled" to "Nothing was changed"
                 else -> "Not done" to state.result.removePrefix("Not done.").trim()
             }
-            is UiState.Error -> "Something is missing" to state.message
+            is UiState.Error -> dev.parachute.android.app.Problems.split(state.message)
             else -> "Parachute is open" to "Tap the pill, or just talk"
         }
         val approval = (state as? UiState.Approval)?.id

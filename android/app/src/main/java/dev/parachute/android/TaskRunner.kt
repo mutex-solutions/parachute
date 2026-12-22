@@ -8,6 +8,7 @@ import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
 import dev.parachute.android.ui.UiAction
+import dev.parachute.android.app.Problems
 import dev.parachute.android.ui.UiBus
 import dev.parachute.android.ui.UiState
 import java.io.File
@@ -196,9 +197,10 @@ object TaskRunner {
         val settings = SettingsStore(app).load()
         val problem = when {
             task.isBlank() -> "Say or type a task first."
-            !settings.ready -> "Enter the model's API key and model name in Settings first."
-            com.phoneuse.service.PhoneUseAccessibilityService.instance == null ->
-                "Turn on Parachute's accessibility service first."
+            !settings.ready -> Problems.noKey.line
+            com.phoneuse.service.PhoneUseAccessibilityService.instance == null -> Problems.accessOff.line
+            // Said at once, not after the model call has timed out.
+            !Problems.online(app) -> Problems.noNetwork.line
             else -> null
         }
         wireUi()
@@ -255,7 +257,10 @@ object TaskRunner {
         val endAt = SystemClock.uptimeMillis()
         val outcome = reply.optJSONObject("outcome")
         val ok = outcome?.optBoolean("ok") == true
-        val summary = outcome?.optString("summary")?.takeIf { it.isNotBlank() } ?: reply.optString("error", "no result")
+        val raw = outcome?.optString("summary")?.takeIf { it.isNotBlank() } ?: reply.optString("error", "no result")
+        // The engine's or the provider's error ("model call failed: HTTP 401: {…}") becomes a plain sentence with what to do.
+        val summary = if (!stopped && (outcome == null || (!ok && Problems.technical(raw)))) Problems.of(raw).line.also { line("error: ${raw.take(300)}") } else raw
+        val failed = summary !== raw
         val spoken = when {
             stopped -> "Stopped."
             ok -> "Done. ${summary.take(160)}"
@@ -269,7 +274,7 @@ object TaskRunner {
             UiBus.publish(
                 when {
                     stopped -> UiState.Done(false, STOPPED)
-                    outcome == null -> UiState.Error(summary.take(200))
+                    failed -> UiState.Error(summary.take(200))
                     !ok && refusal != null && summary.contains("did not approve") -> UiState.Done(false, "Not done. $refusal")
                     // The core's summary is often just the last plan sentence again; then the result is "Done" and the task.
                     ok && same(summary, lastPlan) -> UiState.Done(true, "Done. ${title.take(120)}")

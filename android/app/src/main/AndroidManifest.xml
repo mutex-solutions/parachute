@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- To say "No internet connection" at once instead of after a timeout. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- The mic button. Asked for when it is first tapped. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <!-- The running-task notification with its Stop action, and the result. -->

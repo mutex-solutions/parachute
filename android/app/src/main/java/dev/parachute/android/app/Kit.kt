@@ -137,18 +137,56 @@ object Kit {
         setOnClickListener { onClick() }
     }
 
-    /** The primary button: a filled pill in on_surface with the text in the background colour (spec §6.3). */
+    /** The primary button: a filled pill in the palette's primary colour (Material 3 "filled button"). */
     fun filledButton(c: Context, s: String, icon: Int? = null, onClick: () -> Unit) =
-        button(c, s, col(c, R.color.on_surface), col(c, R.color.bg), icon, onClick)
+        button(c, s, col(c, R.color.primary), col(c, R.color.on_primary), icon, onClick)
 
-    /** A compact pill for the end of a row, in on_surface like the primary button. */
-    fun smallButton(c: Context, s: String, onClick: () -> Unit) =
-        button(c, s, col(c, R.color.on_surface), col(c, R.color.bg), null, onClick).apply {
-            minHeight = dp(c, 36)
+    /**
+     * A compact pill for the end of a row. [primary]: the one step to take next (filled); the others are tonal, so
+     * a screen has one loud button at a time.
+     */
+    fun smallButton(c: Context, s: String, primary: Boolean = true, onClick: () -> Unit): TextView {
+        val bg = col(c, if (primary) R.color.primary else R.color.surface_high)
+        val fg = col(c, if (primary) R.color.on_primary else R.color.on_surface)
+        return button(c, s, bg, fg, null, onClick).apply {
+            minHeight = dp(c, 40)
             textSize = 14f
             setPadding(dp(c, 16), 0, dp(c, 16), 0)
-            background = pressable(c, col(c, R.color.on_surface), 18, col(c, R.color.bg))
+            background = pressable(c, bg, 20, fg)
         }
+    }
+
+    /**
+     * The result of a check as a tinted row: an icon and one or two plain sentences. Hidden until [show] is called.
+     * Green when it worked, amber for "do this first", red with the reason and what to do when it failed.
+     */
+    class Status(c: Context) {
+        private val icon = icon(c, R.drawable.ic_l_ok, R.color.ok, 20)
+        private val text = text(c, "", 14f, R.color.on_surface)
+        val view: LinearLayout = row(c) {
+            visibility = View.GONE
+            minimumHeight = dp(c, 48)
+            setPadding(dp(c, 14), dp(c, 10), dp(c, 14), dp(c, 10))
+            addView(icon, lp(dp(c, 20), dp(c, 20)))
+            addView(text, lp(0, WRAP, 1f, start = dp(c, 12)))
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        }
+
+        fun show(message: CharSequence, tone: Int, drawable: Int) {
+            val c = view.context
+            text.text = message
+            view.visibility = View.VISIBLE
+            view.background = round(alpha(col(c, tone), 0.14f), dp(c, 16).toFloat())
+            icon.setImageResource(drawable)
+            icon.imageTintList = ColorStateList.valueOf(col(c, tone))
+        }
+
+        fun working(message: CharSequence) = show(message, R.color.on_surface_variant, R.drawable.ic_l_pulse)
+        fun ok(message: CharSequence) = show(message, R.color.ok, R.drawable.ic_l_ok)
+        fun warn(message: CharSequence) = show(message, R.color.warn, R.drawable.ic_l_alert)
+        fun bad(message: CharSequence) = show(message, R.color.bad, R.drawable.ic_l_fail)
+        fun hide() { view.visibility = View.GONE }
+    }
 
     fun tonalButton(c: Context, s: String, icon: Int? = null, onClick: () -> Unit) =
         button(c, s, col(c, R.color.surface_high), col(c, R.color.on_surface), icon, onClick)
@@ -159,7 +197,7 @@ object Kit {
     fun enable(v: View, on: Boolean) { v.isEnabled = on; v.alpha = if (on) 1f else 0.38f }
 
     /** A Material outlined text field: the label sits inside the outline, above the value. */
-    fun field(parent: LinearLayout, labelText: String, value: String, hint: String, secret: Boolean = false, helper: String? = null): EditText {
+    fun field(parent: LinearLayout, labelText: String, value: String, hint: String, secret: Boolean = false, helper: String? = null, trailing: View? = null): EditText {
         val c = parent.context
         val e = EditText(c).apply {
             setText(value)
@@ -175,11 +213,13 @@ object Kit {
             setPadding(0, dp(c, 2), 0, 0)
         }
         val label = text(c, labelText, 12f, R.color.primary)
-        val box = column(c) {
-            setPadding(dp(c, 16), dp(c, 8), dp(c, 16), dp(c, 8))
+        val inner = column(c) { addView(label); addView(e) }
+        // [trailing] (a "Paste" button) sits inside the outline, at the end.
+        val box = row(c) {
+            setPadding(dp(c, 16), dp(c, 8), dp(c, if (trailing != null) 8 else 16), dp(c, 8))
             minimumHeight = dp(c, 56)
-            addView(label)
-            addView(e)
+            addView(inner, lp(0, WRAP, 1f))
+            if (trailing != null) addView(trailing, lp(WRAP, WRAP, start = dp(c, 8)))
             setOnClickListener { e.requestFocus() }
         }
         fun outline(focused: Boolean) {
