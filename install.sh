@@ -360,7 +360,7 @@ fi
 chmod 755 "$STAGE/parachute"
 if ! shown=$("$STAGE/parachute" --version 2>&1); then
     fail "the binary does not run here: $shown
-Release builds need glibc 2.35 or newer and libasound.so.2 (alsa-lib). Try: install.sh --from-source"
+Release builds need glibc 2.39 or newer and libasound.so.2 (alsa-lib). Try: install.sh --from-source"
 fi
 mv -f "$STAGE/parachute" "$BIN_DIR/parachute"
 ok "installed $BIN_DIR/parachute ($shown)"
