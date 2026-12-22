@@ -206,14 +206,18 @@ fn fill_shortcuts(list: &gtk::Box, cfg: &parachute_config::Config) -> usize {
             .hexpand(true)
             .valign(gtk::Align::Center)
             .build();
-        let title = gtk::Label::builder().label(s.title).xalign(0.0).build();
+        let title = gtk::Label::builder()
+            .label(s.title)
+            .xalign(0.0)
+            .wrap(true)
+            .build();
         title.add_css_class("krow-title");
         text.append(&title);
         let when = match s.key {
             Some(key) => format!("{key} · {}", s.when),
             None => s.when.to_string(),
         };
-        let when = gtk::Label::builder().label(&when).xalign(0.0).build();
+        let when = gtk::Label::builder().label(&when).xalign(0.0).wrap(true).build();
         when.add_css_class("check-detail");
         text.append(&when);
         line.append(&text);
