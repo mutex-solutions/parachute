@@ -43,7 +43,7 @@ Parachute is not affiliated with OpenAI. Skydive is OpenAI's product; the compar
 curl -fsSL https://raw.githubusercontent.com/mutex-solutions/parachute/main/install.sh | sh
 ```
 
-The installer downloads the latest release, checks its SHA256, and puts `parachute` in `~/.local/bin`. It creates `~/.config/parachute/env` for your keys (private, never overwritten) and the `parachute-listen` wrapper for key bindings. It then offers, and asks before each one: installing missing packages (`tmux`, `at-spi2-core`, `alsa-lib`; on Omarchy with `omarchy-pkg-add`), giving your user access to `/dev/uinput` (needed to press keys on Hyprland; one udev rule and a group, with sudo), and adding the voice keys to your Hyprland config (it shows the diff first; the keys live in a file of their own). Every root command is printed before it runs.
+The installer downloads the latest release, checks its SHA256, and puts `parachute` in `~/.local/bin`. It creates `~/.config/parachute/env` for your keys (private, never overwritten) and the `parachute-listen` wrapper for key bindings. It then offers, and asks before each one: installing missing packages (`tmux`, `at-spi2-core`, `alsa-lib`; on Omarchy with `omarchy-pkg-add`), giving your user access to `/dev/uinput` (needed to press keys on Hyprland; one udev rule and a group, with sudo), adding the key bindings to your Hyprland config (`SUPER + ALT + P` opens and closes the assistant, `SUPER + ALT + ESCAPE` stops it; it shows the diff first, and the keys live in a file of their own), and adding Parachute's item to the top bar. These two are `parachute setup bindings` and `parachute setup bar`; `--uninstall` takes them out again. Every root command is printed before it runs.
 
 | Option | Does |
 |---|---|
@@ -51,7 +51,7 @@ The installer downloads the latest release, checks its SHA256, and puts `parachu
 | `--version v0.1.0` | Install that release. |
 | `--from-source` | Build with `cargo` instead of downloading. |
 | `--uninstall` | Remove what the installer added. Your settings stay; add `--purge` to remove them too. |
-| `--no-packages`, `--no-uinput`, `--no-bindings` | Skip that part. |
+| `--no-packages`, `--no-uinput`, `--no-bindings` | Skip that part (`--no-bindings`: the keys and the bar item). |
 
 Pass options after `sh -s --`, for example `curl -fsSL .../install.sh | sh -s -- --uninstall`.
 

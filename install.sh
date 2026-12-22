@@ -174,6 +174,14 @@ remove_include() { # remove_include file pattern
 
 uninstall() {
     step 'Removing Parachute'
+    # What `parachute setup` put into the desktop config, while the command is still there.
+    if [ -x "$BIN_DIR/parachute" ] && "$BIN_DIR/parachute" setup status >/dev/null 2>&1; then
+        for what in bindings bar; do
+            if "$BIN_DIR/parachute" setup "$what" --remove --yes </dev/null >/dev/null 2>&1; then
+                ok "took out: parachute setup $what"
+            fi
+        done
+    fi
     for f in "$BIN_DIR/parachute" "$BIN_DIR/parachute-settings" "$BIN_DIR/parachute-listen"; do
         if [ -e "$f" ]; then
             rm -f "$f"
@@ -608,17 +616,66 @@ add_bindings() { # add_bindings ours user_file include_line reload_hint
     rm -f "$new"
 }
 
-step 'Voice key bindings'
-KEYS='SUPER + ALT + P (hold to talk) and SUPER + SHIFT + ALT + P (toggle)'
-if [ "$DO_BINDINGS" = 0 ]; then
-    note 'skipped (--no-bindings); docs/omarchy.md has the lines to add yourself'
-elif [ -f "$HYPR_DIR/bindings.lua" ] && is_omarchy; then
-    say "  Omarchy: $KEYS."
-    if [ ! -e "$HYPR_DIR/parachute.lua" ] && have hyprctl && hyprctl binds 2>/dev/null | grep -A6 'modmask: 72$' | grep -q 'key: P$'; then
-        warn "SUPER + ALT + P is already bound here; edit $HYPR_DIR/parachute.lua to pick another key"
+# `parachute setup` (0.2.0 and newer) writes the assistant's keys and the bar item, and
+# takes them out again. Older releases only have the voice keys below.
+has_setup() { "$BIN_DIR/parachute" setup status >/dev/null 2>&1; }
+
+# setup_part what question: show what `parachute setup WHAT` would change, ask, do it.
+# The command reads no answer itself here: stdin is the script when piped from curl.
+setup_part() {
+    what=$1
+    if ! plan=$("$BIN_DIR/parachute" setup "$what" --dry-run </dev/null 2>&1); then
+        note "not set up: $(printf '%s' "$plan" | tail -n 1). Try later: parachute setup $what"
+        return 0
     fi
-    add_bindings "$HYPR_DIR/parachute.lua" "$HYPR_DIR/bindings.lua" 'pcall(require, "hypr.parachute")' \
-        "-- Parachute voice keys (added by Parachute's install.sh; the keys are in parachute.lua)" <<EOF
+    if ! printf '%s\n' "$plan" | grep -q '^+++ '; then
+        ok "already set up (parachute setup $what)"
+        return 0
+    fi
+    if [ "$what" = bindings ]; then
+        printf '%s\n' "$plan" | grep -v 'dry run, nothing written' | sed 's/^/    /'
+    else
+        say '  Files that change (the full diff: parachute setup bar --dry-run):'
+        printf '%s\n' "$plan" | sed -n 's/^+++ /    /p'
+    fi
+    if ask "$2"; then
+        if "$BIN_DIR/parachute" setup "$what" --yes </dev/null >/dev/null 2>&1; then
+            ok "done. Undo with: parachute setup $what --remove"
+            remember "setup_$what" 1
+        else
+            warn "parachute setup $what failed; run it yourself to see why"
+        fi
+    else
+        note "not changed. Later: parachute setup $what"
+    fi
+}
+
+if [ "$DO_BINDINGS" = 0 ]; then
+    step 'Key bindings and the bar item'
+    note 'skipped (--no-bindings). Later: parachute setup bindings, parachute setup bar'
+elif has_setup; then
+    step 'Key bindings'
+    say '  SUPER + ALT + P opens and closes the assistant (the pill at the top of the screen);'
+    say '  SUPER + ALT + ESCAPE stops its work. Change them in Settings or with parachute config set keys.toggle.'
+    # The voice keys of an older install load the same file a second time: take them out first.
+    remove_include "$HYPR_DIR/bindings.lua" 'hypr[.]parachute|Parachute voice keys [(]added by'
+    remove_include "$HYPR_DIR/hyprland.conf" 'hypr/parachute[.]conf|Parachute voice keys [(]added by'
+    setup_part bindings 'Add these key bindings?'
+    step 'Bar item'
+    say "  Parachute's mark in the top bar shows what it is doing. Left click: Settings. Right click: menu."
+    setup_part bar 'Add the bar item?'
+else
+    step 'Voice key bindings'
+    KEYS='SUPER + ALT + P (hold to talk) and SUPER + SHIFT + ALT + P (toggle)'
+    if [ "$DO_BINDINGS" = 0 ]; then
+        note 'skipped (--no-bindings); docs/omarchy.md has the lines to add yourself'
+    elif [ -f "$HYPR_DIR/bindings.lua" ] && is_omarchy; then
+        say "  Omarchy: $KEYS."
+        if [ ! -e "$HYPR_DIR/parachute.lua" ] && have hyprctl && hyprctl binds 2>/dev/null | grep -A6 'modmask: 72$' | grep -q 'key: P$'; then
+            warn "SUPER + ALT + P is already bound here; edit $HYPR_DIR/parachute.lua to pick another key"
+        fi
+        add_bindings "$HYPR_DIR/parachute.lua" "$HYPR_DIR/bindings.lua" 'pcall(require, "hypr.parachute")' \
+            "-- Parachute voice keys (added by Parachute's install.sh; the keys are in parachute.lua)" <<EOF
 -- Parachute voice keys. Written by Parachute's install.sh; edit freely.
 -- Loaded from bindings.lua with: pcall(require, "hypr.parachute")
 local listen = "$WRAPPER"
@@ -630,10 +687,10 @@ o.bind_hold("SUPER + ALT + P", "Talk to Parachute (hold)", listen .. " --once --
 -- Press once to talk; it stops by itself when you stop talking, or press again.
 o.bind("SUPER + SHIFT + ALT + P", "Talk to Parachute (toggle)", listen .. " --once")
 EOF
-elif [ -f "$HYPR_DIR/hyprland.conf" ]; then
-    say "  Hyprland: $KEYS."
-    add_bindings "$HYPR_DIR/parachute.conf" "$HYPR_DIR/hyprland.conf" "source = $HYPR_DIR/parachute.conf" \
-        "# Parachute voice keys (added by Parachute's install.sh; the keys are in parachute.conf)" <<EOF
+    elif [ -f "$HYPR_DIR/hyprland.conf" ]; then
+        say "  Hyprland: $KEYS."
+        add_bindings "$HYPR_DIR/parachute.conf" "$HYPR_DIR/hyprland.conf" "source = $HYPR_DIR/parachute.conf" \
+            "# Parachute voice keys (added by Parachute's install.sh; the keys are in parachute.conf)" <<EOF
 # Parachute voice keys. Written by Parachute's install.sh; edit freely.
 # Hold to talk; \`bindr\` runs on release.
 bind  = SUPER ALT, P, exec, $WRAPPER --once --hold
@@ -641,8 +698,9 @@ bindr = SUPER ALT, P, exec, $WRAPPER --stop
 # Press once to talk; it stops by itself when you stop talking, or press again.
 bind  = SUPER SHIFT ALT, P, exec, $WRAPPER --once
 EOF
-else
-    note 'no Hyprland config found; bind a key of your desktop to: parachute-listen --once'
+    else
+        note 'no Hyprland config found; bind a key of your desktop to: parachute-listen --once'
+    fi
 fi
 
 # ------------------------------------------------------------------ finish
@@ -652,8 +710,10 @@ step 'Checking the setup (parachute doctor)'
 
 say
 say 'Parachute is installed. Next:'
-say "  1. Put your model key in $ENV_FILE"
+say '  1. parachute settings   enter your model (endpoint, name, key) and, to talk to it, a speech server'
+say "                          (or: parachute config set model.name ... ; the older $ENV_FILE works too)"
 say '  2. parachute doctor     check the setup again'
 say '  3. parachute demo       watch it act on this desktop, with no model'
-say '  4. parachute run "Open the Files app and go to the Downloads folder."'
+say '  4. parachute run --ui "Open the Files app and go to the Downloads folder."'
+say '  5. SUPER + ALT + P      open the assistant and say the task (needs a speech server or an ElevenLabs key)'
 say "Remove it again with: curl -fsSL https://raw.githubusercontent.com/${REPO#https://github.com/}/main/install.sh | sh -s -- --uninstall"
