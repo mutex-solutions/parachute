@@ -86,6 +86,19 @@ object Problems {
         "The provider has a problem right now", "Could not reach the model", "The model took too long to answer", "It did not work",
     )
 
+    /** What a tap on the pill's problem [line] does, in its last words; null when the line is not one of ours. */
+    fun tapHint(line: String): String? = when {
+        !isLine(line) -> null
+        toModel.any { line.startsWith("$it. ") } || line.startsWith("${accessOff.title}. ") -> "Tap to fix it."
+        else -> "Tap to ask again."
+    }
+
+    /** Titles whose fix is on the Model page of Settings. */
+    val toModel = listOf(
+        "No AI key yet", "The key was refused", "The provider does not know this model", "This address is not secure",
+        "The provider said no for now", "Could not reach the model",
+    )
+
     /** True for an error text of the engine or the provider, as opposed to a task's own result sentence. */
     fun technical(text: String): Boolean = text.lowercase().let { "model call failed" in it || "the core failed" in it || status.containsMatchIn(it) }
 
