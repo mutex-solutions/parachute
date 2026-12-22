@@ -216,6 +216,24 @@ window.parachute .sidebar-pane {{ background-color: {bg}; border-right: 1px soli
 .parachute switch:checked > slider {{ background-color: {accent}; }}
 .parachute .result-ok-text {{ color: {green}; }}
 
+/* Setup: one screen, the test button always in view. */
+.parachute .setup-section {{ border-bottom: 1px solid {hairline}; padding-bottom: 14px; }}
+.parachute .setup-section:last-child {{ border-bottom: none; padding-bottom: 0; }}
+.parachute .field-title {{ color: {title}; font-weight: 600; }}
+.parachute .field-hint {{ color: {fg2}; font-size: 12px; }}
+.parachute .field-hint.bad, .parachute .result-line.bad {{ color: {red}; }}
+.parachute .result-line {{ color: {fg2}; font-weight: 600; }}
+.parachute .result-line.ok {{ color: {green}; }}
+.parachute .test-bar {{ border-top: 1px solid {hairline}; padding: 12px 32px; }}
+.parachute menubutton > button {{ background-color: {fill}; border: 1px solid {hairline}; min-height: 36px; min-width: 36px; padding: 0; color: {fg}; }}
+.parachute .linked > entry {{ border-top-right-radius: 0; border-bottom-right-radius: 0; border-right: none; }}
+.parachute .linked > menubutton > button {{ border-top-left-radius: 0; border-bottom-left-radius: 0; }}
+.parachute .models {{ background: transparent; }}
+.parachute .models > row {{ padding: 7px 10px; border-radius: {control}px; }}
+.parachute .models > row label {{ font-size: 13px; }}
+.parachute .models > row label.current {{ color: {accent_text}; font-weight: 700; }}
+.parachute .models > row:hover {{ background-color: {fill_hover}; }}
+
 /* Look preview, self-test */
 .parachute .hero {{ border-radius: {card}px; border: 1px solid {hairline}; }}
 .parachute .console {{ background-color: {console}; border: 1px solid {hairline}; border-radius: {card}px; }}

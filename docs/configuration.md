@@ -81,7 +81,24 @@ Changes apply the next time a `parachute` command starts. An assistant that is a
 open keeps its values until you close and open it. Key bindings are the exception: after a
 change in `[keys]`, run `parachute setup bindings`.
 
-The Settings window (`parachute settings`) edits the same two files.
+The Settings window (`parachute settings`) edits the same two files. Its first page, "Set up
+Parachute", has the keys most people need: the model, voice in, voice out and the TypeSafe
+Jev key. `parachute setup check` tries them: one tiny request to each service that is set
+up, and a line per section saying that it works or what to fix.
+
+### Speech without any setting
+
+When no speech server and no ElevenLabs key is set, Parachute uses what is on the computer:
+
+- **Voice in:** the dictation tool chosen in Omarchy (Setup > Defaults > Dictation), else
+  another installed one: `voxtype`, `hex`, `superwhisper`. Parachute records the request
+  itself and hands the tool a WAV file. Voxtype and Hex run on the computer. Superwhisper
+  uses the model chosen in its own settings, which may be in the cloud, and lists requests
+  in its history.
+- **Voice out:** `piper` (with a voice in `~/.local/share/piper` or `piper-voices`), else
+  `espeak-ng`, else `spd-say`. With none of them, answers are shown and not spoken.
+
+`voice.stt_command` and `voice.tts_command` name another tool or any command of yours.
 
 ## Every key
 

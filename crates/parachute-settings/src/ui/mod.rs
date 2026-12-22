@@ -6,6 +6,7 @@ mod launch;
 mod meter;
 mod paint;
 mod rows;
+mod setup;
 
 use crate::{css, form};
 use adw::prelude::*;
@@ -56,6 +57,16 @@ impl Ctx {
     /// Store a value and save. An empty value removes the key. Returns false (and says
     /// why in a toast) when the value does not fit.
     pub fn set(&self, path: &str, value: &str) -> bool {
+        let changed = self.cfg.borrow().file_value(path).as_deref().unwrap_or("") != value.trim();
+        let ok = self.store(path, value);
+        if ok && changed && !self.loading.get() {
+            self.toast("Saved");
+        }
+        ok
+    }
+
+    /// `set` without the word "Saved", for a page that says so itself.
+    pub fn store(&self, path: &str, value: &str) -> bool {
         if self.loading.get() {
             return true;
         }
@@ -74,7 +85,6 @@ impl Ctx {
         match result {
             Ok(()) => {
                 self.seen.set(parachute_config::stamp(&self.cfg.borrow().paths));
-                self.toast("Saved");
                 if path.starts_with("look.") {
                     self.retheme();
                 }
@@ -413,7 +423,7 @@ fn build(
         .application(app)
         .title("Parachute Settings")
         .default_width(940)
-        .default_height(690)
+        .default_height(760)
         .width_request(680)
         .height_request(480)
         .content(&toasts)
@@ -487,6 +497,9 @@ fn build(
 
 /// One page: the title, a muted sentence, then flat rows separated by hairlines.
 fn build_page(ctx: &Rc<Ctx>, page: &form::Page) -> gtk::Widget {
+    if page.id == "setup" {
+        return setup::page(ctx);
+    }
     let column = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(18)
@@ -542,7 +555,6 @@ fn build_page(ctx: &Rc<Ctx>, page: &form::Page) -> gtk::Widget {
             list.append(&rows::build(ctx, row));
         }
         match group.extra {
-            Some(form::Extra::ModelTest) => list.append(&extras::model_test(ctx)),
             Some(form::Extra::MicList) => {
                 list.append(&extras::mic_list(ctx));
                 list.append(&meter::row(ctx));

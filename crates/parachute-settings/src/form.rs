@@ -28,8 +28,6 @@ pub struct Row {
 /// Something on a page that is not a plain setting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Extra {
-    /// "Test connection": asks the endpoint for its model list (no tokens).
-    ModelTest,
     /// Pick the microphone from the ones `parachute listen --list-mics` finds.
     MicList,
     /// A live level meter of the default microphone.
@@ -111,41 +109,29 @@ fn page(
     }
 }
 
-/// The pages, in sidebar order. Every schema key appears exactly once; API keys sit next to
-/// the service they belong to instead of on a page of their own. A key added to the schema
+/// The pages, in sidebar order. Every schema key appears exactly once: the ones a new user
+/// needs on the Setup page (built by `ui::setup`), the rest here. A key added to the schema
 /// later shows up at the end of its section's page without a change here.
 pub fn pages() -> Vec<Page> {
     let mut pages = vec![
+        page("setup", "Setup", "setup", crate::setup::HELP, vec![]),
         page(
             "model",
             "Model",
             "model",
-            "Parachute runs its own inference: the model that plans the work, and where it is served. Keys are stored in secrets.toml (0600).",
-            vec![
-                group(
-                    "",
-                    "",
-                    &[
-                        "model.provider",
-                        "model.base_url",
-                        "model.name",
-                        "secrets.api_key",
-                    ],
-                    Some(Extra::ModelTest),
-                ),
-                group(
-                    "Behaviour",
-                    "",
-                    &[
-                        "assistant.plan_check",
-                        "model.max_turns",
-                        "model.stream",
-                        "model.prewarm",
-                        "model.target_maps",
-                    ],
-                    None,
-                ),
-            ],
+            "How the model works on a task. Which model, its address and its key are on the Setup page.",
+            vec![group(
+                "",
+                "",
+                &[
+                    "assistant.plan_check",
+                    "model.max_turns",
+                    "model.stream",
+                    "model.prewarm",
+                    "model.target_maps",
+                ],
+                None,
+            )],
         ),
         page(
             "checker",
@@ -154,12 +140,7 @@ pub fn pages() -> Vec<Page> {
             section_help("checker"),
             vec![
                 group("", "", &["checker.model", "checker.early_check"], None),
-                group(
-                    "TypeSafe Jev",
-                    "",
-                    &["checker.jev", "checker.jev_model", "secrets.typesafe_api_key"],
-                    None,
-                ),
+                group("TypeSafe Jev", "", &["checker.jev", "checker.jev_model"], None),
             ],
         ),
         page(
@@ -173,7 +154,7 @@ pub fn pages() -> Vec<Page> {
                     "Speech to text",
                     "",
                     &[
-                        "voice.stt",
+                        "voice.stt_command",
                         "voice.stt_model",
                         "voice.stt_language",
                         "voice.stt_early",
@@ -184,23 +165,14 @@ pub fn pages() -> Vec<Page> {
                     "Text to speech",
                     "",
                     &[
-                        "voice.tts",
+                        "voice.tts_command",
                         "voice.tts_model",
                         "voice.tts_voice",
                         "voice.tts_rate",
                     ],
                     None,
                 ),
-                group(
-                    "Servers and keys",
-                    "",
-                    &[
-                        "voice.speech_base_url",
-                        "secrets.speech_api_key",
-                        "secrets.elevenlabs_api_key",
-                    ],
-                    None,
-                ),
+                group("Speech server", "", &["secrets.speech_api_key"], None),
             ],
         ),
         page(
@@ -303,6 +275,9 @@ pub fn pages() -> Vec<Page> {
     ];
     // Keys the lists above do not name yet.
     for key in schema::KEYS {
+        if crate::setup::KEYS.contains(&key.path) {
+            continue;
+        }
         if pages
             .iter()
             .flat_map(|p| &p.groups)
@@ -371,6 +346,7 @@ pub fn short(path: &std::path::Path) -> String {
 /// The command for the "Same from a terminal: ..." line at the foot of a page.
 pub fn cli_hint(page: &Page) -> Option<String> {
     match page.id {
+        "setup" => return Some("parachute setup check".into()),
         "selftest" => return Some("parachute demo (the self-test) · parachute doctor (the setup)".into()),
         "about" => return Some("parachute --help".into()),
         "launch" => return Some("parachute config path".into()),
@@ -419,11 +395,11 @@ pub fn plain(help: &str) -> String {
 /// The greyed hint inside an empty field.
 pub fn placeholder(key: &Key) -> String {
     if key.section() == "turn" && key.default.is_empty() {
-        "from preset".into()
+        "From preset".into()
     } else if !key.default.is_empty() {
         key.default.to_string()
     } else if key.is_secret() {
-        "not set".into()
+        "Paste your key".into()
     } else {
         format!("e.g. {}", key.example)
     }
@@ -466,7 +442,8 @@ mod tests {
                 .flat_map(|p| &p.groups)
                 .flat_map(|g| &g.rows)
                 .filter(|r| r.key.path == key.path)
-                .count();
+                .count()
+                + usize::from(crate::setup::KEYS.contains(&key.path));
             assert_eq!(n, 1, "{} appears {n} times", key.path);
         }
     }
@@ -494,10 +471,13 @@ mod tests {
     fn hints() {
         assert_eq!(
             placeholder(schema::key("turn.silence_ms").unwrap()),
-            "from preset"
+            "From preset"
         );
         assert_eq!(placeholder(schema::key("model.max_turns").unwrap()), "12");
-        assert_eq!(placeholder(schema::key("secrets.api_key").unwrap()), "not set");
+        assert_eq!(
+            placeholder(schema::key("secrets.api_key").unwrap()),
+            "Paste your key"
+        );
         assert_eq!(preset_summary("fast"), "400 ms of silence (250–1000 ms)");
         assert_eq!(plain("`auto` picks"), "auto picks");
         let home = std::path::Path::new("/home/me");
@@ -512,10 +492,7 @@ mod tests {
         );
         assert_eq!(subtitle(schema::key("model.provider").unwrap()), "model.provider");
         let pages = pages();
-        assert_eq!(
-            cli_hint(&pages[0]).as_deref(),
-            Some("parachute config set model.provider openai")
-        );
+        assert_eq!(cli_hint(&pages[0]).as_deref(), Some("parachute setup check"));
         assert_eq!(
             cli_hint(pages.last().unwrap()).as_deref(),
             Some("parachute --help")

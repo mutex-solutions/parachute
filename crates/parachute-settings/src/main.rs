@@ -4,7 +4,7 @@
 //! `config.toml` and `secrets.toml` as `parachute config set`, saves on every change and
 //! picks up edits made elsewhere.
 //!
-//! Options: `--page ID` opens a page (model, checker, assistant, voice, turn, keys, look,
+//! Options: `--page ID` opens a page (setup, model, checker, assistant, voice, turn, keys, look,
 //! launch, advanced, selftest, about); `--self-test` opens the Self-test page and runs it at
 //! once; `--print-css` prints the generated stylesheet.
 
@@ -14,6 +14,7 @@ mod css;
 mod form;
 mod probe;
 mod report;
+mod setup;
 #[cfg(feature = "gui")]
 mod ui;
 
@@ -50,7 +51,7 @@ fn run(page: Option<String>, self_test: bool) -> std::process::ExitCode {
 #[cfg(not(feature = "gui"))]
 fn run(_page: Option<String>, _self_test: bool) -> std::process::ExitCode {
     // Keep the GTK-free modules "used" in this build.
-    let _ = (form::pages().len(), probe::plan_from("", "", "", "").url.len());
+    let _ = (form::pages().len(), probe::run as fn(&_) -> _);
     eprintln!(
         "parachute-settings was built without the gui feature.\n\
          Build it with: cargo build --release -p parachute-settings --features gui\n\

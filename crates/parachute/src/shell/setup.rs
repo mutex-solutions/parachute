@@ -573,7 +573,7 @@ pub fn bindings_lua(toggle: &str, hold: &str, stop: &str, exe: &str) -> String {
          if o.window then\n  \
          o.window(\"^dev\\\\.parachute\\\\.Settings$\", { float = true })\n  \
          o.window(\"^dev\\\\.parachute\\\\.Settings$\", { center = true })\n  \
-         o.window(\"^dev\\\\.parachute\\\\.Settings$\", { size = { 940, 690 } })\nend\n",
+         o.window(\"^dev\\\\.parachute\\\\.Settings$\", { size = { 940, 760 } })\nend\n",
     );
     out
 }
@@ -608,7 +608,7 @@ pub fn bindings_conf(toggle: &str, hold: &str, stop: &str, exe: &str) -> String 
         ));
     }
     out.push_str(
-        "windowrule = float on, center on, size 940 690, match:class ^dev\\.parachute\\.Settings$\n",
+        "windowrule = float on, center on, size 940 760, match:class ^dev\\.parachute\\.Settings$\n",
     );
     out
 }

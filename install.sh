@@ -419,7 +419,7 @@ else
 EOF
     )
     chmod 600 "$ENV_FILE"
-    ok "created $ENV_FILE (private, 0600): put your model key in it"
+    ok "created $ENV_FILE (private, 0600): or use: parachute settings"
 fi
 
 WRAPPER=$BIN_DIR/parachute-listen
@@ -710,10 +710,10 @@ step 'Checking the setup (parachute doctor)'
 
 say
 say 'Parachute is installed. Next:'
-say '  1. parachute settings   enter your model (endpoint, name, key) and, to talk to it, a speech server'
+say '  1. parachute settings   paste your model key, then press "Save and test"'
 say "                          (or: parachute config set model.name ... ; the older $ENV_FILE works too)"
 say '  2. parachute doctor     check the setup again'
 say '  3. parachute demo       watch it act on this desktop, with no model'
 say '  4. parachute run --ui "Open the Files app and go to the Downloads folder."'
-say '  5. SUPER + ALT + P      open the assistant and say the task (needs a speech server or an ElevenLabs key)'
+say '  5. SUPER + ALT + P      open the assistant and say the task (uses your dictation tool, a speech server or ElevenLabs)'
 say "Remove it again with: curl -fsSL https://raw.githubusercontent.com/${REPO#https://github.com/}/main/install.sh | sh -s -- --uninstall"
