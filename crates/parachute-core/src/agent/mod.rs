@@ -327,6 +327,9 @@ pub fn run_task<P: Platform + ?Sized>(
         tin += reply.input_tokens;
         tout += reply.output_tokens;
         let streamed_steps = live.ran.len();
+        if opts.verbose {
+            log(&format!("--- turn {} reply ---\n{}", turn + 1, reply.text.trim()));
+        }
         let answer = extract_json(&reply.text);
         // The early check is due before anything of this reply runs, including a "done".
         let wants_gate = live.gate.is_some()

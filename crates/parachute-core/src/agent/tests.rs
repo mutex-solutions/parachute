@@ -365,3 +365,32 @@ fn the_outcome_says_why_the_run_ended() {
         "front ends read it as snake_case"
     );
 }
+
+#[test]
+fn verbose_runs_log_the_planner_reply() {
+    let effects = Rc::new(Cell::new(0));
+    let model = Scripted {
+        reply: reply(KEY),
+        later: RefCell::new(Vec::new()),
+        cut: None,
+        effects: effects.clone(),
+        seen: RefCell::new(Vec::new()),
+    };
+    let opts = Options {
+        max_turns: 1,
+        verbose: true,
+        ..Options::default()
+    };
+    let mut lines = Vec::new();
+    run_task(
+        &mut Phone::new(effects),
+        &model,
+        &mut Offline,
+        &mut AllowAll,
+        "t",
+        &opts,
+        &mut |l| lines.push(l.to_string()),
+    );
+    let logged = lines.iter().find(|l| l.starts_with("--- turn 1 reply ---"));
+    assert!(logged.is_some_and(|l| l.contains(KEY)), "{lines:?}");
+}
