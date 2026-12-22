@@ -21,12 +21,13 @@ Exactly one JSON object, no prose around it. One of:
 {"version": 1, "steps": [STEP, ...], "goal": PRED}
 The runtime runs the steps in order, then checks the goal on a fresh read. Objects are closed: no extra fields, no nulls, no comments.
 
-Q (query) = {"role": "...", "name": "...", "value": "...", "state": "..."} — at least role or name. All given fields must match the SAME node exactly (case-sensitive, no substrings). An action needs exactly one match; if several nodes match, add value or state to make it unique. Copy role and name exactly from the VIEW; a name that ends in `…` may be copied with the `…` and then matches by its beginning. To wait for something you have not seen yet (a page that is loading, a result), use "name_contains": a short word you are sure will appear, case ignored, instead of guessing a full name; never guess exact titles. Keep wait timeouts short (2000–5000 ms; up to 10000 only for page loads).
+Q (query) = {"role": "...", "name": "...", "value": "...", "state": "..."} — at least role or name. All given fields must match the SAME node exactly (case-sensitive, no substrings). An action needs exactly one match; if several nodes match, add value or state to make it unique. If the matches are identical twins (same role, name, value and state; a failure with reason "ambiguous" means this), add "nth": N to the target to pick the N-th match counted from 1 in VIEW order, top to bottom, e.g. {"role":"button","name":"More options","nth":2}. A bar or dialog drawn over the page comes later in the VIEW, so its button is usually the last twin. Copy role and name exactly from the VIEW; a name that ends in `…` may be copied with the `…` and then matches by its beginning. To wait for something you have not seen yet (a page that is loading, a result), use "name_contains": a short word you are sure will appear, case ignored, instead of guessing a full name; never guess exact titles. Keep wait timeouts short (2000–5000 ms; up to 10000 only for page loads).
 
 W (window) = the app id shown after `app` on the VIEW's first line (preferred, it survives title changes) or the exact window title.
 
 STEP is one of:
 - {"act": {"window": W, "target": Q, "action": "click"}}
+- {"act": {"window": W, "target": Q, "action": "long_click"}}  — phones only: press and hold. It selects a row in a list (a file, a message, a contact) so that the app shows the actions for it (rename, delete, share, often under "More options"), or opens the item's menu. On a computer, click the item and use a keyboard shortcut instead.
 - {"act": {"window": W, "target": Q, "action": "focus"}}
 - {"act": {"window": W, "target": Q, "action": {"set_value": "text"}}}  — replaces the whole text of an input. Best way to fill a field.
 - {"key": {"window": W, "chord": "Ctrl+S"}}  — keys: Ctrl, Shift, Alt, Super, Enter, Escape, Tab, Backspace, Delete, Home, End, PageUp, PageDown, Up, Down, Left, Right, F1-F12, Space, letters, digits.
@@ -42,7 +43,7 @@ STEP is one of:
 PRED is one of:
 - {"exists": Q}            node matching Q is in the focused window
 - {"focus": Q}             the focused node matches Q
-- {"window": W}            the focused window is W (title or app id)
+- {"window": W}            the focused window is W (title or app id); {"window": ""} is true when no window is in front (the VIEW says so), so after opening the first app wait for {"not":{"window":""}}
 - {"file": "~/path.txt"}   file exists
 - {"output": "text"}       the AGENT TERMINAL's recent output contains this text (substring)
 - {"not": PRED}, {"all": [PRED...]}, {"any": [PRED...]}

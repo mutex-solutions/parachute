@@ -60,6 +60,9 @@ pub struct AndroidPlatform<T: Transport> {
     clock: std::cell::Cell<u64>,
     screen: tree::Screen,
     ids: tree::Ids,
+    /// The field text was last put into: Enter goes to it, even when `set_value` left the
+    /// input focus elsewhere (web pages do).
+    last_filled: Option<u64>,
     /// (package, label) of every app with a launcher icon.
     apps: Vec<(String, String)>,
     /// Why the last read failed, if it did.
@@ -104,6 +107,7 @@ impl<T: Transport> AndroidPlatform<T> {
             clock: std::cell::Cell::new(0),
             screen: tree::Screen::default(),
             ids: tree::Ids::default(),
+            last_filled: None,
             apps: Vec::new(),
             read_error: None,
             log: Vec::new(),
@@ -205,6 +209,7 @@ impl<T: Transport> AndroidPlatform<T> {
     fn set_text(&mut self, id: u64, text: &str) -> Result<String, (DispatchError, String)> {
         let (mut args, _) = self.handle_args(id)?;
         args["text"] = json!(text);
+        self.last_filled = Some(id);
         self.act("set_text", args).map(|_| "ACTION_SET_TEXT".to_string())
     }
 
@@ -223,9 +228,16 @@ impl<T: Transport> AndroidPlatform<T> {
             "quicksettings" => self
                 .act("global", global("quick_settings"))
                 .map(|_| "global quick settings".into()),
-            "enter" | "return" => self
-                .act("global", global("enter"))
-                .map(|_| "keyboard action on the focused field".into()),
+            "enter" | "return" => {
+                // Setting a field's text does not always give it the input focus; without it
+                // the keyboard's action key goes nowhere, or to another field.
+                let filled = self.last_filled.filter(|id| self.screen.ui.focus != Some(*id));
+                if let Some((args, _)) = filled.and_then(|id| self.handle_args(id).ok()) {
+                    let _ = self.act("focus", args);
+                }
+                self.act("global", global("enter"))
+                    .map(|_| "keyboard action on the focused field".into())
+            }
             "backspace" => {
                 let id = self.typing_target()?;
                 let mut value = self
@@ -269,6 +281,7 @@ impl<T: Transport> AndroidPlatform<T> {
     fn run_effect(&mut self, effect: &Effect) -> Result<String, (DispatchError, String)> {
         let stale = |m: &str| (DispatchError::Stale, m.to_string());
         let mut settle = "action";
+        let enter = matches!(effect, Effect::Key { chord, .. } if matches!(chord.trim().to_ascii_lowercase().as_str(), "enter" | "return"));
         let done = match effect {
             Effect::Act { window, id, action } => {
                 if !self.screen.ui.in_window(window) {
@@ -280,6 +293,14 @@ impl<T: Transport> AndroidPlatform<T> {
                         Some("tap") => "tap (no click action)".to_string(),
                         _ => "ACTION_CLICK".to_string(),
                     }),
+                    Action::LongClick => {
+                        let mut args = args;
+                        args["long"] = json!(true);
+                        self.act("click", args).map(|v| match v["how"].as_str() {
+                            Some("tap") => "long press (no long-click action)".to_string(),
+                            _ => "ACTION_LONG_CLICK".to_string(),
+                        })
+                    }
                     Action::Focus => self.act("focus", args).map(|_| "ACTION_FOCUS".to_string()),
                     Action::SetValue(text) => self.set_text(*id, text),
                 }
@@ -331,6 +352,13 @@ impl<T: Transport> AndroidPlatform<T> {
             Ok(v) => v["how"].as_str().unwrap_or("").to_string(),
             Err(_) => String::new(),
         };
+        if enter && how.starts_with("no_change") {
+            // "ok" here would be a lie the planner builds on: a search that was never sent.
+            return Err((
+                DispatchError::Denied,
+                "Enter changed nothing on screen: this field has no keyboard action. Click the form's own button (Search, Go, Send, OK) instead".into(),
+            ));
+        }
         Ok(if how.is_empty() {
             done
         } else {

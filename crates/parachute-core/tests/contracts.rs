@@ -372,3 +372,57 @@ fn nested_loop_fuel_and_global_clock_stop_multiplicative_work() {
     let f = s.run().unwrap_err();
     assert_eq!((f.at_ms, f.elapsed_ms, f.reason), (120000, 20000, Reason::Budget));
 }
+
+#[test]
+fn long_click_is_an_action() {
+    let p = program(
+        json!([{"act":{"window":"Doc","target":{"role":"button","name":"Save"},"action":"long_click"}}]),
+    );
+    assert!(matches!(
+        &p.steps()[0],
+        Step::Act {
+            action: Action::LongClick,
+            ..
+        }
+    ));
+    assert!(Session::new(&p, doc(vec![save(1)], vec![])).run().is_ok());
+}
+
+#[test]
+fn a_blank_window_means_nothing_is_in_front() {
+    // An empty desktop: `{"not":{"window":""}}` must parse, and be false until a window shows.
+    let wait = r#"{"version":1,"steps":[{"wait_until":{"test":{"not":{"window":""}},"timeout_ms":1000}}],"goal":{"not":{"window":""}}}"#;
+    assert!(Program::parse(wait).is_ok());
+    let empty = Ui::default();
+    assert!(empty.in_window(""));
+    assert!(!empty.in_window("Doc"));
+    let open = Ui {
+        window: Some("Doc".into()),
+        ..Ui::default()
+    };
+    assert!(!open.in_window(""));
+    assert!(open.in_window("doc"));
+}
+
+#[test]
+fn nth_picks_one_of_identical_twins() {
+    // Two "Save" buttons: a bare target is ambiguous, `nth` chooses by view order.
+    let twins = || doc(vec![save(1), save(2)], vec![]);
+    let bare = program(json!([click()]));
+    assert_eq!(
+        Session::new(&bare, twins()).run().unwrap_err().reason,
+        Reason::Ambiguous
+    );
+    let pick = |n: u32| {
+        program(
+            json!([{"act":{"window":"Doc","target":{"role":"button","name":"Save","nth":n},"action":"click"}}]),
+        )
+    };
+    assert!(Session::new(&pick(2), twins()).run().is_ok());
+    assert_eq!(
+        Session::new(&pick(3), twins()).run().unwrap_err().reason,
+        Reason::Missing
+    );
+    let zero = json!({"version":1,"steps":[{"act":{"window":"Doc","target":{"role":"button","name":"Save","nth":0},"action":"click"}}],"goal":{"window":"Doc"}});
+    assert!(Program::parse(&zero.to_string()).is_err());
+}

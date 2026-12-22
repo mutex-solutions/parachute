@@ -70,8 +70,14 @@ pub struct Ui {
 }
 
 impl Ui {
-    /// True if `w` is the window's exact title or its app's name.
+    /// True if `w` is the window's exact title or its app's name. A blank `w` is true
+    /// when no window is in front.
     pub fn in_window(&self, w: &str) -> bool {
+        if w.trim().is_empty() {
+            // Blank: true when nothing is in front.
+            let none = |s: Option<&str>| s.is_none_or(|s| s.trim().is_empty());
+            return none(self.window.as_deref()) && none(self.app.as_deref());
+        }
         let same = |s: Option<&str>| s.is_some_and(|s| s.eq_ignore_ascii_case(w));
         same(self.window.as_deref()) || same(self.app.as_deref())
     }

@@ -76,6 +76,22 @@ fn override_for(target: &str, id: Option<&str>) -> Option<Vec<String>> {
         .filter(|v| !v.is_empty())
 }
 
+/// Set for every app Parachute starts. Qt apps build their accessibility tree only when a
+/// screen reader is announced or this is set; without it their windows read as empty and the
+/// agent works blind. GTK and Chromium ignore it.
+const A11Y_ENV: [(&str, &str); 2] = [
+    ("QT_LINUX_ACCESSIBILITY_ALWAYS_ON", "1"),
+    ("QT_ACCESSIBILITY", "1"),
+];
+
+/// `argv` behind `env VAR=1 ...`, for launches where the compositor, not us, is the parent.
+fn with_a11y_env(argv: Vec<String>) -> Vec<String> {
+    std::iter::once("env".to_string())
+        .chain(A11Y_ENV.iter().map(|(k, v)| format!("{k}={v}")))
+        .chain(argv)
+        .collect()
+}
+
 fn spawn_detached(cmd: &[String]) -> Result<()> {
     // uwsm puts the app in its own systemd scope on Omarchy, as Omarchy's launcher does.
     let (prog, args): (&str, Vec<&str>) = if crate::hypr::detected() && which("uwsm") {
@@ -91,6 +107,7 @@ fn spawn_detached(cmd: &[String]) -> Result<()> {
     };
     Command::new(prog)
         .args(args)
+        .envs(A11Y_ENV)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -178,7 +195,7 @@ pub fn open(target: &str) -> Result<String> {
                     .chain(argv)
                     .collect();
             }
-            hypr_exec(&argv)?;
+            hypr_exec(&with_a11y_env(argv))?;
             return Ok(format!("{} (launch.json, hyprland exec)", cmd[0]));
         }
         spawn_detached(&cmd)?;
@@ -188,7 +205,7 @@ pub fn open(target: &str) -> Result<String> {
         bail!("no installed app matches {target:?}");
     };
     if exec {
-        hypr_exec(&entry_command(&id))?;
+        hypr_exec(&with_a11y_env(entry_command(&id)))?;
         return Ok(format!("{id} (hyprland exec)"));
     }
     if crate::hypr::detected() && which("uwsm") {

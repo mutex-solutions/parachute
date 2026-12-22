@@ -60,7 +60,7 @@ pub fn risky_label(ui: &Ui, effect: &Effect) -> Option<String> {
     let text = match effect {
         Effect::Act {
             id,
-            action: Action::Click,
+            action: Action::Click | Action::LongClick,
             ..
         } => {
             let n = ui.nodes.iter().find(|n| n.id == *id)?;

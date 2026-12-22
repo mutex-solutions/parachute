@@ -65,7 +65,7 @@ Predicate depth ≤8 counting the outer operator as 1. Each evaluation uses one 
 
 | Step | Behavior |
 |---|---|
-| `{"act":{"window":"Editor","target":Q,"action":A}}` | Require this title, exactly one fresh match and state `enabled`. `A` is `"click"`, `"focus"` or `{"set_value":"new text"}`. Setting replaces, never appends; mock requires `editable`. |
+| `{"act":{"window":"Editor","target":Q,"action":A}}` | Require this title, exactly one fresh match and state `enabled`. A target may carry `"nth": N` (from 1, view order) to pick one of several identical matches; without it more than one match is `ambiguous`. `A` is `"click"`, `"long_click"` (press and hold; touch platforms only), `"focus"` or `{"set_value":"new text"}`. Setting replaces, never appends; mock requires `editable`. |
 | `{"key":{"window":"Editor","chord":"Ctrl+S"}}` | One opaque key/chord scoped to this foreground title. Check focus separately when needed. |
 | `{"open":"demo:editor"}` | Dispatch an opaque resource identifier; not a shell command. |
 | `{"call":"export_pdf"}` | One named, zero-argument host skill. Mock denies names not in `Mock.skills`. No nested DSL execution. |

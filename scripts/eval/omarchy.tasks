@@ -1,0 +1,63 @@
+# Omarchy (Hyprland) tasks for scripts/eval.sh. Each: task ID APP "request" 'setup' 'check'.
+# $H is the scratch HOME (wiped before every task), $D its Documents folder.
+# Helpers: title_of CLASS, tree_of APP, odf_text FILE, lo_convert FMT FILE, open_app CMD..., wait_window CLASS.
+# No terminal is used by any task. Omarchy has no settings app with an accessibility tree
+# (its settings are terminal menus), so the two "settings" slots are LibreOffice Calc tasks.
+
+# -- Files --
+FM=$(command -v folio >/dev/null && echo folio || echo nautilus)
+task d-folder Files "Open the Files app and create a new folder called Invoices inside Documents." \
+  ':' \
+  '[ -d "$D/Invoices" ]'
+task d-rename Files "In the Files app, rename report-draft.txt in the Documents folder to report-final.txt." \
+  'echo draft > "$D/report-draft.txt"; echo keep > "$D/budget-2026.txt"' \
+  '[ -f "$D/report-final.txt" ] && [ ! -e "$D/report-draft.txt" ] && [ -f "$D/budget-2026.txt" ]'
+task d-trash Files "In the Files app, move old-notes.txt from the Documents folder to the trash." \
+  'echo old > "$D/old-notes.txt"; echo keep > "$D/budget-2026.txt"' \
+  '[ ! -e "$D/old-notes.txt" ] && [ -f "$D/budget-2026.txt" ]'
+
+# -- Writer --
+letter() { printf 'Dear Alex,\n\nThe colour of the new logo is fine. Please check the colour of the banner and the colour of the footer.\n' > "$H/$1.txt"; lo_convert odt "$H/$1.txt"; }
+task d-write Writer "Open LibreOffice Writer, type 'Meeting moved to Friday' and save the document as meeting.odt in the Documents folder." \
+  ':' \
+  'odf_text "$D/meeting.odt" | grep -q "Meeting moved to Friday"'
+task d-append Writer "In the Writer window, add a new line 'Best regards, Sam' at the end of the letter and save it." \
+  'letter letter; open_app soffice --writer "$D/letter.odt"; wait_window libreoffice 3' \
+  'odf_text "$D/letter.odt" | grep -q "Best regards, Sam" && odf_text "$D/letter.odt" | grep -q "Dear Alex"'
+task d-pdf Writer "In the Writer window, export the letter as a PDF named letter.pdf in the Documents folder." \
+  'letter letter; open_app soffice --writer "$D/letter.odt"; wait_window libreoffice 3' \
+  'head -c 5 "$D/letter.pdf" | grep -q "%PDF"'
+task d-replace Writer "In the Writer window, replace every 'colour' with 'color' and save the document." \
+  'letter spelling; open_app soffice --writer "$D/spelling.odt"; wait_window libreoffice 3' \
+  '! odf_text "$D/spelling.odt" | grep -q colour && [ "$(odf_text "$D/spelling.odt" | grep -o "color" | wc -l)" -ge 3 ]'
+
+# -- Chromium --
+task d-web-wiki Chromium "Open Chromium and go to en.wikipedia.org/wiki/Parachute" \
+  ':' \
+  'title_of chromium | grep -q "Parachute - Wikipedia"'
+task d-web-link Chromium "In Chromium, go to example.com and follow the link on that page." \
+  'open_app "${CHROMIUM[@]}" about:blank; wait_window chromium 3' \
+  'title_of chromium | grep -qi "IANA\|Example Domains"'
+task d-web-search Chromium "In Chromium, go to duckduckgo.com and search for hyprland tiling." \
+  'open_app "${CHROMIUM[@]}" about:blank; wait_window chromium 3' \
+  'title_of chromium | grep -qi "hyprland tiling at DuckDuckGo"'
+task d-web-hn Chromium "Open Chromium, go to news.ycombinator.com and open the 'new' page from the top bar." \
+  ':' \
+  'title_of chromium | grep -q "New Links | Hacker News"'
+
+# -- Calc (in place of a settings app) --
+task d-sum Calc "Open LibreOffice Calc, put 12 in A1, 30 in A2 and a formula in A3 that adds them, then save it as sum.ods in the Documents folder." \
+  ':' \
+  'odf_text "$D/sum.ods" | grep -q "office:value=\"42\""'
+task d-cell Calc "In the Calc window, change the rent amount to 750 and save the spreadsheet." \
+  'printf "Item,Amount\nRent,700\nFood,300\n" > "$H/budget.csv"; lo_convert ods "$H/budget.csv"; open_app soffice --calc "$D/budget.ods"; wait_window libreoffice 3' \
+  'odf_text "$D/budget.ods" | grep -q "office:value=\"750\"" && odf_text "$D/budget.ods" | grep -q "office:value=\"300\""'
+
+# -- Papers --
+manual() { for i in $(seq 1 260); do echo "Line $i of the eval manual. Check the canopy, the lines and the harness before every jump."; done > "$H/eval-manual.txt"; lo_convert pdf "$H/eval-manual.txt"; }
+task d-pdf-open Papers "Open eval-manual.pdf from the Documents folder in Papers, the document viewer." \
+  'manual' \
+  'title_of papers | grep -qi "eval-manual"'
+task d-pdf-page Papers "In the Papers window, go to page 3." \
+  'manual; open_app papers "$D/eval-manual.pdf"; wait_window papers 3' \
+  'tree_of papers | grep -iE "page" | grep -qE "\"3\"|\b3 of\b|= ?3\b"'

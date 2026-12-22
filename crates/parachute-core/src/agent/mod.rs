@@ -478,8 +478,23 @@ pub fn run_task<P: Platform + ?Sized>(
             Ok(p) => p,
             Err(e) => {
                 log(&format!("invalid program{ran_note}: {e}"));
+                // Steps that ran while the reply streamed took effect. Name them, or the
+                // planner repeats them (a second window of the app, the text typed twice).
+                let ran = platform.drain_log();
+                for a in &ran {
+                    log(&format!("  {a}"));
+                }
+                let ran = if ran.is_empty() {
+                    String::new()
+                } else {
+                    let did: Vec<String> = ran.iter().map(|a| a.chars().take(100).collect()).collect();
+                    format!(
+                        " These steps ALREADY RAN and took effect, do not repeat them: [{}]. Continue from the new VIEW.",
+                        did.join("; ")
+                    )
+                };
                 history.push(format!(
-                    "turn {}: your program was invalid{ran_note} ({e}); fix it",
+                    "turn {}: your program was invalid{ran_note} ({e}); fix it.{ran}",
                     turn + 1
                 ));
                 failures_in_a_row += 1;
