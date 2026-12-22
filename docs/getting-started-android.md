@@ -242,7 +242,9 @@ adb reverse tcp:8317 tcp:8317
 Debug builds also take test commands over adb (set settings, run a typed task, feed a WAV
 file as the microphone); see
 `android/app/src/debug/java/dev/parachute/android/DebugReceiver.kt`. Release builds do
-not have them. Each run logs where the time went to logcat under `Parachute`.
+not have them. Each run logs where the time went to logcat under `Parachute`. Debug builds
+also log the task and every step there; release builds never log what you asked, what was
+heard or what is on the screen, only events, codes and times.
 
 You can also drive a phone from a computer with the `parachute` command:
 `parachute --platform android tree`, `parachute --platform android run "..."`.

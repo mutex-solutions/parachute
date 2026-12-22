@@ -4,7 +4,6 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
-import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
 import dev.parachute.android.ui.UiAction
@@ -176,7 +175,8 @@ object TaskRunner {
         thread(name = "parachute-prewarm") {
             val request = JSONObject().put("op", "prewarm").put("settings", settings.forCore())
             val reply = runCatching { Core.nativeRun(NoHost, request.toString()) }.getOrNull()
-            Log.i(TAG, "prewarm: $reply")
+            val ok = runCatching { JSONObject(reply.orEmpty()).optBoolean("ok") }.getOrDefault(false)
+            Diag.log(TAG, if (ok) "prewarm ok" else "prewarm failed", "prewarm: $reply")
         }
     }
 
@@ -204,7 +204,7 @@ object TaskRunner {
         }
         wireUi()
         if (problem != null) {
-            line(problem)
+            line(problem, "not started")
             if (UiBus.current !is UiState.Hidden) UiBus.publish(UiState.Error(problem))
             return false
         }
@@ -212,7 +212,7 @@ object TaskRunner {
         runningId = id
         stopped = false
         val startAt = SystemClock.uptimeMillis()
-        line("task: $task")
+        line("task: $task", if (voice != null) "task started (voice)" else "task started (text)")
         each { it.onRunning(true) }
         AgentService.start(app)
         title = task.trim().replaceFirstChar { it.uppercase() }.take(80)
@@ -242,7 +242,7 @@ object TaskRunner {
         val id = runningId
         if (id == 0L || stopped) return
         stopped = true
-        line("stopping…")
+        line("stopping…", "stopping")
         Core.nativeCancel(id)
         Speaker.stop()
         pending?.answer(false)
@@ -269,7 +269,10 @@ object TaskRunner {
         val words = Words.of(reply, stopped)
         val text = problem?.line ?: words.shown
         val spoken = problem?.let { "I could not finish. ${it.line}" } ?: words.spoken
-        line(if (ok) "DONE: $text" else if (stopped) "STOPPED" else "NOT DONE: $text")
+        line(
+            if (ok) "DONE: $text" else if (stopped) "STOPPED" else "NOT DONE: $text",
+            if (ok) "done" else if (stopped) "stopped" else "not done (${outcome?.optString("end") ?: "no result"})",
+        )
         if (!ok && !stopped && raw.trim() != text) line("why: ${raw.take(300)}")
         AgentService.finish(app, spoken)
         runningId = 0L
@@ -307,7 +310,7 @@ object TaskRunner {
                 timing.put("result_first_audio_ms", resultAudioAt - endAt)
                 voice?.let { timing.put("speech_end_to_result_spoken_ms", resultAudioAt - it.lastVoiceAt) }
             }
-            line("timing $timing")
+            line("timing $timing", "timing $timing")
             runCatching { File(app.filesDir, "runs.jsonl").appendText(result.toString() + "\n") }
             each { it.onResult(result) }
         }
@@ -352,8 +355,9 @@ object TaskRunner {
         return t
     }
 
-    internal fun line(text: String) {
-        Log.i(TAG, text)
+    /** A line of the run's log in the app. Logcat gets it in debug builds only; a release logs [event], if any. */
+    private fun line(text: String, event: String? = null) {
+        Diag.log(TAG, event, text)
         synchronized(log) {
             log.add(text)
             if (log.size > MAX_LINES) log.removeAt(0)
@@ -377,9 +381,9 @@ object TaskRunner {
             }
             "approve" -> {
                 val what = JSONObject(argsJson).optString("what")
-                line("asking you: $what")
+                line("asking you: $what", "approval asked")
                 val yes = ask(what)
-                line(if (yes) "you allowed: $what" else "you did not allow: $what")
+                line(if (yes) "you allowed: $what" else "you did not allow: $what", if (yes) "approval given" else "approval refused")
                 JSONObject().put("ok", true).put("result", JSONObject().put("approved", yes)).toString()
             }
             // Plan-check mode: the plan goes on the pill and waits for yes or no (assist/PlanCheck.kt).

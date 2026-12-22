@@ -130,7 +130,7 @@ class SelfTestActivity : Activity() {
             for ((i, c) in checks.withIndex()) {
                 main.post { mark(i, Mark.RUNNING, null) }
                 val (m, detail) = try { c.run() } catch (e: Throwable) { Mark.FAIL to "Failed: ${e.message ?: e.javaClass.simpleName}" }
-                android.util.Log.i("ParachuteSelfTest", "${c.title}: $m: $detail")
+                Diag.log("ParachuteSelfTest", "${c.title}: $m", "${c.title}: $m: $detail") // $detail may hold what was heard.
                 marks.add(m)
                 main.post { mark(i, m, detail) }
             }
