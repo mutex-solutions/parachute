@@ -446,6 +446,8 @@ fn what_the_person_hears_is_a_plain_sentence() {
         out.user_text(),
         "The model refused my key. Check the model settings."
     );
+    // A confirmed segment: the planner's step note is not read to the person.
     let (out, _, _) = run(reply(KEY), None, true, true);
-    assert_eq!(out.user_text(), out.summary);
+    assert_eq!(out.end, End::Done);
+    assert_eq!(out.user_text(), "Done.");
 }
