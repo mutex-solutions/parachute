@@ -8,8 +8,17 @@ pub struct MutterKeys {
     session: Proxy<'static>,
 }
 
+/// How long Mutter may take to answer.
+const ANSWER: std::time::Duration = std::time::Duration::from_secs(3);
+
 impl MutterKeys {
     pub async fn open() -> Result<Self> {
+        tokio::time::timeout(ANSWER, Self::start())
+            .await
+            .context("no answer from Mutter")?
+    }
+
+    async fn start() -> Result<Self> {
         let conn = Connection::session().await?;
         let rd = zbus::proxy::Builder::<Proxy>::new(&conn)
             .destination("org.gnome.Mutter.RemoteDesktop")?
@@ -38,10 +47,11 @@ impl MutterKeys {
 
     /// `code` is a Linux evdev key code (same numbers uinput uses).
     pub async fn key(&self, code: u16, down: bool) -> Result<()> {
-        let _: () = self
-            .session
-            .call("NotifyKeyboardKeycode", &(code as u32, down))
-            .await?;
+        let event = (u32::from(code), down);
+        let sent = self.session.call::<_, _, ()>("NotifyKeyboardKeycode", &event);
+        tokio::time::timeout(ANSWER, sent)
+            .await
+            .context("no answer from Mutter")??;
         Ok(())
     }
 

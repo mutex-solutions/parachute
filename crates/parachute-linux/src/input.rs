@@ -37,6 +37,7 @@ pub fn named(key: &str) -> Option<KeyCode> {
         "right" => K::KEY_RIGHT,
         "menu" => K::KEY_COMPOSE,
         "print" => K::KEY_SYSRQ,
+        "plus" => K::KEY_KPPLUS,
         "f1" => K::KEY_F1,
         "f2" => K::KEY_F2,
         "f3" => K::KEY_F3,
@@ -145,30 +146,62 @@ pub fn char_key(c: char) -> Option<(KeyCode, bool)> {
     })
 }
 
-/// Parse "Ctrl+Shift+S" into keys, modifiers first.
+/// Parse "Ctrl+Shift+S" into keys, modifiers first. A symbol brings the Shift it needs
+/// ("Ctrl+?" is Ctrl+Shift+Slash); a letter does not ("Ctrl+S"). The plus key is a `+` where a
+/// key name is expected ("Ctrl++") or "plus".
 pub fn parse_chord(chord: &str) -> Result<Vec<KeyCode>> {
-    let parts: Vec<&str> = chord
-        .split('+')
-        .map(str::trim)
-        .filter(|p| !p.is_empty())
-        .collect();
-    if parts.is_empty() {
+    let text = chord.trim();
+    if text.is_empty() {
         bail!("empty key chord");
     }
-    parts
-        .iter()
-        .map(|p| {
-            named(p)
-                .or_else(|| {
-                    let mut cs = p.chars();
-                    match (cs.next(), cs.next()) {
-                        (Some(c), None) => char_key(c.to_ascii_lowercase()).map(|(k, _)| k),
-                        _ => None,
-                    }
-                })
-                .ok_or_else(|| anyhow!("unknown key {p:?} in {chord:?}"))
-        })
-        .collect()
+    let mut parts: Vec<&str> = Vec::new();
+    let head = match text.strip_suffix('+') {
+        None => text,
+        Some("") => {
+            parts.push("+");
+            ""
+        }
+        Some(rest) => {
+            let Some(rest) = rest.trim_end().strip_suffix('+') else {
+                bail!("a key is missing after the last + in {chord:?}");
+            };
+            parts.push("+");
+            rest
+        }
+    };
+    if !head.is_empty() {
+        let mut names: Vec<&str> = head.split('+').map(str::trim).collect();
+        names.append(&mut parts);
+        parts = names;
+    }
+    let mut keys = Vec::new();
+    for p in parts {
+        let mut cs = p.chars();
+        let (key, shift) = match (named(p), cs.next(), cs.next()) {
+            (Some(k), ..) => (k, false),
+            (None, Some(c), None) => {
+                char_key(c.to_ascii_lowercase()).ok_or_else(|| anyhow!("unknown key {p:?} in {chord:?}"))?
+            }
+            _ => bail!("unknown key {p:?} in {chord:?}"),
+        };
+        if shift && !keys.contains(&KeyCode::KEY_LEFTSHIFT) {
+            keys.push(KeyCode::KEY_LEFTSHIFT);
+        }
+        if !keys.contains(&key) {
+            keys.push(key);
+        }
+    }
+    Ok(keys)
+}
+
+/// One key press of typed text: the keys to hold together, Shift first.
+pub fn stroke(c: char) -> Option<Vec<KeyCode>> {
+    let (key, shift) = char_key(c)?;
+    Some(if shift {
+        vec![KeyCode::KEY_LEFTSHIFT, key]
+    } else {
+        vec![key]
+    })
 }
 
 pub fn can_type(text: &str) -> bool {
@@ -177,6 +210,10 @@ pub fn can_type(text: &str) -> bool {
 
 impl Keyboard {
     pub fn open() -> Result<Self> {
+        // For tests: a scripted desktop must never get at the real one's keyboard.
+        if std::env::var_os("PARACHUTE_NO_UINPUT").is_some() {
+            bail!("the virtual keyboard is turned off (PARACHUTE_NO_UINPUT)");
+        }
         let mut keys = AttributeSet::<KeyCode>::new();
         for code in 1..=248u16 {
             keys.insert(KeyCode::new(code));
@@ -192,39 +229,11 @@ impl Keyboard {
         Ok(Self { dev })
     }
 
-    fn emit(&mut self, key: KeyCode, down: bool) -> Result<()> {
+    /// Press or release one key.
+    pub fn key(&mut self, key: KeyCode, down: bool) -> Result<()> {
         let ev = InputEvent::new(EventType::KEY.0, key.0, if down { 1 } else { 0 });
         self.dev.emit(&[ev])?;
         sleep(GAP);
-        Ok(())
-    }
-
-    pub fn chord(&mut self, chord: &str) -> Result<()> {
-        let keys = parse_chord(chord)?;
-        for k in &keys {
-            self.emit(*k, true)?;
-        }
-        for k in keys.iter().rev() {
-            self.emit(*k, false)?;
-        }
-        Ok(())
-    }
-
-    pub fn text(&mut self, text: &str) -> Result<()> {
-        if !can_type(text) {
-            bail!("text has characters the virtual keyboard cannot type (US layout only)");
-        }
-        for c in text.chars() {
-            let (k, shift) = char_key(c).unwrap();
-            if shift {
-                self.emit(KeyCode::KEY_LEFTSHIFT, true)?;
-            }
-            self.emit(k, true)?;
-            self.emit(k, false)?;
-            if shift {
-                self.emit(KeyCode::KEY_LEFTSHIFT, false)?;
-            }
-        }
         Ok(())
     }
 }
@@ -242,5 +251,32 @@ mod tests {
         assert!(parse_chord("Hyper+Q").is_err());
         assert!(can_type("Hello, world! ~/notes.txt"));
         assert!(!can_type("héllo"));
+    }
+
+    /// hunt-linux-fable #5, hunt-linux-astra #13.
+    #[test]
+    fn a_symbol_in_a_chord_brings_its_shift() {
+        use KeyCode as K;
+        assert_eq!(
+            parse_chord("Ctrl+?").unwrap(),
+            [K::KEY_LEFTCTRL, K::KEY_LEFTSHIFT, K::KEY_SLASH]
+        );
+        assert_eq!(parse_chord("Ctrl+/").unwrap(), [K::KEY_LEFTCTRL, K::KEY_SLASH]);
+        assert_eq!(parse_chord("#").unwrap(), [K::KEY_LEFTSHIFT, K::KEY_3]);
+        assert_eq!(parse_chord("Shift+1").unwrap(), [K::KEY_LEFTSHIFT, K::KEY_1]);
+        assert_eq!(parse_chord("Shift+!").unwrap(), [K::KEY_LEFTSHIFT, K::KEY_1]);
+        assert_eq!(parse_chord("Ctrl+S").unwrap(), [K::KEY_LEFTCTRL, K::KEY_S]);
+    }
+
+    #[test]
+    fn plus_is_a_key_and_a_missing_key_is_an_error() {
+        use KeyCode as K;
+        let zoom = [K::KEY_LEFTCTRL, K::KEY_LEFTSHIFT, K::KEY_EQUAL];
+        assert_eq!(parse_chord("Ctrl++").unwrap(), zoom);
+        assert_eq!(parse_chord("Ctrl + +").unwrap(), zoom);
+        assert_eq!(parse_chord("+").unwrap(), zoom[1..]);
+        for broken in ["", " ", "Ctrl+", "Ctrl+ +S", "+S"] {
+            assert!(parse_chord(broken).is_err(), "{broken:?}");
+        }
     }
 }

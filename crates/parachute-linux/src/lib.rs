@@ -15,6 +15,8 @@ use anyhow::Result;
 use parachute_core::{Action, Backend, DispatchError, Effect, Ui};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 pub use atspi::Atspi;
@@ -44,6 +46,11 @@ pub struct LinuxBackend {
     files: Vec<String>,
     pub log: Vec<Logged>,
     pub dry_run: bool,
+    /// The user's Stop. Checked between the keys of a long text; steps not yet started are held
+    /// back by the caller.
+    cancel: Option<Arc<AtomicBool>>,
+    /// Command lines sent to the agent's terminal, to tell them from output.
+    typed: Vec<String>,
     /// Hyprland's event socket: wakes `advance` early when windows change.
     events: Option<hypr::Events>,
     /// Called just before each effect is delivered, so a viewer (the overlay) can show where
@@ -84,37 +91,44 @@ fn expand(path: &str) -> PathBuf {
     PathBuf::from(path)
 }
 
-/// X keysyms for the AT-SPI key fallback.
-fn keysym(key: &str) -> Option<u32> {
-    let k = key.to_ascii_lowercase();
-    Some(match k.as_str() {
-        "ctrl" | "control" => 0xffe3,
-        "shift" => 0xffe1,
-        "alt" => 0xffe9,
-        "super" | "meta" | "win" => 0xffeb,
-        "enter" | "return" => 0xff0d,
-        "esc" | "escape" => 0xff1b,
-        "tab" => 0xff09,
-        "space" => 0x20,
-        "backspace" => 0xff08,
-        "delete" | "del" => 0xffff,
-        "home" => 0xff50,
-        "left" => 0xff51,
-        "up" => 0xff52,
-        "right" => 0xff53,
-        "down" => 0xff54,
-        "pageup" => 0xff55,
-        "pagedown" => 0xff56,
-        "end" => 0xff57,
-        f if f.len() >= 2
-            && f.starts_with('f')
-            && f[1..].parse::<u32>().is_ok_and(|n| (1..=12).contains(&n)) =>
-        {
-            0xffbe + f[1..].parse::<u32>().unwrap() - 1
+/// Why an effect failed: what the runtime may conclude, and a note for the log.
+type Failure = (DispatchError, String);
+
+fn failure(e: atspi::Failed) -> Failure {
+    match e {
+        atspi::Failed::Refused(why) => (DispatchError::Denied, why),
+        atspi::Failed::Unanswered(why) => (DispatchError::Indeterminate, why),
+    }
+}
+
+/// How keys reach the desktop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Route {
+    Uinput,
+    Mutter,
+    Atspi,
+}
+
+impl Route {
+    fn note(self) -> &'static str {
+        match self {
+            Self::Uinput => "uinput",
+            Self::Mutter => "gnome remote desktop",
+            Self::Atspi => "at-spi key event (uinput unavailable)",
         }
-        s if s.chars().count() == 1 => s.chars().next().unwrap() as u32,
-        _ => return None,
-    })
+    }
+}
+
+/// Types any character, through the compositor's virtual keyboard with a keymap of its own.
+const WTYPE: &str = "wtype";
+/// Characters per `wtype` call; the window in front is checked before each.
+const WTYPE_CHUNK: usize = 16;
+
+fn has_wtype() -> bool {
+    hypr::detected()
+        && std::env::var_os("WAYLAND_DISPLAY").is_some()
+        && std::env::var_os("PATH")
+            .is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(WTYPE).is_file()))
 }
 
 impl LinuxBackend {
@@ -129,12 +143,18 @@ impl LinuxBackend {
                     .atspi
                     .resolve(*id)
                     .cloned()
-                    .and_then(|obj| self.rt.block_on(self.atspi.extents(&obj)))
+                    .and_then(|obj| {
+                        // Only decoration: never let a slow app hold up the step for it.
+                        let read = async {
+                            tokio::time::timeout(Duration::from_millis(200), self.atspi.extents(&obj)).await
+                        };
+                        self.rt.block_on(read).ok().flatten()
+                    })
                     .filter(|(_, _, w, h)| *w > 0 && *h > 0)
                     .and_then(|(x, y, w, h)| {
                         // Bounds are window-relative; Hyprland knows where the window is.
-                        let at = hypr::active_window()?.at?;
-                        Some([at[0] + x, at[1] + y, w, h])
+                        let at = hypr::active_within(Duration::from_millis(200)).ok()??.at?;
+                        Some([at[0].checked_add(x)?, at[1].checked_add(y)?, w, h])
                     });
                 let kind = match action {
                     Action::Click | Action::LongClick => EffectKind::Click,
@@ -189,6 +209,8 @@ impl LinuxBackend {
             files: Vec::new(),
             log: Vec::new(),
             dry_run: false,
+            cancel: None,
+            typed: Vec::new(),
             events: hypr::Events::open(),
             on_effect: None,
         };
@@ -203,6 +225,11 @@ impl LinuxBackend {
 
     pub fn ui(&self) -> &Ui {
         &self.ui
+    }
+
+    /// Set the runtime's clock to the real time.
+    fn catch_up(&self) {
+        self.clock.set(self.clock.get().max(self.real_ms()));
     }
 
     fn real_ms(&self) -> u64 {
@@ -236,41 +263,12 @@ impl LinuxBackend {
         }
     }
 
-    fn atspi_chord(&self, chord: &str) -> Result<()> {
-        let syms: Vec<u32> = chord
-            .split('+')
-            .map(|p| keysym(p.trim()).ok_or_else(|| anyhow::anyhow!("unknown key {p}")))
-            .collect::<Result<_>>()?;
-        let (last, mods) = syms.split_last().unwrap();
-        self.rt.block_on(async {
-            for m in mods {
-                self.atspi.generate_key(*m, 0).await?;
-            }
-            self.atspi.generate_key(*last, 2).await?;
-            for m in mods.iter().rev() {
-                self.atspi.generate_key(*m, 1).await?;
-            }
-            anyhow::Ok(())
-        })
-    }
-
     fn mutter(&mut self) -> bool {
         if !self.mutter_tried {
             self.mutter_tried = true;
             self.mutter = self.rt.block_on(mutter::MutterKeys::open()).ok();
         }
         self.mutter.is_some()
-    }
-
-    fn mutter_keys(&mut self, keys: &[(evdev::KeyCode, bool)]) -> Result<()> {
-        let m = self.mutter.as_ref().unwrap();
-        self.rt.block_on(async {
-            for (k, down) in keys {
-                m.key(k.0, *down).await?;
-                tokio::time::sleep(Duration::from_millis(3)).await;
-            }
-            anyhow::Ok(())
-        })
     }
 
     /// Which keyboard route works here: "uinput", "gnome" or an error.
@@ -284,71 +282,210 @@ impl LinuxBackend {
         Err(self.keyboard_error.clone().unwrap_or_default())
     }
 
-    fn press(&mut self, chord: &str) -> Result<String> {
-        if let Some(k) = self.keyboard() {
-            k.chord(chord)?;
-            return Ok("uinput".into());
+    /// The keyboard to use. Opening one takes a moment, so this comes before any check of the
+    /// window in front.
+    fn route(&mut self) -> Route {
+        if self.keyboard().is_some() {
+            Route::Uinput
+        } else if self.mutter() {
+            Route::Mutter
+        } else {
+            Route::Atspi
         }
-        if self.mutter() {
-            let keys = input::parse_chord(chord)?;
-            let mut seq: Vec<_> = keys.iter().map(|k| (*k, true)).collect();
-            seq.extend(keys.iter().rev().map(|k| (*k, false)));
-            self.mutter_keys(&seq)?;
-            return Ok("gnome remote desktop".into());
-        }
-        self.atspi_chord(chord)?;
-        Ok("at-spi key event (uinput unavailable)".into())
     }
 
-    fn type_text(&mut self, text: &str) -> Result<String> {
-        if let Some(k) = self.keyboard() {
-            k.text(text)?;
-            return Ok("uinput".into());
+    fn key(&mut self, route: Route, key: evdev::KeyCode, down: bool) -> Result<()> {
+        match (route, &mut self.keyboard, &self.mutter) {
+            (Route::Uinput, Some(k), _) => k.key(key, down),
+            (Route::Mutter, _, Some(m)) => self.rt.block_on(async {
+                m.key(key.0, down).await?;
+                tokio::time::sleep(Duration::from_millis(3)).await;
+                Ok(())
+            }),
+            _ => self.rt.block_on(self.atspi.key(key.0, down)),
         }
-        if input::can_type(text) && self.mutter() {
-            let shift = evdev::KeyCode::KEY_LEFTSHIFT;
-            let mut seq = Vec::new();
-            for c in text.chars() {
-                let (k, sh) = input::char_key(c).unwrap();
-                if sh {
-                    seq.push((shift, true));
-                }
-                seq.push((k, true));
-                seq.push((k, false));
-                if sh {
-                    seq.push((shift, false));
-                }
+    }
+
+    /// Press the keys together and release them. What was pressed is released also after an
+    /// error, or the user would be left with a stuck Ctrl.
+    fn stroke(&mut self, route: Route, keys: &[evdev::KeyCode]) -> Result<()> {
+        let mut result = Ok(());
+        let mut held = 0;
+        for k in keys {
+            held += 1;
+            result = self.key(route, *k, true);
+            if result.is_err() {
+                break;
             }
-            self.mutter_keys(&seq)?;
-            return Ok("gnome remote desktop".into());
         }
+        for k in keys[..held].iter().rev() {
+            let released = self.key(route, *k, false);
+            result = result.and(released);
+        }
+        result
+    }
+
+    /// The window of the last look is in front now. Returns its address, if it has one.
+    fn front(&self) -> Result<Option<String>, Failure> {
+        self.rt
+            .block_on(self.atspi.check_front())
+            .map_err(|e| (DispatchError::Stale, format!("{e:#}")))
+    }
+
+    /// Before part `n` of `of` of a longer input: go on only if the user has not pressed Stop and
+    /// `address` is still the window in front. Keys go wherever the focus is.
+    fn may_go_on(&self, address: &Option<String>, n: usize, of: usize) -> Result<(), Failure> {
+        let sent = |e: DispatchError| if n == 0 { e } else { DispatchError::Indeterminate };
+        if self.cancel.as_ref().is_some_and(|c| c.load(Ordering::Relaxed)) {
+            return Err((sent(DispatchError::Denied), format!("stopped after {n} of {of}")));
+        }
+        // The first one was checked when `address` was found.
+        if n == 0 {
+            return Ok(());
+        }
+        let moved = match address {
+            Some(a) => match hypr::active_within(Duration::from_millis(500)) {
+                Ok(Some(w)) if w.address == *a => None,
+                Ok(_) => Some("another window came to the front".to_string()),
+                Err(e) => Some(format!("cannot tell which window is in front: {e:#}")),
+            },
+            None => self.front().err().map(|(_, why)| why),
+        };
+        match moved {
+            None => Ok(()),
+            Some(why) => Err((sent(DispatchError::Stale), format!("{why} after {n} of {of}"))),
+        }
+    }
+
+    /// Send key strokes to the window of the last look, and to no other.
+    fn send(&mut self, strokes: &[Vec<evdev::KeyCode>]) -> Result<String, Failure> {
+        let route = self.route();
+        let address = self.front()?;
+        for (n, keys) in strokes.iter().enumerate() {
+            self.may_go_on(&address, n, strokes.len())?;
+            if let Err(e) = self.stroke(route, keys) {
+                if route == Route::Mutter {
+                    // GNOME ends the session when the user does; ask for a new one next time.
+                    (self.mutter, self.mutter_tried) = (None, false);
+                }
+                return Err((DispatchError::Indeterminate, format!("{e:#}")));
+            }
+        }
+        Ok(route.note().into())
+    }
+
+    fn press(&mut self, chord: &str) -> Result<String, Failure> {
+        // Nothing is sent for a key that does not exist.
+        let keys = input::parse_chord(chord).map_err(|e| (DispatchError::Denied, format!("{e:#}")))?;
+        self.send(&[keys])
+    }
+
+    /// Type through the keyboard. `None` if there is no way to type this text with keys.
+    fn type_keys(&mut self, text: &str) -> Option<Result<String, Failure>> {
+        let strokes: Option<Vec<_>> = text.chars().map(input::stroke).collect();
+        match (strokes, self.route()) {
+            (Some(strokes), Route::Uinput | Route::Mutter) => Some(self.send(&strokes)),
+            (None, _) if has_wtype() => Some(self.wtype(text)),
+            _ => None,
+        }
+    }
+
+    fn wtype(&mut self, text: &str) -> Result<String, Failure> {
+        let address = self.front()?;
+        let chars: Vec<char> = text.chars().collect();
+        for (i, part) in chars.chunks(WTYPE_CHUNK).enumerate() {
+            let n = i * WTYPE_CHUNK;
+            self.may_go_on(&address, n, chars.len())?;
+            let ran = child::command(WTYPE)
+                .arg("--")
+                .arg(part.iter().collect::<String>())
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+            if !ran.is_ok_and(|s| s.success()) {
+                let why = if n == 0 {
+                    DispatchError::Denied
+                } else {
+                    DispatchError::Indeterminate
+                };
+                return Err((why, format!("wtype failed after {n} of {}", chars.len())));
+            }
+        }
+        Ok("wtype".into())
+    }
+
+    fn type_text(&mut self, text: &str) -> Result<String, Failure> {
+        let refused = match self.type_keys(text) {
+            Some(Err((DispatchError::Denied, why))) if self.cancel_requested() => {
+                return Err((DispatchError::Denied, why));
+            }
+            Some(Err((DispatchError::Denied, why))) => why,
+            Some(r) => return r,
+            None => "the keyboard cannot type this text".to_string(),
+        };
         // Fall back to inserting at the caret of the focused editable node.
         let focus = self.ui.focus.and_then(|id| self.atspi.resolve(id).cloned());
         let Some(obj) = focus else {
-            anyhow::bail!("no keyboard and no focused text field")
+            return Err((
+                DispatchError::Denied,
+                format!("{refused}, and no text field has the focus"),
+            ));
         };
-        self.rt.block_on(async {
-            let p = zbus::proxy::Builder::<zbus::Proxy>::new(&self.atspi_conn())
-                .destination(obj.bus.clone())?
-                .path(obj.path.clone())?
-                .interface("org.a11y.atspi.Text")?
-                .cache_properties(zbus::proxy::CacheProperties::No)
-                .build()
-                .await?;
-            let caret: i32 = p.get_property("CaretOffset").await.unwrap_or(-1);
-            let e = zbus::proxy::Builder::<zbus::Proxy>::new(&self.atspi_conn())
-                .destination(obj.bus.clone())?
-                .path(obj.path.clone())?
-                .interface("org.a11y.atspi.EditableText")?
-                .cache_properties(zbus::proxy::CacheProperties::No)
-                .build()
-                .await?;
-            let _: bool = e
-                .call("InsertText", &(caret.max(0), text, text.chars().count() as i32))
-                .await?;
-            anyhow::Ok(())
+        if !self.rt.block_on(self.atspi.has_focus(&obj)) {
+            return Err((DispatchError::Stale, "the focus moved".into()));
+        }
+        self.rt
+            .block_on(self.atspi.insert_text(&obj, text))
+            .map_err(failure)?;
+        Ok("inserted with EditableText".into())
+    }
+
+    fn cancel_requested(&self) -> bool {
+        self.cancel.as_ref().is_some_and(|c| c.load(Ordering::Relaxed))
+    }
+
+    /// Replace the text of a field that does not take `SetTextContents`, for the reason `why`.
+    fn replace_by_hand(
+        &mut self,
+        id: u64,
+        obj: &atspi::ObjRef,
+        text: &str,
+        why: &str,
+    ) -> Result<String, Failure> {
+        let denied = |m: String| (DispatchError::Denied, m);
+        let many_lines = |n: &parachute_core::Node| n.id == id && n.states.contains("multi_line");
+        let lines_ok = self.ui.nodes.iter().any(many_lines);
+        // As keys these are no text: Tab goes to the next field, Enter submits the form.
+        if text.chars().any(|c| c.is_control() && !(c == '\n' && lines_ok)) {
+            return Err(denied(format!(
+                "{why}; a line break or tab in the text would act as a key"
+            )));
+        }
+        let by_keys = match self.route() {
+            Route::Atspi => false,
+            _ => input::can_type(text) || has_wtype(),
+        };
+        if !by_keys {
+            self.rt
+                .block_on(self.atspi.replace_text(obj, text))
+                .map_err(failure)?;
+            return Ok(format!("{why}; replaced with EditableText"));
+        }
+        self.rt.block_on(self.atspi.focus_input(obj)).map_err(|e| {
+            let (e, note) = failure(e);
+            (e, format!("{why}; {note}"))
         })?;
-        Ok("inserted with EditableText (uinput unavailable)".into())
+        self.press("Ctrl+A")?;
+        let how = if text.is_empty() {
+            self.press("Delete")
+        } else {
+            self.type_keys(text)
+                .unwrap_or_else(|| Err(denied("the keyboard cannot type this text".into())))
+        };
+        // The old text is selected by now, so whatever stopped it is not "nothing happened".
+        let how = how.map_err(|(_, m)| (DispatchError::Indeterminate, m))?;
+        Ok(format!("{why}; focus + select all + {how}"))
     }
 
     /// The bus names of the apps on the accessibility bus.
@@ -377,7 +514,9 @@ impl LinuxBackend {
             if !self.ui.nodes.is_empty() {
                 return Some(start.elapsed().as_millis());
             }
-            joined = joined || self.a11y_apps().difference(apps_before).next().is_some();
+            joined = joined
+                || self.a11y_apps().difference(apps_before).next().is_some()
+                || self.front_app_joined();
             let limit = if joined {
                 launch_wait::TREE_WAIT
             } else {
@@ -390,13 +529,19 @@ impl LinuxBackend {
         }
     }
 
-    fn atspi_conn(&self) -> zbus::Connection {
-        self.atspi.connection().clone()
+    /// The app of the window in front is on the accessibility bus, perhaps since before the
+    /// launch (an app that runs on without a window).
+    fn front_app_joined(&self) -> bool {
+        let Ok(Some(w)) = hypr::active_within(Duration::from_millis(500)) else {
+            return false;
+        };
+        let known =
+            async { tokio::time::timeout(Duration::from_millis(500), self.atspi.knows_pid(w.pid)).await };
+        self.rt.block_on(known).unwrap_or(false)
     }
 
-    fn run_effect(&mut self, effect: &Effect) -> Result<String, (DispatchError, String)> {
+    fn run_effect(&mut self, effect: &Effect) -> Result<String, Failure> {
         let stale = |m: &str| (DispatchError::Stale, m.to_string());
-        let fail = |e: anyhow::Error| (DispatchError::Indeterminate, format!("{e:#}"));
         match effect {
             Effect::Act { window, id, action } => {
                 if !self.ui.in_window(window) {
@@ -407,22 +552,37 @@ impl LinuxBackend {
                     .resolve(*id)
                     .cloned()
                     .ok_or_else(|| stale("node gone"))?;
-                if !self.ui.nodes.iter().any(|n| n.id == *id) {
-                    return Err(stale("node no longer shown"));
+                let node = self.ui.nodes.iter().find(|n| n.id == *id);
+                let input = node.ok_or_else(|| stale("node no longer shown"))?.role == "input";
+                // Showing the marker took a moment. (With an app chosen by name, its window may
+                // well be in the background.)
+                if self.app.is_none() {
+                    self.front()?;
                 }
-                let r = match action {
+                match action {
+                    Action::Click if input => self
+                        .rt
+                        .block_on(self.atspi.click_input(&obj))
+                        .map(|()| "focused the field".to_string())
+                        .map_err(failure),
                     Action::Click => self
                         .rt
                         .block_on(self.atspi.do_click(&obj))
-                        .map(|_| "DoAction".to_string()),
+                        .map(|()| "DoAction".to_string())
+                        .map_err(failure),
                     // A desktop has no press-and-hold; say what to do instead, so the planner changes course.
-                    Action::LongClick => Err(anyhow::anyhow!(
-                        "long_click is for touch screens; on a desktop click the item to select it, then use a shortcut (F2 renames, Delete removes, Shift+F10 opens its menu)"
+                    Action::LongClick => Err((
+                        DispatchError::Denied,
+                        "long_click is for touch screens; on a desktop click the item to select it, then use a shortcut (F2 renames, Delete removes, Shift+F10 opens its menu)".into(),
                     )),
-                    Action::Focus => self
-                        .rt
-                        .block_on(self.atspi.grab_focus(&obj))
-                        .map(|_| "GrabFocus".to_string()),
+                    Action::Focus => {
+                        let done = if input {
+                            self.rt.block_on(self.atspi.focus_input(&obj))
+                        } else {
+                            self.rt.block_on(self.atspi.grab_focus(&obj))
+                        };
+                        done.map(|()| "GrabFocus".to_string()).map_err(failure)
+                    }
                     Action::SetValue(text) => {
                         use atspi_verify::Outcome;
                         let why = match self.rt.block_on(self.atspi.set_text_verified(&obj, text)) {
@@ -436,60 +596,68 @@ impl LinuxBackend {
                             Ok(Outcome::MismatchAfterDeadline) => {
                                 "SetTextContents did not take within 1 s".to_string()
                             }
-                            Err(e) => format!("{e:#}"),
+                            Err(atspi::Failed::Refused(why)) => why,
+                            Err(e) => return Err(failure(e)),
                         };
                         // No EditableText, or it did not take: focus, select all, type.
-                        let _ = self.rt.block_on(self.atspi.grab_focus(&obj));
-                        std::thread::sleep(Duration::from_millis(60));
-                        self.press("Ctrl+A")
-                            .and_then(|_| {
-                                if text.is_empty() {
-                                    self.press("Delete")
-                                } else {
-                                    self.type_text(text)
-                                }
-                            })
-                            .map(|how| format!("{why}; focus + select all + {how}"))
+                        self.replace_by_hand(*id, &obj, text, &why)
                     }
-                };
-                // A failed call is not proof nothing happened; the runtime re-reads anyway.
-                r.map_err(|e| (DispatchError::Denied, format!("{e:#}")))
+                }
             }
             Effect::Key { window, chord } => {
                 if !self.ui.in_window(window) {
                     return Err(stale("window changed"));
                 }
-                self.press(chord).map_err(fail)
+                self.press(chord)
             }
             Effect::Type { window, text } => {
                 if !self.ui.in_window(window) {
                     return Err(stale("window changed"));
                 }
-                self.type_text(text).map_err(fail)
+                self.type_text(text)
             }
             Effect::Open(target) => {
+                use launch_wait::Outcome;
                 let before = launch_wait::Before::now();
                 let apps_before = self.a11y_apps();
-                let id = launch::open(target).map_err(|e| (DispatchError::Denied, format!("{e:#}")))?;
+                let app = launch::open(target).map_err(|e| (DispatchError::Denied, format!("{e:#}")))?;
+                let (id, name) = (&app.note, &app.name);
                 // The step ends when the app's window is in front, so the next step (or the next
                 // look at the screen) meets the app, not the desktop it was started from.
-                Ok(
-                    match before.wait(self.events.as_ref(), launch_wait::LAUNCH_WAIT) {
-                        Some(note) => match self.wait_for_tree(&apps_before) {
-                            Some(ms) => format!("launched {id}; {note}, readable {ms} ms later"),
-                            None => format!("launched {id}; {note}"),
-                        },
-                        None => format!("launched {id}"),
-                    },
-                )
+                let note = match before.wait(self.events.as_ref(), &app, launch_wait::LAUNCH_WAIT) {
+                    Outcome::Unsupported => return Ok(format!("launched {id}")),
+                    Outcome::InFront(ms) => format!("window in front after {ms} ms"),
+                    Outcome::StillInFront => "its window was in front already".to_string(),
+                    Outcome::Nothing {
+                        launcher_failed: true,
+                    } => {
+                        return Err((DispatchError::Denied, format!("{id} could not be started")));
+                    }
+                    Outcome::Nothing { .. } => {
+                        let waited = launch_wait::LAUNCH_WAIT.as_millis();
+                        return Err((
+                            DispatchError::Indeterminate,
+                            format!(
+                                "launched {id}, but no window of {name} came to the front within {waited} ms"
+                            ),
+                        ));
+                    }
+                };
+                Ok(match self.wait_for_tree(&apps_before) {
+                    Some(ms) => format!("launched {id}; {note}, readable {ms} ms later"),
+                    None => format!("launched {id}; {note}"),
+                })
             }
             Effect::Switch(target) => switch_to(target)
                 .map(|w| format!("switched to {w}"))
                 .map_err(|e| (DispatchError::Denied, format!("{e:#}"))),
             Effect::Call(name) => Err((DispatchError::Denied, format!("unknown skill {name}"))),
-            Effect::Shell(cmd) => terminal::run(cmd)
-                .map(|_| "sent to the parachute tmux session".to_string())
-                .map_err(|e| (DispatchError::Denied, format!("{e:#}"))),
+            Effect::Shell(cmd) => {
+                self.typed.push(cmd.clone());
+                terminal::run(cmd)
+                    .map(|_| "sent to the parachute tmux session".to_string())
+                    .map_err(|e| (DispatchError::Denied, format!("{e:#}")))
+            }
         }
     }
 }
@@ -524,7 +692,7 @@ impl Backend for LinuxBackend {
             },
         };
         if self.app.is_none()
-            && let Some(note) = active_terminal_note(&ui)
+            && let Some(note) = active_terminal_note(self.atspi.front.address.as_deref())
         {
             ui.context = Some(match ui.context.take() {
                 Some(c) => format!("{note} {c}"),
@@ -532,6 +700,11 @@ impl Backend for LinuxBackend {
             });
         }
         ui.terminal = terminal::capture(60);
+        ui.terminal_output = ui
+            .terminal
+            .as_ref()
+            .filter(|_| !self.typed.is_empty())
+            .map(|t| terminal::without_typed(t, &self.typed));
         ui.files = self
             .files
             .iter()
@@ -539,10 +712,7 @@ impl Backend for LinuxBackend {
             .cloned()
             .collect();
         self.ui = ui;
-        let real = self.real_ms();
-        if real > self.clock.get() {
-            self.clock.set(real);
-        }
+        self.catch_up();
     }
 
     fn snapshot(&self) -> &Ui {
@@ -601,18 +771,18 @@ impl Backend for LinuxBackend {
         });
         // Let the app react before the runtime's next fresh read.
         std::thread::sleep(Duration::from_millis(40));
+        // The next step's timeout starts now, not when this one was sent.
+        self.catch_up();
         r.map(|_| ()).map_err(|(e, _)| e)
     }
 }
 
 /// On Hyprland, when the shown window is a terminal: its tty, foreground
 /// command and cwd, read from /proc.
-fn active_terminal_note(ui: &Ui) -> Option<String> {
-    let hw = hypr::active_window()?;
-    if ui.window.as_deref() != Some(hw.title.as_str()) || !term_context::looks_like_terminal_window(&hw) {
-        return None;
-    }
-    term_context::context_for(&hw, &hypr::clients()).map(|c| term_context::summary(&c))
+fn active_terminal_note(address: Option<&str>) -> Option<String> {
+    let clients = hypr::clients_within(Duration::from_millis(500)).ok()?;
+    let hw = clients.iter().find(|w| Some(w.address.as_str()) == address)?;
+    term_context::context_for(hw, &clients).map(|c| term_context::summary(&c))
 }
 
 /// One log line for an effect; acted-on nodes are named from `ui`, the
@@ -648,14 +818,18 @@ impl parachute_core::agent::Platform for LinuxBackend {
     }
 
     fn other_windows(&mut self) -> String {
-        let current = self.ui.window.clone();
+        // The window shown, by identity: another one may well have the same title.
+        let atspi::Front { address, root } = &self.atspi.front;
         if hypr::detected() {
             // The compositor knows every window, terminals included.
             let clients = hypr::clients();
+            // One chosen by app name has no known address.
+            let title = self.ui.window.as_ref().filter(|_| address.is_none());
             let terms = term_context::terminal_contexts(&clients);
             return clients
                 .iter()
-                .filter(|w| Some(&w.title) != current.as_ref() && !w.title.is_empty())
+                .filter(|w| Some(&w.address) != address.as_ref() && Some(&w.title) != title)
+                .filter(|w| !w.title.is_empty())
                 .take(15)
                 .map(|w| match terms.get(&w.address) {
                     Some(c) => format!("  {:?} app {:?} {}\n", w.title, w.class, term_context::summary(c)),
@@ -663,14 +837,16 @@ impl parachute_core::agent::Platform for LinuxBackend {
                 })
                 .collect();
         }
-        match self.windows() {
+        // Nice to have: an app that does not answer must not hold up the look at the screen.
+        let read = async { tokio::time::timeout(Duration::from_millis(1500), self.atspi.windows()).await };
+        match self.rt.block_on(read).unwrap_or_else(|_| Ok(Vec::new())) {
             Ok(ws) => ws
                 .into_iter()
-                .filter(|(app, title, _)| {
-                    Some(title) != current.as_ref() && app != "gnome-shell" && !title.is_empty()
+                .filter(|(app, title, _, obj)| {
+                    Some(obj) != root.as_ref() && app != "gnome-shell" && !title.is_empty()
                 })
                 .take(15)
-                .map(|(app, title, _)| format!("  {title:?} app {app:?}\n"))
+                .map(|(app, title, ..)| format!("  {title:?} app {app:?}\n"))
                 .collect(),
             Err(_) => String::new(),
         }
@@ -678,6 +854,10 @@ impl parachute_core::agent::Platform for LinuxBackend {
 
     fn watch_files(&mut self, files: Vec<String>) {
         LinuxBackend::watch_files(self, files)
+    }
+
+    fn set_cancel(&mut self, cancel: Option<Arc<AtomicBool>>) {
+        self.cancel = cancel;
     }
 
     fn can_open(&mut self, name: &str) -> bool {
@@ -689,8 +869,12 @@ impl parachute_core::agent::Platform for LinuxBackend {
         let Some(id) = launch::find_exact(name) else {
             return false;
         };
+        // Without the list nobody knows whether the app is open already.
+        let Ok(clients) = hypr::clients_within(Duration::from_millis(1000)) else {
+            return false;
+        };
         let (id, name) = (id.to_lowercase(), name.to_lowercase());
-        !hypr::clients().iter().any(|w| {
+        !clients.iter().any(|w| {
             let (class, title) = (w.class.to_lowercase(), w.title.to_lowercase());
             class == id
                 || class.contains(&name)
@@ -718,20 +902,63 @@ impl parachute_core::agent::Platform for LinuxBackend {
     }
 }
 
-/// Focus an open window whose class or title matches `target` (case ignored).
-/// Exact class first, then class or title containing it. Hyprland only for now.
+/// Focus an open window whose class or title matches `target` (case ignored). Hyprland only for now.
 fn switch_to(target: &str) -> anyhow::Result<String> {
     if !hypr::detected() {
         anyhow::bail!("switching windows is only supported on Hyprland so far; use open");
     }
-    let t = target.to_lowercase();
-    let clients = hypr::clients();
-    let found = clients
-        .iter()
-        .find(|w| w.class.to_lowercase() == t)
-        .or_else(|| clients.iter().find(|w| w.class.to_lowercase().contains(&t)))
-        .or_else(|| clients.iter().find(|w| w.title.to_lowercase().contains(&t)))
-        .ok_or_else(|| anyhow::anyhow!("no open window matches {target:?}"))?;
+    let clients = hypr::clients_within(Duration::from_millis(1500))?;
+    let found =
+        best_window(&clients, target).ok_or_else(|| anyhow::anyhow!("no open window matches {target:?}"))?;
     hypr::dispatch(&hypr_lua::Dispatch::Focus(found.selector()))?;
     Ok(format!("{} \"{}\"", found.class, found.title))
+}
+
+/// The window `target` names: an exact class, then an exact title, then a part of a class, then
+/// a part of a title. Of several alike, the one used last (the one in front, if it is among them).
+fn best_window<'a>(windows: &'a [hypr::Window], target: &str) -> Option<&'a hypr::Window> {
+    let t = target.trim().to_lowercase();
+    if t.is_empty() {
+        return None;
+    }
+    let rank = |w: &hypr::Window| {
+        let (class, title) = (w.class.to_lowercase(), w.title.to_lowercase());
+        [
+            class == t,
+            title.trim() == t,
+            class.contains(&t),
+            title.contains(&t),
+        ]
+        .iter()
+        .position(|hit| *hit)
+    };
+    let last_used = |w: &hypr::Window| w.focus_history_id.filter(|n| *n >= 0).unwrap_or(i32::MAX);
+    windows
+        .iter()
+        .filter_map(|w| Some(((rank(w)?, last_used(w)), w)))
+        .min_by_key(|(key, _)| *key)
+        .map(|(_, w)| w)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// hunt-linux-fable #15, hunt-linux-astra #21.
+    #[test]
+    fn switch_prefers_exact_names_and_the_window_used_last() {
+        let windows = hypr::parse_clients(
+            r#"[{"address":"0xa","class":"chromium","title":"Old tab - Chromium","focusHistoryID":5},
+                {"address":"0xb","class":"chromium","title":"Draft - Chromium","focusHistoryID":0},
+                {"address":"0xc","class":"browser","title":"Work Calendar","focusHistoryID":1},
+                {"address":"0xd","class":"organizer","title":"Calendar","focusHistoryID":9}]"#,
+        );
+        let pick = |t: &str| best_window(&windows, t).map(|w| w.address.as_str());
+        assert_eq!(pick("chromium"), Some("0xb"));
+        assert_eq!(pick("Calendar"), Some("0xd"));
+        assert_eq!(pick("work"), Some("0xc"));
+        assert_eq!(pick("old tab"), Some("0xa"));
+        assert_eq!(pick("missing"), None);
+        assert_eq!(pick(" "), None);
+    }
 }
