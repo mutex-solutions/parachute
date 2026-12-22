@@ -313,7 +313,7 @@ object Kit {
 
     /** Something to know, not to tap: like [line], but on the page itself and not on a card. */
     fun fact(c: Context, drawable: Int, titleText: String, sub: String) =
-        line(c, drawable, titleText, sub, iconTint = R.color.on_surface_variant).apply { background = null; minimumHeight = 0; setPadding(dp(c, 4), dp(c, 6), dp(c, 8), dp(c, 6)) }
+        line(c, drawable, titleText, sub, iconTint = R.color.on_surface_variant).apply { background = null; minimumHeight = 0; setPadding(dp(c, 16), dp(c, 6), dp(c, 16), dp(c, 6)) }
 
     /** A row of choices where one is picked (Material's outlined segmented button). */
     fun segmented(c: Context, options: List<Pair<String, String>>, selected: String, onSelect: (String) -> Unit): LinearLayout {
@@ -336,6 +336,7 @@ object Kit {
             dividerDrawable = GradientDrawable().apply { setSize(dp(c, 1), 1); setColor(col(c, R.color.outline)) }
             for ((id, name) in options) {
                 val v = text(c, name, 14f, medium = true).apply {
+                    setLineSpacing(0f, 1f) // Extra line space would push the words below the middle.
                     gravity = Gravity.CENTER
                     isSingleLine = true
                     setOnClickListener { paint(id); onSelect(id) }

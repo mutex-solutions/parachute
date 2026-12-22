@@ -68,6 +68,13 @@ object TaskRunner {
         "block" to "blocked", "cancel" to "cancelled", "sign out" to "signed out", "log out" to "logged out",
     )
 
+    /** The first words of [phrase], once they are done. */
+    private val DONE_VERBS = mapOf(
+        "Opening" to "Opened", "Tapping" to "Tapped", "Holding" to "Held", "Typing" to "Typed", "Selecting" to "Selected",
+        "Scrolling" to "Scrolled", "Confirming" to "Confirmed", "Looking" to "Looked", "Going" to "Went",
+        "Pressing" to "Pressed", "Trying" to "Tried", "Checking" to "Checked",
+    )
+
     /** What the pill shows while the task runs. */
     @Volatile private var title = ""
     @Volatile private var step = ""
@@ -161,7 +168,7 @@ object TaskRunner {
     /** The lines of the current or last run. */
     fun lines(): List<String> = synchronized(log) { ArrayList(log) }
 
-    /** What the last run did, one plain phrase per step ("Opening Settings", "Scrolling down · 3 times"). */
+    /** What the last run did, one plain phrase per step ("Opened Settings", "Scrolled down · 3 times"). */
     fun steps(): List<String> {
         val did = lines().mapNotNull { line ->
             val t = line.trim()
@@ -173,7 +180,10 @@ object TaskRunner {
             }
         }
         val counted = ArrayList<Pair<String, Int>>()
-        for (d in did) {
+        for (doing in did) {
+            // It is over: "Opening Settings" reads as "Opened Settings".
+            val verb = doing.substringBefore(' ')
+            val d = (DONE_VERBS[verb] ?: verb) + doing.removePrefix(verb)
             val last = counted.lastOrNull()
             if (last?.first == d) counted[counted.size - 1] = d to last.second + 1 else counted.add(d to 1)
         }

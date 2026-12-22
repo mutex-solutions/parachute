@@ -482,6 +482,9 @@ class AssistantService : Service(), TaskRunner.Listener {
             private set
         val isOpen: Boolean get() = live != null
 
+        /** True while the open session has the microphone on. An open session also rests: then a tap wakes it. */
+        val hears: Boolean get() = live?.let { it::voice.isInitialized && it.voice.listening } == true
+
         /** A WAV file used in place of the microphone for the next listen. Set only by the debug build's receiver. */
         @Volatile var testAudio: File? = null
 

@@ -30,6 +30,7 @@ class HelpActivity : Activity() {
             "To see the steps of every request first, turn on “Show me the plan first” in Settings.")
         topic(root, R.drawable.ic_l_lock, "Your data",
             "Your request and the text on the screen go straight from this phone to the AI provider you chose. Parachute has no account and no server.",
+            "With an ElevenLabs key, your voice and the replies go there too. With a Jev key, the request and the screen text go to TypeSafe for the check.",
             "Your keys are stored encrypted on this phone.")
         topic(root, R.drawable.ic_l_alert, "When something is wrong",
             "It cannot act: Android sometimes turns accessibility off after an update. Home says so; tap the big button to fix it.",

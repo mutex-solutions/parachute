@@ -48,6 +48,7 @@ class MainActivity : Activity(), TaskRunner.Listener {
     private val barViews = ArrayList<View>()
     private var allSet = false
     /** What is missing and why it is needed, while [allSet] is false. */
+    private var missingIcon = R.drawable.ic_l_alert
     private var missing = "Almost ready" to "Tap to finish the setup."
     private var pillWasShown = false
     /** A failure that stands in the way of every task, from the last run ([Problems.last]). */
@@ -189,7 +190,10 @@ class MainActivity : Activity(), TaskRunner.Listener {
             override fun onTextChanged(t: CharSequence?, a: Int, b: Int, c: Int) = Unit
             override fun afterTextChanged(t: android.text.Editable?) = ready(!t.isNullOrBlank())
         })
+        // While nothing can run, the whole box leads to what is missing.
         return Kit.row(this) {
+            setOnClickListener { if (!task.isEnabled) fixSetup() }
+            isClickable = false
             background = Kit.round(Kit.col(context, R.color.surface), dp(context, 28).toFloat())
             setPadding(dp(context, 20), dp(context, 4), dp(context, 6), dp(context, 4))
             minimumHeight = dp(context, 56)
@@ -238,8 +242,9 @@ class MainActivity : Activity(), TaskRunner.Listener {
         val open = AssistantService.isOpen
         // Only a promise that holds: the power button opens Parachute only while it is the phone's assistant.
         var title = if (open) "Parachute is open" else if (allSet) "Tap to talk" else missing.first
-        var sub = if (open) "Tap to talk again." else if (!allSet) missing.second else if (AssistService.held(this)) "Or hold the power button in any app" else "Say it in your own words."
-        var icon = if (allSet || open) R.drawable.ic_l_mic else R.drawable.ic_l_alert
+        var sub = if (open) if (AssistantService.hears) "Still listening. Just say what you need next." else "Tap to talk again." else if (!allSet) missing.second else if (AssistService.held(this)) "Or hold the power button in any app" else "Say it in your own words."
+        // What a tap on it is about: talking, or the thing that is missing.
+        var icon = if (allSet || open) R.drawable.ic_l_mic else missingIcon
         var says = "Talk to Parachute"
         var level = 0f
         var speed = 0.25f
@@ -277,9 +282,11 @@ class MainActivity : Activity(), TaskRunner.Listener {
         val access = PhoneUseAccessibilityService.instance != null
         val key = SettingsStore(this).load().ready
         allSet = mic && access && key
+        missingIcon = if (key && mic) R.drawable.ic_l_access else if (key && access) R.drawable.ic_l_mic else if (access && mic) R.drawable.ic_l_key else R.drawable.ic_l_alert
+        canType(access && key)
         missing = when {
-            key && mic -> "Turn on accessibility" to "Off now. Parachute needs it to act for you."
-            key && access -> "Allow the microphone" to "Off now. Tap to allow it, or type below."
+            key && mic -> "Turn on accessibility" to "Tap to turn it on. Parachute needs it to act."
+            key && access -> "Allow the microphone" to "Tap to allow it, or type below."
             access && mic -> "Add your AI key" to "Parachute thinks with an AI model you choose."
             else -> "Almost ready" to "Tap to finish the setup."
         }
@@ -339,6 +346,16 @@ class MainActivity : Activity(), TaskRunner.Listener {
             key && access && !mic -> askMicrophone()
             else -> startActivity(Intent(this, OnboardingActivity::class.java).putExtra("step", if (mic && access) 3 else -1))
         }
+    }
+
+    /** Without accessibility or a key no request can run: the box says so instead of taking words it cannot use. */
+    private fun canType(on: Boolean) {
+        if (task.isEnabled == on) return
+        task.isEnabled = on
+        task.isClickable = on
+        task.isLongClickable = on
+        task.hint = if (on) "Or type what you need…" else "Not ready yet"
+        (task.parent as View).isClickable = !on
     }
 
     private fun askMicrophone() = requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_MIC)
@@ -416,10 +433,10 @@ class MainActivity : Activity(), TaskRunner.Listener {
             again.visibility = if (open) View.GONE else View.VISIBLE
             // With large text one line would cut the word that matters.
             val few = if (resources.configuration.fontScale > 1.15f) 2 else 1
-            line.findViewWithTag<TextView>("title").maxLines = if (open) Int.MAX_VALUE else few
+            line.findViewWithTag<TextView>("title").maxLines = if (open) Int.MAX_VALUE else 2
             line.findViewWithTag<TextView>("sub").apply {
                 maxLines = if (open) Int.MAX_VALUE else few
-                text = listOfNotNull(ago, if (open) whole else brief.removeSuffix(".")).joinToString(" · ")
+                text = listOfNotNull(ago, if (open && whole.contains(". ")) whole else (if (open) whole else brief).removeSuffix(".")).joinToString(" · ")
             }
             line.stateDescription = if (open) "Open" else "Closed"
         }
@@ -444,7 +461,7 @@ class MainActivity : Activity(), TaskRunner.Listener {
             visibility = View.GONE
             steps.forEachIndexed { i, step -> addView(Kit.text(context, "${i + 1}.  $step", 14f, R.color.on_surface_variant), Kit.lp(top = dp(context, 4))) }
             // The full log is for a bug report, not for reading here.
-            addView(Kit.textButton(context, "Copy the log for a bug report") {
+            addView(Kit.textButton(context, "Copy log") {
                 getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Parachute log", TaskRunner.lines().joinToString("\n")))
                 announceCopied()
             }.apply { textSize = 14f; minHeight = dp(context, 48); gravity = Gravity.CENTER_VERTICAL; setPadding(0, 0, dp(context, 16), 0) })

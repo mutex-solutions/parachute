@@ -22,7 +22,7 @@ class MicMeter private constructor(context: Context, private val onChange: (note
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val d = resources.displayMetrics.density
     // Strong enough to be seen at rest: an empty meter still has to look like a meter.
-    private val track = Kit.alpha(context.getColor(R.color.on_surface_variant), 0.28f)
+    private val track = Kit.alpha(context.getColor(R.color.on_surface_variant), 0.5f)
     private val ok = context.getColor(R.color.ok)
     private val warn = context.getColor(R.color.warn)
     @Volatile private var running = false

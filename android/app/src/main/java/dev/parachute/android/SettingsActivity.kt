@@ -140,7 +140,7 @@ class SettingsActivity : Activity() {
         Kit.section(root, "Checking the result · optional")
         root.addView(Kit.soft(this, "After each task Parachute checks that it is really done. You can leave both empty."), Kit.lp(start = dp(this, 8), end = dp(this, 8)))
         fields["checkModel"] = Kit.field(root, "Model for the check", s.checkModel, "Same as your AI model", helper = "A faster model can make the check shorter.")
-        fields["jevKey"] = Kit.field(root, "TypeSafe Jev key", s.jevKey, "Not set", secret = true, helper = "Jev is an outside checking service. With a key it is asked first, then your model.")
+        fields["jevKey"] = Kit.field(root, "TypeSafe Jev key", s.jevKey, "Not set", secret = true, helper = "Jev is an outside service. With a key, your request and the screen text also go to it for the check.")
     }
 
     private fun voice() {
@@ -238,7 +238,7 @@ class SettingsActivity : Activity() {
             val notes = getSystemService(android.app.NotificationManager::class.java).areNotificationsEnabled()
             addView(way(R.drawable.ic_l_mic, "Microphone", if (mic) "On only while the pill is on screen" else "Off · Parachute cannot hear you", mic, "Allow") { if (mic) appDetails() else PermissionActivity.show(context, PermissionActivity.MICROPHONE) })
             addView(way(R.drawable.ic_l_access, "Accessibility", if (access) "Reads the screen and taps for you" else "Off · Parachute cannot act on the screen", access, "Turn on") { if (access) system(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)) else PermissionActivity.show(context, PermissionActivity.ACCESSIBILITY) })
-            addView(way(R.drawable.ic_l_bell, "Notifications", if (notes) "Show progress and a Stop button" else "Off · no progress or Stop", notes, "Turn on") { system(Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, packageName)) })
+            addView(way(R.drawable.ic_l_bell, "Notifications", if (notes) "Show progress and a Stop button" else "Off · turn on to see progress", notes, "Turn on") { system(Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, packageName)) })
         }
         root.addView(Kit.group(this) {
             addView(Kit.navRow(context, R.drawable.ic_l_replay, "Go through the setup again", "Microphone, accessibility and AI key") { startActivity(Intent(context, OnboardingActivity::class.java)) })

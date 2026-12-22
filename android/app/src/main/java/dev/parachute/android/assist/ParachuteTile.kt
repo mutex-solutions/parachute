@@ -52,7 +52,7 @@ class ParachuteTile : TileService() {
             asks -> "Answer needed"
             working -> "Tap to stop"
             // The microphone is on, or the pill only waits: the tile says which.
-            AssistantService.isOpen -> if (UiBus.current is UiState.Listening) "Listening" else "Open"
+            AssistantService.isOpen -> if (UiBus.current is UiState.Listening || AssistantService.hears) "Listening" else "Open"
             !SettingsStore(this).load().ready -> "Not set up yet"
             else -> "Tap to talk"
         }

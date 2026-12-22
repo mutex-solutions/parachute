@@ -2,10 +2,15 @@ package dev.parachute.android.assist
 
 import android.Manifest
 import android.app.Activity
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.provider.Settings
 import com.phoneuse.service.PhoneUseAccessibilityService
 import dev.parachute.android.MainActivity
 import dev.parachute.android.PermissionActivity
@@ -35,20 +40,33 @@ class TalkActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val source = intent?.getStringExtra(Entry.EXTRA_SOURCE) ?: intent?.action?.substringAfterLast('.')?.lowercase() ?: "shortcut"
+        begin(source, SystemClock.uptimeMillis() + CONNECT_MS)
+    }
+
+    private fun begin(source: String, until: Long) {
+        if (isDestroyed) return
         val settings = SettingsStore(this).load()
         when {
-            // Set up, but the phone turned accessibility off again (an update, a crash): say so over the app in front.
-            PhoneUseAccessibilityService.instance == null && settings.ready -> { PermissionActivity.show(this, PermissionActivity.ACCESSIBILITY); finish() }
             !settings.ready -> {
                 startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                 finish()
             }
+            // The app was just started again and the phone has not connected the service yet: a moment, not a missing permission.
+            PhoneUseAccessibilityService.instance == null && switchedOn() && SystemClock.uptimeMillis() < until ->
+                Handler(Looper.getMainLooper()).postDelayed({ begin(source, until) }, 50)
+            // Set up, but the phone turned accessibility off again (an update, a crash): say so over the app in front.
+            PhoneUseAccessibilityService.instance == null -> { PermissionActivity.show(this, PermissionActivity.ACCESSIBILITY); finish() }
             // A test file needs no microphone.
             AssistantService.testAudio == null && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED ->
                 requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 1)
             else -> go(source)
         }
     }
+
+    /** True when the accessibility switch is on in the phone's settings, connected or not. */
+    private fun switchedOn(): Boolean =
+        Settings.Secure.getString(contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES).orEmpty().split(':')
+            .any { ComponentName.unflattenFromString(it)?.packageName == packageName }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
@@ -65,5 +83,10 @@ class TalkActivity : Activity() {
         if (source == "tile" && AssistantService.isOpen) AssistantService.close(this) else AssistantService.open(this, source)
         finish()
         overridePendingTransition(0, 0)
+    }
+
+    private companion object {
+        /** How long to wait for the phone to connect the accessibility service. */
+        const val CONNECT_MS = 3000L
     }
 }
