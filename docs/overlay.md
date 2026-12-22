@@ -115,6 +115,7 @@ overlay answers the same way. The types are in
 {"type":"plan_check","id":1,"tldr":"I will …","timeout_ms":60000}
 {"type":"working","task":"Empty the trash"}
 {"type":"step","index":2,"title":"Go to Trash"}
+{"type":"doing","text":"Waiting for Trash"}   // what happens this moment; the pill counts a wait over 1 s
 {"type":"action","label":"click Empty","kind":"click","rect":[812,560,96,36]}
 {"type":"approval","id":2,"what":"click \"Empty Trash\"","timeout_ms":20000}
 {"type":"checking"} {"type":"done","ok":true,"summary":"Trash is empty."}

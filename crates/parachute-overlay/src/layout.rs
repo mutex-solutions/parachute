@@ -736,7 +736,7 @@ pub(crate) mod tests {
         // What the agent is doing this moment leads, until the next step or the check.
         let mut waiting = m.clone();
         waiting.apply(
-            &UiEvent::Status {
+            &UiEvent::Doing {
                 text: "Waiting for Pictures".into(),
             },
             0.0,

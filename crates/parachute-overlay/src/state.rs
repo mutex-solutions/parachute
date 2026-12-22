@@ -367,7 +367,7 @@ impl Model {
                     });
                 }
             }
-            UiEvent::Status { text } => {
+            UiEvent::Doing { text } => {
                 self.status = text.clone();
                 self.status_at = now;
                 self.progress_at = now;

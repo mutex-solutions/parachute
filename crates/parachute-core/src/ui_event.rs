@@ -61,7 +61,7 @@ pub enum UiEvent {
     /// What the agent is doing right now, as a short phrase ("Planning the next step",
     /// "Waiting for Pictures"). Sent when a model call, a step or a wait starts, so the surface
     /// can show it, and a running clock once it lasts over a second. Any later event replaces it.
-    Status { text: String },
+    Doing { text: String },
     /// The done-checker is looking at the result.
     Checking,
     /// A risky action needs the user's yes. Answered by [`UiReply::ApprovalReply`]; a time-out is a no.
@@ -171,7 +171,7 @@ impl UiEvent {
         if let Some(text) = l.strip_prefix("status: ") {
             return Some(match text.trim() {
                 "Checking the result" => Self::Checking,
-                t => Self::Status { text: t.to_string() },
+                t => Self::Doing { text: t.to_string() },
             });
         }
         if l.starts_with("model says done") || l.starts_with("check (") {
@@ -245,7 +245,7 @@ mod tests {
                 kind: ActionKind::Click,
                 rect: Some([1, 2, 3, 4]),
             },
-            UiEvent::Status {
+            UiEvent::Doing {
                 text: "Waiting for Pictures".into(),
             },
             UiEvent::Checking,

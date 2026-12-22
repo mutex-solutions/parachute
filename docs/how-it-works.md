@@ -361,7 +361,7 @@ The `log` callback of `run_task` carries, besides the per-segment lines, lines m
 | `status: Opening Files`, `status: Waiting for Pictures`, `status: Typing`, ... | a step starts (`segment::status_of`) | that text |
 | `status: Checking the result` | the final check starts | "Checking the result" |
 
-`UiEvent::from_progress` turns them into `Status`, `Step` and `Checking` events for the Omarchy pill, which counts the seconds of any wait over one second; the Android app reads the same lines in `TaskRunner.follow`.
+`UiEvent::from_progress` turns them into `Doing`, `Step` and `Checking` events for the Omarchy pill, which counts the seconds of any wait over one second; the Android app reads the same lines in `TaskRunner.follow`.
 
 #### Text that was typed is not typed twice
 

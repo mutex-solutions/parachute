@@ -83,6 +83,7 @@ fn bar_status(ev: &UiEvent) -> Option<crate::shell::state::Status> {
         UiEvent::Heard { text } => (State::Thinking, text.clone()),
         UiEvent::Working { task } => (State::Thinking, task.clone()),
         UiEvent::Step { title, .. } => (State::Working, title.clone()),
+        UiEvent::Doing { text } => (State::Working, text.clone()),
         UiEvent::Checking => (State::Working, "Checking the result".into()),
         UiEvent::Done {
             ok: true, summary, ..
