@@ -1,6 +1,6 @@
 //! Keyboard input through a persistent uinput device. Works on any Linux
 //! desktop (GNOME, KDE, Hyprland, X11). Needs write access to /dev/uinput:
-//! see `parachute doctor`. Assumes a US layout for typed text.
+//! see `parachute doctor`. Assumes a US layout for typed text; [`crate::vkbd`] types the rest.
 use anyhow::{Context, Result, anyhow, bail};
 use evdev::uinput::VirtualDevice;
 use evdev::{AttributeSet, EventType, InputEvent, KeyCode};
@@ -9,6 +9,9 @@ use std::{thread::sleep, time::Duration};
 pub struct Keyboard {
     dev: VirtualDevice,
 }
+
+/// The error when the user's Stop ended the typing.
+pub const STOPPED: &str = "stopped by the user; only a part was typed";
 
 const GAP: Duration = Duration::from_millis(4);
 

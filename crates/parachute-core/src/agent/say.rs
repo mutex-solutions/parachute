@@ -41,11 +41,43 @@ pub fn is_instruction(text: &str) -> bool {
         .chars()
         .take_while(|c| c.is_alphabetic() || *c == '\'' || *c == '’')
         .collect();
-    if ORDERS.iter().any(|v| first.eq_ignore_ascii_case(v)) {
-        return true;
-    }
     let low = text.to_lowercase();
+    if ORDERS.iter().any(|v| first.eq_ignore_ascii_case(v)) {
+        return !states_something(&low, &first.to_lowercase());
+    }
     PLANS.iter().any(|p| low.starts_with(p))
+}
+
+/// True when a text that begins with an order's word (`first`; `low` is all of it in lower case) is
+/// a statement all the same: "Next Friday is January 1.", "Open apps: Files", "Set to 50 percent."
+fn states_something(low: &str, first: &str) -> bool {
+    let rest = low[first.len()..].trim_start_matches([' ', ',']);
+    let words: Vec<&str> = rest.split_whitespace().collect();
+    let next = words.first().copied().unwrap_or("");
+    match first {
+        // These order nothing themselves: "Next, open Files" does, "Next Friday is ..." does not.
+        "then" | "next" | "now" => {
+            let next: String = next.chars().take_while(|c| c.is_alphabetic()).collect();
+            return !next.is_empty() && !is_instruction(rest);
+        }
+        "set" if matches!(next, "to" | "at" | "for") => return true,
+        "open" if matches!(next, "until" | "from" | "since" | "now" | "today" | "24") => return true,
+        _ => {}
+    }
+    // The subject and its verb, or a list, stand before anything the sentence adds.
+    for w in words.iter().take(5) {
+        if matches!(
+            *w,
+            "if" | "when" | "whether" | "that" | "and" | "until" | "so" | "to"
+        ) || w.ends_with(',')
+        {
+            return false;
+        }
+        if matches!(*w, "is" | "are" | "was" | "were" | "has" | "have") || w.ends_with(':') {
+            return true;
+        }
+    }
+    false
 }
 
 /// The planner's `done` text as an answer for the person: white space collapsed, and empty when
@@ -313,5 +345,30 @@ mod tests {
             "I cannot see any Wi-Fi switch here."
         );
         assert_eq!(outcome(End::GaveUp, " ").user_text(), "I can't do that.");
+    }
+
+    #[test]
+    fn answers_that_begin_like_an_order_are_kept() {
+        for said in [
+            "Next Friday is January 1.",
+            "Now playing: Yesterday by The Beatles.",
+            "Set to 50 percent.",
+            "Open apps: Files, Writer and foot.",
+            "Open windows are Files and foot.",
+            "Open until 9 pm today.",
+            "Then it was 14:05.",
+        ] {
+            assert!(!is_instruction(said), "{said}");
+            assert_eq!(answer(said), said);
+        }
+        for order in [
+            "Now click Save.",
+            "Next, open Files.",
+            "Set the volume to 50 percent.",
+            "Open Files, then check that it is empty.",
+            "Check whether the switch is on",
+        ] {
+            assert!(is_instruction(order), "{order}");
+        }
     }
 }

@@ -10,6 +10,7 @@ pub mod launch_wait;
 pub mod mutter;
 pub mod term_context;
 pub mod terminal;
+pub mod vkbd;
 
 use anyhow::Result;
 use parachute_core::{Action, Backend, DispatchError, Effect, Ui};
@@ -48,7 +49,6 @@ pub struct LinuxBackend {
     pub dry_run: bool,
     /// The user's Stop. Checked between the keys of a long text; steps not yet started are held
     /// back by the caller.
-    cancel: Option<Arc<AtomicBool>>,
     /// Command lines sent to the agent's terminal, to tell them from output.
     typed: Vec<String>,
     /// Hyprland's event socket: wakes `advance` early when windows change.
@@ -56,6 +56,8 @@ pub struct LinuxBackend {
     /// Called just before each effect is delivered, so a viewer (the overlay) can show where
     /// the agent acts. Not called in a dry run.
     pub on_effect: Option<EffectHook>,
+    /// The user's Stop, asked while a text is being typed.
+    cancel: Option<Arc<AtomicBool>>,
 }
 
 /// A callback for [`LinuxBackend::on_effect`].
@@ -117,21 +119,6 @@ impl Route {
             Self::Atspi => "at-spi key event (uinput unavailable)",
         }
     }
-}
-
-/// Types any character, through the compositor's virtual keyboard with a keymap of its own.
-const WTYPE: &str = "wtype";
-/// Characters per `wtype` call; the window in front is checked before each.
-/// Every call brings a new keymap. Measured with fcitx5: with 1 character per call keys arrive
-/// under the wrong keymap (as Escape), with 4 up to 0.7 s late, with 16 whole and at once; more
-/// than about 60 different characters in one call lose some.
-const WTYPE_CHUNK: usize = 16;
-
-fn has_wtype() -> bool {
-    hypr::detected()
-        && std::env::var_os("WAYLAND_DISPLAY").is_some()
-        && std::env::var_os("PATH")
-            .is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(WTYPE).is_file()))
 }
 
 impl LinuxBackend {
@@ -212,10 +199,10 @@ impl LinuxBackend {
             files: Vec::new(),
             log: Vec::new(),
             dry_run: false,
-            cancel: None,
             typed: Vec::new(),
             events: hypr::Events::open(),
             on_effect: None,
+            cancel: None,
         };
         b.refresh();
         Ok(b)
@@ -388,39 +375,40 @@ impl LinuxBackend {
         let strokes: Option<Vec<_>> = text.chars().map(input::stroke).collect();
         match (strokes, self.route()) {
             (Some(strokes), Route::Uinput | Route::Mutter) => Some(self.send(&strokes)),
-            (None, _) if has_wtype() => Some(self.wtype(text)),
+            (None, _) if vkbd::available() => Some(self.type_any(text)),
             _ => None,
         }
     }
 
-    fn wtype(&mut self, text: &str) -> Result<String, Failure> {
+    /// Any character, through a Wayland keyboard with a keymap of its own.
+    fn type_any(&mut self, text: &str) -> Result<String, Failure> {
         let address = self.front()?;
-        let chars: Vec<char> = text.chars().collect();
-        for (i, part) in chars.chunks(WTYPE_CHUNK).enumerate() {
-            let n = i * WTYPE_CHUNK;
-            self.may_go_on(&address, n, chars.len())?;
-            let ran = child::command(WTYPE)
-                .arg("--")
-                .arg(part.iter().collect::<String>())
-                // It cannot read its arguments in a locale without UTF-8, which may be ours.
-                .env("LC_ALL", "C.UTF-8")
-                .stdin(std::process::Stdio::null())
-                .output();
-            let error = match ran {
-                Ok(o) if o.status.success() => None,
-                Ok(o) => Some(String::from_utf8_lossy(&o.stderr).trim().to_string()),
-                Err(e) => Some(e.to_string()),
-            };
-            if let Some(error) = error {
-                let why = if n == 0 {
-                    DispatchError::Denied
-                } else {
-                    DispatchError::Indeterminate
-                };
-                return Err((why, format!("wtype failed after {n} of {}: {error}", chars.len())));
+        let total = text.chars().count();
+        let sent = std::cell::Cell::new(0);
+        let stopped = std::cell::RefCell::new(None);
+        let stop = || match self.may_go_on(&address, sent.get(), total) {
+            Ok(()) => {
+                sent.set(sent.get() + 1);
+                false
             }
+            Err(why) => {
+                *stopped.borrow_mut() = Some(why);
+                true
+            }
+        };
+        let typed = vkbd::type_text(text, &stop);
+        if let Some(why) = stopped.into_inner() {
+            return Err(why);
         }
-        Ok("wtype".into())
+        typed.map_err(|e| {
+            let why = if sent.get() == 0 {
+                DispatchError::Denied
+            } else {
+                DispatchError::Indeterminate
+            };
+            (why, format!("{e:#} (after {} of {total})", sent.get()))
+        })?;
+        Ok("Wayland virtual keyboard".into())
     }
 
     fn type_text(&mut self, text: &str) -> Result<String, Failure> {
@@ -472,7 +460,7 @@ impl LinuxBackend {
         }
         let by_keys = match self.route() {
             Route::Atspi => false,
-            _ => input::can_type(text) || has_wtype(),
+            _ => input::can_type(text) || vkbd::available(),
         };
         if !by_keys {
             self.rt

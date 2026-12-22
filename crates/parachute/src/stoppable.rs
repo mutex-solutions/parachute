@@ -3,17 +3,22 @@
 //! A model call blocks until the server answers, and a slow server can take a
 //! minute. The agent loop looks at its cancel flag only between calls, so "stop"
 //! would wait that long. [`Stoppable`] runs each call on its own thread and returns
-//! an error the moment the flag is set; the abandoned call ends on its own, unseen.
+//! an error the moment the flag is set; the abandoned call ends on its own, unseen. It also
+//! says so once when the server is silent for long, so that a dead network is no riddle.
 
 use anyhow::{Result, bail};
 use parachute_core::agent::model::{Model, Msg, Reply, Warmer};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How often a waiting call looks at the flag.
 const POLL: Duration = Duration::from_millis(20);
+/// After how much silence the user is told that the model is what takes so long.
+const SLOW: Duration = Duration::from_secs(8);
+/// The progress line for it.
+const WAITING: &str = "status: Still waiting for the model";
 /// The error of a stopped call.
 pub const STOPPED: &str = "stopped by the user";
 
@@ -21,6 +26,9 @@ pub const STOPPED: &str = "stopped by the user";
 pub struct Stoppable {
     inner: Arc<dyn Model + Send + Sync>,
     cancel: Arc<AtomicBool>,
+    slow: Duration,
+    /// Gets the progress line of a slow call.
+    tell: fn(&str),
 }
 
 impl Stoppable {
@@ -28,6 +36,11 @@ impl Stoppable {
         Self {
             inner: Arc::from(inner),
             cancel,
+            slow: SLOW,
+            tell: |line| {
+                eprintln!("{line}");
+                crate::ui::progress(line);
+            },
         }
     }
 
@@ -86,6 +99,8 @@ impl Model for Stoppable {
         });
         // The text handed over so far: a reply stopped early ends there.
         let mut seen = String::new();
+        let start = Instant::now();
+        let mut told = false;
         loop {
             match rx.recv_timeout(POLL) {
                 Ok(Piece::Text(text)) => {
@@ -108,7 +123,12 @@ impl Model for Stoppable {
                     enough.store(true, Ordering::SeqCst);
                     bail!(STOPPED);
                 }
-                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Timeout) => {
+                    if !told && seen.is_empty() && start.elapsed() >= self.slow {
+                        told = true;
+                        (self.tell)(WAITING);
+                    }
+                }
                 Err(RecvTimeoutError::Disconnected) => bail!("the model call ended without a reply"),
             }
         }
@@ -118,7 +138,6 @@ impl Model for Stoppable {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Instant;
 
     /// Answers after a wait, in three pieces when streamed.
     struct Slow(Duration);
@@ -174,6 +193,22 @@ mod tests {
         assert!(m.stream("", &[], &mut |_| true).is_err());
         assert!(t.elapsed() < Duration::from_secs(1));
         assert!(m.complete("", &[]).is_err());
+    }
+
+    #[test]
+    fn a_silent_server_is_mentioned_once() {
+        static LINES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+        let mut m = Stoppable::new(
+            Box::new(Slow(Duration::from_millis(150))),
+            Arc::new(AtomicBool::new(false)),
+        );
+        m.tell = |l| LINES.lock().unwrap().push(l.into());
+        // In time: nothing is said.
+        m.stream("", &[], &mut |_| true).unwrap();
+        assert!(LINES.lock().unwrap().is_empty());
+        m.slow = Duration::from_millis(40);
+        m.stream("", &[], &mut |_| true).unwrap();
+        assert_eq!(*LINES.lock().unwrap(), [WAITING]);
     }
 
     #[test]

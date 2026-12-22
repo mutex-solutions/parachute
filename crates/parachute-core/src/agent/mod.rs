@@ -216,6 +216,8 @@ pub fn run_task<P: Platform + ?Sized>(
     let start = Instant::now();
     TIMING.with(|c| c.set(Timing::default()));
     platform.set_cancel(opts.cancel.clone());
+    // What a stopped task before this one still did is not this task's work.
+    platform.drain_log();
     if opts.prewarm {
         prewarm(model, decider);
     }
@@ -485,7 +487,9 @@ pub fn run_task<P: Platform + ?Sized>(
             };
             if let Some(done) = answer["done"].as_str() {
                 log(&format!("model says done: {done} ({model_ms} ms model)"));
-                let (v, why) = verify(platform, decider, task, opts, log);
+                // An answer is part of the result, and it may be nowhere on the screen.
+                let evidence = format!("{task}\n\n{}\n{done}", prompt::ANSWER);
+                let (v, why) = verify(platform, decider, &evidence, opts, log);
                 if v == Verdict::Contradicted {
                     history.push(format!(
                         "turn {}: you said done, but the checker disagrees: {why}. Look again.",
