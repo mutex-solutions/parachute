@@ -198,7 +198,13 @@ fn fill_shortcuts(list: &gtk::Box, cfg: &parachute_config::Config) -> usize {
     while let Some(child) = list.first_child() {
         list.remove(&child);
     }
-    let written = std::fs::read_to_string(bindings_file()).unwrap_or_default();
+    // Without the comment lines: the file's header shows an example key.
+    let written: String = std::fs::read_to_string(bindings_file())
+        .unwrap_or_default()
+        .lines()
+        .filter(|l| !l.trim_start().starts_with("--"))
+        .collect::<Vec<_>>()
+        .join("\n");
     let mut missing = 0;
     for s in SHORTCUTS {
         let line = gtk::Box::builder()
