@@ -124,6 +124,9 @@ JSON
   before_task() {
     BEFORE=$(clients | jq -r '.[].address' | sort); ORIG_WS=$(hyprctl activeworkspace -j | jq -r .id)
     [ -n "${EVAL_WORKSPACE:-}" ] && focus_ws "$EVAL_WORKSPACE"; fresh_home
+    # As when `parachute assistant` has been running since login: Parachute has connected to the
+    # accessibility bus once (it announces itself there), before the task's apps are started.
+    HOME=$H "$P" windows >/dev/null 2>&1
   }
   after_task() { # close only the windows this task opened
     local pid

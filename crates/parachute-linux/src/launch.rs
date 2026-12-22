@@ -76,12 +76,13 @@ fn override_for(target: &str, id: Option<&str>) -> Option<Vec<String>> {
         .filter(|v| !v.is_empty())
 }
 
-/// Set for every app Parachute starts. Qt apps build their accessibility tree only when a
-/// screen reader is announced or this is set; without it their windows read as empty and the
-/// agent works blind. GTK and Chromium ignore it.
-const A11Y_ENV: [(&str, &str); 2] = [
+/// Set for every app Parachute starts. Qt apps and Chromium (also Electron apps) build their
+/// accessibility tree only when the desktop says an assistive tool is running, or these are
+/// set; without them their windows read as empty and the agent works blind. GTK ignores them.
+const A11Y_ENV: [(&str, &str); 3] = [
     ("QT_LINUX_ACCESSIBILITY_ALWAYS_ON", "1"),
     ("QT_ACCESSIBILITY", "1"),
+    ("ACCESSIBILITY_ENABLED", "1"),
 ];
 
 /// `argv` behind `env VAR=1 ...`, for launches where the compositor, not us, is the parent.
