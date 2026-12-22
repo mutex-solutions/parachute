@@ -120,6 +120,7 @@ impl Scene {
             ring,
             level: self.anim.l,
             t: now as f32,
+            row_t: self.anim.row_t(now),
         };
         self.painter.paint(px, &frame, &mut self.fonts);
     }

@@ -1,7 +1,9 @@
 //! The pill painter: Drift, body, rim, mark, text and controls into a tiny-skia pixmap.
 //! A pure function of its input, so the same code draws the live surface and the PNG shots.
 use crate::drift::{Field, MARGIN, Params, Shape};
-use crate::layout::{BUTTON_H, Content, Drawn, End, Glyph, H, Layout, META_SIZE, TEXT_SIZE, TEXT_X};
+use crate::layout::{
+    BUTTON_H, Content, Drawn, End, Glyph, H, Layout, META_SIZE, Row, TEXT_SIZE, TEXT_X, marquee,
+};
 use crate::state::Control;
 use crate::text::{Fonts, TextMask};
 use crate::theme::{Rgb, Theme, mix};
@@ -34,6 +36,8 @@ pub struct Frame<'a> {
     pub level: f32,
     /// Seconds, for the small loops of the mark.
     pub t: f32,
+    /// Seconds since the words of the row appeared (a row that is too long scrolls).
+    pub row_t: f32,
 }
 
 /// Scratch buffers kept between frames.
@@ -103,12 +107,29 @@ fn stroke(px: &mut Pixmap, path: Option<Path>, c: Rgb, a: f32, width: f32, ts: T
 /// last `fade` pixels before it fade out, so cut text ends softly instead of with an ellipsis.
 #[allow(clippy::too_many_arguments)]
 pub fn blit(px: &mut Pixmap, m: &TextMask, x: f32, y: f32, c: Rgb, a: f32, clip_r: f32, fade: f32) {
+    blit_window(px, m, x, y, c, a, (f32::MIN, clip_r), fade);
+}
+
+/// [`blit`] inside a window (`left`, `right`): text that runs past either side is dropped
+/// there and fades over the last `fade` pixels, so a scrolling row has two soft ends.
+#[allow(clippy::too_many_arguments)]
+pub fn blit_window(
+    px: &mut Pixmap,
+    m: &TextMask,
+    x: f32,
+    y: f32,
+    c: Rgb,
+    a: f32,
+    (clip_l, clip_r): (f32, f32),
+    fade: f32,
+) {
     if a <= 0.003 {
         return;
     }
     let (pw, ph) = (px.width() as i32, px.height() as i32);
     let (ox, oy) = (x.round() as i32, y.round() as i32);
     let overflow = (ox + m.w as i32) as f32 > clip_r + 2.0;
+    let under = (ox as f32) < clip_l - 2.0;
     let col = [
         (c[0] * 255.0) as u32,
         (c[1] * 255.0) as u32,
@@ -122,7 +143,7 @@ pub fn blit(px: &mut Pixmap, m: &TextMask, x: f32, y: f32, c: Rgb, a: f32, clip_
         }
         for mx in 0..m.w as i32 {
             let dx = ox + mx;
-            if dx < 0 || dx >= pw || dx as f32 >= clip_r {
+            if dx < 0 || dx >= pw || dx as f32 >= clip_r || (dx as f32) < clip_l {
                 continue;
             }
             let cov = m.alpha[(my as u32 * m.w + mx as u32) as usize];
@@ -132,6 +153,9 @@ pub fn blit(px: &mut Pixmap, m: &TextMask, x: f32, y: f32, c: Rgb, a: f32, clip_
             let mut k = a * f32::from(cov);
             if overflow && fade > 0.0 {
                 k *= ((clip_r - dx as f32) / fade).min(1.0);
+            }
+            if under && fade > 0.0 {
+                k *= ((dx as f32 - clip_l) / fade).min(1.0);
             }
             let sa = k as u32;
             let i = 4 * (dy * pw + dx) as usize;
@@ -573,22 +597,30 @@ impl Painter {
             );
             let detail = (!c.detail.is_empty())
                 .then(|| fonts.mask(&format!(" · {}", c.detail), TEXT_SIZE * s, false, None, 1));
-            // The headline comes first; the detail takes what is left, or leaves.
-            let title_room = room;
-            let fade = 18.0 * s;
-            blit(
-                px,
-                &title,
-                x,
-                cy - title.h as f32 / 2.0,
-                on,
-                a,
-                x + title_room,
-                fade,
-            );
-            x += (title.w as f32).min(title_room);
-            if let Some(m) = detail.filter(|_| text_right - x > 56.0 * s) {
-                blit(px, &m, x, cy - m.h as f32 / 2.0, on, 0.86 * a, text_right, fade);
+            // The headline comes first and whole. Words that do not fit scroll inside their
+            // window, there and back; nothing is cut (see `layout::Row`).
+            let fade = 14.0 * s;
+            let ty = cy - title.h as f32 / 2.0;
+            // The row of the layout these words were measured in; a pill still morphing to
+            // its width only clips.
+            let row = if (d.w - l.w).abs() < 1.0 { l.row } else { Row::Fits };
+            match row {
+                Row::Title { over } => {
+                    let off = marquee(over, f.row_t) * s;
+                    blit_window(px, &title, x - off, ty, on, a, (x, text_right), fade);
+                }
+                _ => {
+                    blit(px, &title, x, ty, on, a, text_right, fade);
+                    x += (title.w as f32).min(room);
+                    let off = match row {
+                        Row::Detail { over } => marquee(over, f.row_t) * s,
+                        _ => 0.0,
+                    };
+                    if let Some(m) = detail.filter(|_| row != Row::TitleOnly && text_right - x > 56.0 * s) {
+                        let dy = cy - m.h as f32 / 2.0;
+                        blit_window(px, &m, x - off, dy, on, 0.86 * a, (x, text_right), fade);
+                    }
+                }
             }
         }
         if !c.meta.is_empty() {
@@ -673,16 +705,34 @@ impl Painter {
                 );
             }
             let m = fonts.mask(&c.body, TEXT_SIZE * s, false, Some(l.body.w * s), c.body_lines());
-            blit(
-                px,
-                &m,
-                left + l.body.x * s,
-                top + l.body.y * s,
-                on,
-                if c.body_in_well { a } else { 0.86 * a },
-                f32::MAX,
-                0.0,
-            );
+            let body_a = if c.body_in_well { a } else { 0.86 * a };
+            let (bx, by) = (left + l.body.x * s, top + l.body.y * s);
+            if l.clipped {
+                // The action goes on past the card: the last line ends with "…", so the cut shows.
+                let dots = fonts.mask("…", TEXT_SIZE * s, false, None, 1);
+                let line_h = m.h / c.body_lines().max(1) as u32;
+                let cut_x = (l.body.w * s - 1.6 * dots.w as f32).max(0.0);
+                let mut cut = (*m).clone();
+                for y in cut.h.saturating_sub(line_h)..cut.h {
+                    for x in (cut_x as u32).min(cut.w)..cut.w {
+                        cut.alpha[(y * cut.w + x) as usize] = 0;
+                    }
+                }
+                blit(px, &cut, bx, by, on, body_a, f32::MAX, 0.0);
+                let dy = by + (m.h - line_h) as f32 + (line_h as f32 - dots.h as f32) / 2.0;
+                blit(
+                    px,
+                    &dots,
+                    bx + cut_x + 0.3 * dots.w as f32,
+                    dy,
+                    on,
+                    body_a,
+                    f32::MAX,
+                    0.0,
+                );
+            } else {
+                blit(px, &m, bx, by, on, body_a, f32::MAX, 0.0);
+            }
             let button = |px: &mut Pixmap,
                           fonts: &mut Fonts,
                           (from_right, y, w): (f32, f32, f32),
@@ -692,7 +742,7 @@ impl Painter {
                 let primary = k == Control::Primary;
                 let off = primary && c.primary_off;
                 let (bg, bg_a, fg) = match (primary, f.pressed == Some(k), f.hover == Some(k)) {
-                    (true, ..) if off => (on, 0.05, on),
+                    (true, ..) if off => (on, 0.07, on),
                     (true, true, _) => (on, 0.80, t.surface),
                     (true, _, true) => (on, 0.92, t.surface),
                     (true, ..) => (on, 1.0, t.surface),
@@ -708,7 +758,7 @@ impl Painter {
                     x + (w - m.w as f32) / 2.0,
                     y + (h - m.h as f32) / 2.0,
                     fg,
-                    if off { 0.35 * a } else { a },
+                    if off { 0.5 * a } else { a },
                     f32::MAX,
                     0.0,
                 );

@@ -111,7 +111,7 @@ pub struct Shape {
     pub mark: (f32, f32),
     /// Peak alpha of the drop shadow.
     pub shadow: f32,
-    /// The quiet zone: bounds of the text and the meta (x0, y0, x1, y1). Smoke is halved in it.
+    /// The quiet zone: bounds of the text and the meta (x0, y0, x1, y1). Smoke all but leaves it.
     pub text: (f32, f32, f32, f32),
 }
 
@@ -270,16 +270,16 @@ impl Field {
                 );
                 let tqx = (s.text.0 - x).max(x - s.text.2).max(0.0);
                 let tqy = (s.text.1 - y).max(y - s.text.3).max(0.0);
-                let quiet = lerp(
-                    1.0,
-                    lerp(0.50, 1.0, smoothstep(0.0, 26.0, tqx.hypot(tqy))),
-                    p.calm,
-                );
+                // 0 on the words, 1 from 20 logical pixels away.
+                let clear = smoothstep(0.0, 20.0, tqx.hypot(tqy));
+                let quiet = lerp(1.0, lerp(0.10, 1.0, clear), p.calm);
                 let mut a_inside =
                     p.intensity * body * rimw.max(0.55 * endc * plume) * quiet * (0.35 + 0.65 * wisp) * a_in;
-                // The atmosphere is never masked by the text zone.
-                a_inside =
-                    a_inside.max(p.intensity.min(1.0).sqrt() * knot * 0.95 * a_in * (0.6 + 0.4 * wisp));
+                // The atmosphere around the mark stops where the words begin: smoke lives at the
+                // two ends and along the edges, never under the text.
+                let knot_quiet = lerp(1.0, lerp(0.22, 1.0, clear), p.calm);
+                a_inside = a_inside
+                    .max(p.intensity.min(1.0).sqrt() * knot * knot_quiet * 0.95 * a_in * (0.6 + 0.4 * wisp));
                 // Fold: the canopy lets go of a ribbon of smoke that runs along the lower edge.
                 let sx = (x - s.mark.0) / hh;
                 let lf = lerp(1.6, 2.4, 0.5 + 0.5 * qy) * (p.reach + 0.35).clamp(0.0, 1.2);
@@ -300,7 +300,7 @@ impl Field {
                     * p.intensity.min(1.1)
                     * (0.55 + 0.45 * wisp)
                     * lerp(0.95, 0.55, light);
-                a_inside = a_inside.max(fold_a * a_in);
+                a_inside = a_inside.max(fold_a * a_in * lerp(0.35, 1.0, clear));
 
                 if sd < CELL * 2.0 {
                     self.inside[i] = px(col_, a_inside);

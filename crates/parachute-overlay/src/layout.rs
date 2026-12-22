@@ -5,16 +5,23 @@ use crate::state::{Control, Model, Phase};
 /// Collapsed pill height, logical pixels.
 pub const H: f32 = 40.0;
 /// The layer surface that holds the pill (it never resizes; the pill animates inside it).
-pub const SURFACE_W: f32 = 616.0;
+pub const SURFACE_W: f32 = 736.0;
 pub const SURFACE_H: f32 = 380.0;
 /// Gap between the top of the surface (the bar's lower edge) and the pill.
 pub const TOP_GAP: f32 = 18.0;
-/// One width for every busy phase (thinking, working, plan check, approval), so Stop never moves.
+/// The busy width (heard, thinking, working, plan check, approval) of a short request. A task
+/// keeps one width from the words you said to its last step, so Stop never moves.
 pub const EXPANDED_W: f32 = 500.0;
+/// The busy width of a long request: the pill grows to show it whole, up to this.
+pub const MAX_BUSY_W: f32 = 680.0;
+/// Room kept in a busy row beside the request: a headline of 20 characters and " · ".
+const HEADLINE_ROOM: f32 = 184.0;
+/// Room kept at the right of a busy row: "step 12", the Esc key cap and Stop.
+const RIGHT_ROOM: f32 = 150.0;
 /// The idle pill: the mark and Close.
 pub const IDLE_W: f32 = 88.0;
 const MIN_FIT: f32 = 260.0;
-const MAX_FIT: f32 = 560.0;
+const MAX_FIT: f32 = MAX_BUSY_W;
 /// Left edge of the text: 6 padding + 28 mark + 10 gap.
 pub const TEXT_X: f32 = 44.0;
 pub const TEXT_SIZE: f32 = 13.0;
@@ -92,6 +99,8 @@ pub struct Content {
     pub live_dot: bool,
     /// A long result or error: the words go under the header as a card without buttons.
     pub card: bool,
+    /// The request this task's pill is sized for (see [`busy_width`]).
+    pub fit: String,
 }
 
 /// Results up to this many characters stay on the pill's one line.
@@ -256,21 +265,6 @@ pub fn shorten(s: &str, max: usize) -> String {
     format!("{}…", cut.trim_end_matches([',', '.', ';', ':', ' ']))
 }
 
-/// Cut to `max` characters by dropping words from the start ("…old-notes.txt with rm").
-pub fn keep_end(s: &str, max: usize) -> String {
-    let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
-    let n = s.chars().count();
-    if n <= max {
-        return s;
-    }
-    let tail: String = s.chars().skip(n - max.saturating_sub(1)).collect();
-    let tail = match tail.find(' ') {
-        Some(i) if i < max / 2 => &tail[i + 1..],
-        _ => &tail,
-    };
-    format!("…{tail}")
-}
-
 impl Content {
     /// The words for the model's current phase.
     pub fn of(m: &Model, now: f64) -> Self {
@@ -291,11 +285,12 @@ impl Content {
             keycap: String::new(),
             live_dot: false,
             card: false,
+            fit: m.fit.clone(),
         };
         match m.phase {
             Phase::Hidden | Phase::Dismissing | Phase::Opening => c.end = End::None,
             Phase::Listening => c.title = "Listening…".into(),
-            Phase::Heard => c.title = shorten(&m.heard, 58),
+            Phase::Heard => c.title = shorten(&m.heard, 160),
             Phase::Idle => {
                 c.live_dot = m.persistent;
                 // Said once, inside the capsule, which then shrinks to the mark.
@@ -322,6 +317,9 @@ impl Content {
                             "Checking the result"
                         }
                         .into()
+                    } else if m.step_title.is_empty() && m.actions > 0 {
+                        // It acts before it named a step: the edge glows, so do not say "Thinking".
+                        "Working…".into()
                     } else if m.step_title.is_empty() {
                         if quiet > 8.0 {
                             "Still thinking…"
@@ -330,9 +328,10 @@ impl Content {
                         }
                         .into()
                     } else {
-                        shorten(&doing(&first_upper(&m.step_title)), 44)
+                        shorten(&doing(&first_upper(&m.step_title)), 90)
                     };
-                    c.detail = shorten(&first_upper(&m.task), 30);
+                    // The request is shown whole: the pill is sized for it, and a longer row scrolls.
+                    c.detail = shorten(&first_upper(&m.task), 160);
                     // A one-step task and its step are the same words: say them once.
                     if same_words(&m.step_title, &m.task) {
                         c.detail.clear();
@@ -425,10 +424,9 @@ impl Content {
                 if text.is_empty() {
                     c.title = "Done".into();
                 } else if m.result_ok && is_instruction(&text) && !m.task.is_empty() {
-                    // The agent's last step is not an answer. Say that it is done, and what was.
+                    // The agent's last step is not an answer, and the request was just on the
+                    // pill: say that it is done, without repeating either.
                     c.title = "Done".into();
-                    // The thing acted on comes last in a request: keep the end.
-                    c.detail = keep_end(&first_upper(&m.task), 48);
                 } else if text.chars().count() > ONE_LINE {
                     // A long answer is read, not skimmed: give it lines.
                     c.title = if m.result_ok { "Done" } else { "Stopped" }.into();
@@ -494,6 +492,66 @@ pub struct Layout {
     pub key_w: f32,
     /// The body has more lines than the card shows.
     pub clipped: bool,
+    /// How the row's words fit (see [`Row`]).
+    pub row: Row,
+}
+
+/// How the title and the detail share the row. Words that do not fit are never cut: the part
+/// that is too long scrolls inside its window, slowly, there and back.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Row {
+    /// Everything fits.
+    Fits,
+    /// The headline fits; the detail scrolls in what is left. `over` is what does not fit.
+    Detail { over: f32 },
+    /// The headline alone is too long: it scrolls and the detail is left out.
+    Title { over: f32 },
+    /// The headline fits and leaves too little room for the detail, which is left out.
+    TitleOnly,
+}
+
+impl Row {
+    /// Does a part of the row scroll?
+    pub fn scrolls(&self) -> bool {
+        matches!(self, Self::Detail { .. } | Self::Title { .. })
+    }
+}
+
+/// The least room in which a scrolling detail is still readable.
+const DETAIL_WINDOW: f32 = 96.0;
+/// A scrolling row waits this long at each end, and moves at this speed (logical pixels a second).
+const MARQUEE_HOLD: f32 = 1.6;
+const MARQUEE_SPEED: f32 = 34.0;
+
+/// How far a row that is `over` too long has scrolled `t` seconds after its words appeared:
+/// it waits, runs to its end, waits, and runs back.
+pub fn marquee(over: f32, t: f32) -> f32 {
+    if over <= 0.5 || t <= 0.0 {
+        return 0.0;
+    }
+    let run = over / MARQUEE_SPEED;
+    let at = t % (2.0 * (MARQUEE_HOLD + run));
+    if at < MARQUEE_HOLD {
+        0.0
+    } else if at < MARQUEE_HOLD + run {
+        (at - MARQUEE_HOLD) * MARQUEE_SPEED
+    } else if at < 2.0 * MARQUEE_HOLD + run {
+        over
+    } else {
+        over - (at - 2.0 * MARQUEE_HOLD - run) * MARQUEE_SPEED
+    }
+}
+
+/// The one width of a task's busy phases: wide enough for the request beside a headline,
+/// between [`EXPANDED_W`] and [`MAX_BUSY_W`]. It depends on the request alone, so it is the
+/// same for the words you said, thinking, every step and a question.
+pub fn busy_width(fit: &str, m: &mut dyn Measure) -> f32 {
+    let need = TEXT_X + HEADLINE_ROOM + m.width(fit, TEXT_SIZE, false) + RIGHT_ROOM;
+    // Whole pixels at every scale step of 0.25 keep the end control on the pixel grid.
+    (need / 4.0)
+        .ceil()
+        .mul_add(4.0, 0.0)
+        .clamp(EXPANDED_W, MAX_BUSY_W)
 }
 
 /// Compute the target layout of `c`.
@@ -515,6 +573,7 @@ pub fn layout(c: &Content, m: &mut dyn Measure) -> Layout {
         hint_y: 0.0,
         key_w: 0.0,
         clipped: false,
+        row: Row::Fits,
     };
     let end_w = if c.end == End::None { 0.0 } else { 8.0 + 28.0 };
     l.title_w = m.width(&c.title, TEXT_SIZE, c.phase == Phase::Working) + 3.0;
@@ -542,12 +601,25 @@ pub fn layout(c: &Content, m: &mut dyn Measure) -> Layout {
         Phase::Idle if c.title.is_empty() => IDLE_W,
         Phase::Idle => TEXT_X + l.title_w + right.max(14.0),
         Phase::Listening => 228.0,
-        Phase::PlanCheck | Phase::Approval | Phase::Heard => EXPANDED_W,
-        Phase::Working if c.end == End::Stop => EXPANDED_W,
+        // One width from the words you said to the end of the work ("Stopping…" included).
+        Phase::PlanCheck | Phase::Approval | Phase::Heard | Phase::Working => busy_width(&c.fit, m),
         _ if c.card => EXPANDED_W,
         _ => (TEXT_X + l.title_w + l.detail_w + right.max(14.0)).clamp(MIN_FIT, MAX_FIT),
     };
     l.text_w = (l.w - TEXT_X - right.max(14.0)).max(0.0);
+    l.row = if l.title_w > l.text_w + 1.0 {
+        Row::Title {
+            over: l.title_w - l.text_w,
+        }
+    } else if l.detail_w <= 0.0 || l.title_w + l.detail_w <= l.text_w + 1.0 {
+        Row::Fits
+    } else if l.text_w - l.title_w >= DETAIL_WINDOW {
+        Row::Detail {
+            over: l.title_w + l.detail_w - l.text_w,
+        }
+    } else {
+        Row::TitleOnly
+    };
     if c.expanded() {
         let inner = l.w - 32.0;
         let pad = if c.body_in_well { 10.0 } else { 0.0 };
@@ -719,11 +791,111 @@ pub(crate) mod tests {
         assert_eq!(c.meta, "step 3");
         // A stalled step shows for how long.
         assert_eq!(Content::of(&m, 75.0).meta, "step 3 · 1:14");
+        // A long request: the pill grows to its limit, and what still does not fit scrolls.
         let l = layout(&c, &mut Mono);
-        assert_eq!(l.w, EXPANDED_W);
+        assert_eq!(l.w, MAX_BUSY_W);
         assert!(l.text_w < l.title_w + l.detail_w);
+        assert!(matches!(l.row, Row::Detail { over } if over > 0.0), "{:?}", l.row);
         let right = 12.0 + l.meta_w + l.key_w + 4.0 + 8.0 + 28.0 + 6.0;
         assert!((TEXT_X + l.text_w + right - l.w).abs() < 0.01);
+    }
+
+    /// The right edge of the pill is where Stop sits: one width from the words heard to the
+    /// last step, whatever the row says.
+    #[test]
+    fn a_task_keeps_one_width_so_stop_never_moves() {
+        let heard = "Open the terminal and run git status";
+        let mut m = Model::new();
+        let mut widths = Vec::new();
+        let mut see = |m: &Model, now: f64| {
+            let c = Content::of(m, now);
+            let l = layout(&c, &mut Mono);
+            widths.push((c.title.clone(), l.w));
+            (c, l)
+        };
+        m.apply(&UiEvent::Heard { text: heard.into() }, 0.0);
+        see(&m, 0.1);
+        m.apply(&UiEvent::Working { task: heard.into() }, 1.0);
+        m.tick(1.0, false);
+        let (c, _) = see(&m, 1.1);
+        assert_eq!((c.title.as_str(), c.end), ("Thinking…", End::Stop));
+        for (i, step) in ["open the terminal", "type git status", "press Enter"]
+            .iter()
+            .enumerate()
+        {
+            m.apply(
+                &UiEvent::Step {
+                    index: i as u32 + 1,
+                    title: (*step).into(),
+                },
+                2.0 + i as f64,
+            );
+            let (c, l) = see(&m, 2.1 + i as f64);
+            // A normal request is shown whole beside every headline: nothing cut, nothing scrolls.
+            assert_eq!(c.detail, heard);
+            assert_eq!(l.row, Row::Fits, "{}", c.title);
+        }
+        m.apply(
+            &UiEvent::Approval {
+                id: 1,
+                what: "run `git status`".into(),
+                timeout_ms: 9000,
+            },
+            6.0,
+        );
+        see(&m, 6.1);
+        m.apply(&UiEvent::StopRequest { from_key: false }, 7.0);
+        let (c, _) = see(&m, 7.1);
+        assert_eq!((c.title.as_str(), c.end), ("Stopping…", End::Close));
+        let w = widths[0].1;
+        assert!(w > EXPANDED_W && w < MAX_BUSY_W, "{w}");
+        assert!(widths.iter().all(|(_, x)| *x == w), "{widths:?}");
+        // A short request keeps the classic width.
+        assert_eq!(busy_width("Open Files", &mut Mono), EXPANDED_W);
+    }
+
+    #[test]
+    fn a_row_that_is_too_long_scrolls_there_and_back() {
+        assert_eq!(marquee(0.0, 5.0), 0.0);
+        let over = 68.0;
+        let run = over / MARQUEE_SPEED;
+        assert_eq!(marquee(over, 0.5), 0.0);
+        assert!((marquee(over, MARQUEE_HOLD + run / 2.0) - over / 2.0).abs() < 0.01);
+        assert_eq!(marquee(over, MARQUEE_HOLD + run + 0.5), over);
+        assert!((marquee(over, 2.0 * MARQUEE_HOLD + 1.5 * run) - over / 2.0).abs() < 0.01);
+        // And again from the start.
+        assert!(marquee(over, 2.0 * (MARQUEE_HOLD + run) + 0.1).abs() < 0.01);
+        // A headline that alone is too long scrolls, and the detail is left out.
+        let m = model(&[
+            UiEvent::Working { task: "t".into() },
+            UiEvent::Step {
+                index: 1,
+                title: "type the whole of the first paragraph of the letter to the landlord again".into(),
+            },
+        ]);
+        let l = layout(&Content::of(&m, 1.0), &mut Mono);
+        assert!(
+            matches!(l.row, Row::Title { over } if over > 100.0),
+            "{:?}",
+            l.row
+        );
+    }
+
+    #[test]
+    fn an_action_before_any_step_is_work_not_thinking() {
+        let mut m = model(&[UiEvent::Working { task: "t".into() }]);
+        assert_eq!(Content::of(&m, 0.1).title, "Thinking…");
+        assert_eq!(m.aura(), crate::state::Aura::Off);
+        m.apply(
+            &UiEvent::Action {
+                label: "click".into(),
+                kind: parachute_core::ui_event::ActionKind::Click,
+                rect: None,
+            },
+            0.2,
+        );
+        assert_eq!(Content::of(&m, 0.3).title, "Working…");
+        assert_eq!(m.aura(), crate::state::Aura::Work);
     }
 
     #[test]
@@ -867,7 +1039,7 @@ pub(crate) mod tests {
             },
         ]);
         assert_eq!(Content::of(&m, 1.0).title, "Empty Trash?");
-        // A result that is only the last order is shown as "Done" and the task.
+        // A result that is only the last order is shown as "Done": the request is not repeated.
         let m = model(&[
             UiEvent::Working {
                 task: "delete the file a.txt".into(),
@@ -879,22 +1051,8 @@ pub(crate) mod tests {
             },
         ]);
         let c = Content::of(&m, 1.0);
-        assert_eq!(
-            (c.title.as_str(), c.detail.as_str()),
-            ("Done", "Delete the file a.txt")
-        );
+        assert_eq!((c.title.as_str(), c.detail.as_str()), ("Done", ""));
         assert!(!c.card);
-    }
-
-    #[test]
-    fn keep_end_drops_words_from_the_start() {
-        assert_eq!(keep_end("delete a.txt", 48), "delete a.txt");
-        let cut = keep_end(
-            "In the terminal, delete the file ~/parachute-pill-test.txt with rm.",
-            48,
-        );
-        assert_eq!(cut, "…the file ~/parachute-pill-test.txt with rm.");
-        assert!(cut.chars().count() <= 48);
     }
 
     #[test]

@@ -111,6 +111,10 @@ pub struct Model {
     pub persistent: bool,
     pub heard: String,
     pub task: String,
+    /// The request the pill is sized for: the same from the words heard to the last step.
+    pub fit: String,
+    /// `fit` is the request just heard, and its task has not ended yet.
+    fit_spoken: bool,
     pub step_index: u32,
     pub step_title: String,
     pub actions: u32,
@@ -152,6 +156,8 @@ impl Model {
             persistent: false,
             heard: String::new(),
             task: String::new(),
+            fit: String::new(),
+            fit_spoken: false,
             step_index: 0,
             step_title: String::new(),
             actions: 0,
@@ -300,6 +306,8 @@ impl Model {
             UiEvent::Level { level } => self.level = level.clamp(0.0, 1.0),
             UiEvent::Heard { text } => {
                 self.heard = text.clone();
+                self.fit = text.clone();
+                self.fit_spoken = true;
                 self.enter(Phase::Heard, now);
             }
             UiEvent::PlanCheck { id, tldr, timeout_ms } => {
@@ -318,6 +326,11 @@ impl Model {
             }
             UiEvent::Working { task } => {
                 self.task = task.clone();
+                // The task of a spoken request keeps the width the pill already has.
+                let spoken = self.fit_spoken && self.fit.chars().count() >= task.chars().count();
+                if !spoken {
+                    self.fit = task.clone();
+                }
                 self.step_index = 0;
                 self.step_title.clear();
                 self.actions = 0;
@@ -376,6 +389,7 @@ impl Model {
             }
             UiEvent::Done { ok, summary, .. } => {
                 self.answer_ask(false, &mut out);
+                self.fit_spoken = false;
                 let stopped = self.stopping || summary == parachute_core::agent::STOPPED;
                 self.stopping = false;
                 self.refused = false;
@@ -402,6 +416,7 @@ impl Model {
             }
             UiEvent::Error { message } => {
                 self.answer_ask(false, &mut out);
+                self.fit_spoken = false;
                 self.error = message.clone();
                 self.enter(Phase::Error, now);
             }
