@@ -17,6 +17,11 @@ The sections below describe the first contract. The interpreter in `src/language
 | `name_contains` in `Q` | Case-insensitive substring of the name, for waiting on content not seen yet. `Q` needs `role`, `name` or `name_contains`. | `Query`, `model.rs` `Node::matches` |
 | `…` suffix | A `name` or `value` ending in `…` or `...` after at least 8 characters matches by prefix, because the view cuts long names. | `model.rs` `same_text` |
 | Window = title or app | `window` in steps and predicates matches the foreground title or the app id, ignoring ASCII case. | `model.rs` `Ui::in_window` |
+| Readable text | Special spaces equal a plain space and invisible marks are ignored in names, values and window titles; a run of white space in a name or title equals one space. | `model.rs` `readable` |
+| Whole name first | In a target, a node whose whole name is the given text wins over longer names that a trailing `…` also matches. | `runtime.rs` |
+| `nth` in predicates | `exists` needs that many matches; `focus` needs the focus on that match. | `Predicate::observe` |
+| `"state":"disabled"` | Matches a node without the state `enabled`. | `Node::matches` |
+| Late reads | A match first read after a wait's deadline is a `timeout`; the read at entry always counts. | `Session::wait` |
 | Streamed parts | The agent validates and runs one top-level step at a time (`Step::parse_one`, `Session::part`), then the goal. Each part is its own session, so the 120 s clock, the 4,096-attempt budget and the patch budget are per part. | `runtime.rs`, `agent/segment.rs` |
 
 The agent loop does not use the repair protocol (`probe`, `find`, `Patch`) yet: after a failure it shows the model the failure report and a fresh view, and asks for a new program.
@@ -40,7 +45,7 @@ The agent loop does not use the repair protocol (`probe`, `find`, `Patch`) yet: 
 
 This task ensures existence, not freshness. For an export that must be new, reserve a fresh destination or assert absence **before** export and use an independent identity/content check where possible. [The runnable example](examples/export.json) waits for either success or a known late dialog before branching.
 
-Objects are closed. No duplicate or unknown fields, nulls, positional records, comments, expressions, interpolation, sleep, recursion or implicit retry. Step and predicate objects have exactly one operator. Names, paths, titles and chords are nonblank strings. `value` and `set_value` may be empty. Strings are exact, case-sensitive, at most 1,024 UTF-8 bytes, no NUL. JSON input ≤65,536 bytes; depth ≤40 edges from root. Validation precedes effects, including validation of dead branches. Invalid documents return a parse/validation string, not a runtime failure.
+Objects are closed. No duplicate or unknown fields, nulls, positional records, comments, expressions, interpolation, sleep, recursion or implicit retry. Step and predicate objects have exactly one operator. Names, paths, titles and chords are nonblank strings. `value` and `set_value` may be empty; the text of `type` may be white space, not empty. Strings are exact, case-sensitive, at most 1,024 UTF-8 bytes, no NUL. JSON input ≤65,536 bytes; depth ≤40 edges from root. Validation precedes effects, including validation of dead branches. Invalid documents return a parse/validation string, not a runtime failure.
 
 ### State and predicates
 

@@ -136,7 +136,8 @@ Turn it on:
   `parachute run --plan "..."`;
 - for one request: begin it with "plan first" ("Plan first: rename the folder
   Reports to Reports 2026."). Also "check with me first", "ask me first",
-  "confirm first", "tell me the plan first", "show me the plan first".
+  "confirm first", "tell me the plan first", "show me the plan first". "Plan first aid
+  training" is an ordinary task, not this phrase.
 
 Answer:
 
@@ -145,6 +146,9 @@ Answer:
 | "yes", "go", "go ahead", "do it", "okay", "sure", "sounds good" ..., the pill's Go button (`parachute listen --send approve`) | It does the plan, and only the plan. |
 | "no", "stop", "cancel", "don't", "never mind" ..., the pill's No button (`--send reject`), Esc, or no answer within 30 s | Nothing is done. |
 | Anything else: "no, use the other folder", "change it to twenty per cent", "but do it in Firefox" | A correction. It makes a new plan with it and asks again (at most three plans). |
+
+A planner that says it cannot do the task ends the run with its reason; you are not asked.
+The screen is read again before every new plan.
 
 In a terminal (`parachute run --plan`) the plan is printed and the answer typed.
 

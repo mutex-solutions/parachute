@@ -154,9 +154,11 @@ Rules of the rendering:
 
 - One node per line: `role "name" value="..." [states]`, indented by depth.
 - Only useful states are printed (`focused`, `checked`, `selected`, `expanded`, `editable`, `pressed`, `active`, `modal`, `scrollable`, `password`). A node that is not enabled shows `disabled`.
+- Names and values are JSON strings, so a copy of one is valid in a program. Special spaces (no-break, thin) are printed as plain ones, and invisible marks are left out; queries match the same way (`readable` in `core/model.rs`).
+- A node gets `nth=N` when an earlier node with the same role and name is not in the view. That is the number to use in a target, because the runtime counts all of them.
 - Names and values longer than 120 characters are cut and end in `…`. A program may copy the cut name with its `…`; it then matches by prefix (`same_text` in `core/model.rs`).
 - Node ids are never printed. Programs cannot address a node by id.
-- When the platform has an agent terminal, its last 40 lines follow under `AGENT TERMINAL`.
+- When the platform has an agent terminal, its last 40 lines follow under `AGENT TERMINAL`, also when the accessibility tree is unavailable.
 - The loop adds `OTHER WINDOWS:` with the platform's list of other windows (`observe_inner` in `core/agent/mod.rs`).
 
 ### Big pages
@@ -171,7 +173,7 @@ A web page can have far more nodes than fit. The budget is `view_limit` lines ti
 | 3 | Off-screen text. |
 | 4 | The tail of long runs of plain links (after the first 4 of 7 or more), and the third and later copy of the same role and name. |
 
-A picked node brings its ancestors along, so the tree stays readable. A label that only repeats its parent's name is never printed. A run of three or more left-out nodes becomes one line such as `… 26 more (24 links) from "Footer", off screen`. Left-out nodes stay in the snapshot, so a program can still act on them by role and name.
+A picked node brings its ancestors along, so the tree stays readable. A label that only repeats whole words of its parent's name is not printed; `On`, `Off`, `Yes`, `No` and numbers always are. A run of three or more left-out nodes becomes one line such as `… 26 more (24 links) from "Footer", off screen`. Left-out nodes stay in the snapshot, so a program can still act on them by role and name.
 
 ## 3. The program language
 
@@ -185,9 +187,9 @@ The full definition is in [`crates/parachute-core/SPEC.md`](../crates/parachute-
 
 A query `Q` picks nodes. It has `role`, `name`, `value`, `state` and `name_contains`; at least one of `role`, `name` or `name_contains` is required. Every field given must hold for the same node (`Node::matches` in `core/model.rs`).
 
-- `role`, `name` and `value` are exact and case-sensitive.
-- `name` and `value` may end in `…` after at least 8 characters; they then match by prefix.
-- `state` is membership, for example `"state":"checked"`.
+- `role`, `name` and `value` are exact and case-sensitive. In a name, any run of white space counts as one space.
+- `name` and `value` may end in `…` after at least 8 characters; they then match by prefix. In a target, a node whose whole name is the given text wins over longer names that start with it.
+- `state` is membership, for example `"state":"checked"`. `"disabled"` matches a node that is not enabled, as the view shows it.
 - `name_contains` is a substring of the name, case ignored. It is for waiting on content the model has not seen yet.
 
 ### Steps
@@ -212,8 +214,8 @@ A query `Q` picks nodes. It has `role`, `name`, `value`, `state` and `name_conta
 
 | Predicate | True when |
 |---|---|
-| `{"exists":Q}` | At least one node matches. |
-| `{"focus":Q}` | The focused node matches. |
+| `{"exists":Q}` | At least one node matches; with `nth`, at least that many. |
+| `{"focus":Q}` | The focused node matches; with `nth`, it is that match. |
 | `{"window":W}` | The window in front is `W`. |
 | `{"file":"~/notes.txt"}` | The file exists. |
 | `{"output":"text"}` | The agent terminal's recent output contains the text. |
@@ -229,7 +231,7 @@ All checked before anything runs (`core/language.rs`):
 |---|---|
 | Document size | 65,536 bytes |
 | JSON nesting | 40 |
-| String length | 1,024 bytes, no NUL |
+| String length | 1,024 bytes, no NUL. The error names the field and its size. |
 | Steps per program, nested ones counted | 256 |
 | Block nesting, predicate nesting | 8 each |
 | `timeout_ms` | 1 to 60,000 |
@@ -251,7 +253,7 @@ There is no cached target and no retry. A success from `dispatch` means the acti
 
 ### Waits
 
-`wait_until` reads at once, then again every 25 ms or when the platform reports a change, until the deadline (`Session::wait` in `core/runtime.rs`). With `stable_ms`, the predicate must stay true on the same nodes for that long; a replaced node restarts the timer. The deadline never moves, whatever happens on screen.
+`wait_until` reads at once, then again every 25 ms or when the platform reports a change, until the deadline (`Session::wait` in `core/runtime.rs`). With `stable_ms`, the predicate must stay true on the same nodes for that long; a replaced node restarts the timer. The deadline never moves, whatever happens on screen, and a match first read after it does not count (the first read always does).
 
 ### Failures
 
@@ -345,7 +347,7 @@ On the command line the last five are turned off with `PARACHUTE_STREAM=0`, `PAR
 
 #### The fast path for "Open X"
 
-`fastpath::opening` reads a task that starts with an opening verb ("open", "launch", "start"), an optional article and a name of up to three words. The platform's `can_open` must confirm the name as exactly one installed app that has no window yet (Linux: exact desktop-entry id or name, Hyprland only; Android: exact label or package). Then the runtime runs `{"open": X}` itself, through the same policy and runtime as any step, and records it as `turn 0` in the history, so the first view the planner gets is the app.
+`fastpath::opening` reads a task that starts with an opening verb ("open", "launch", "start"), an optional article and a name of up to three words. The platform's `can_open` must confirm the name as exactly one installed app that has no window yet (Linux: exact desktop-entry id or name, Hyprland only; Android: exact label or package). A longer name ("Open Calculator Plus"), a condition ("only if Settings is open") or a correction to a plan leaves the task to the planner. Otherwise the runtime runs `{"open": X}` itself, through the same policy and runtime as any step, and records it as `turn 0` in the history, so the first view the planner gets is the app.
 
 - If opening is the whole task ("Open the calculator."), the done-checker is asked at once; a confirmed check ends the run with no planner call.
 - If the task goes on and the app's TARGET APP MAP offers a link that opens it at the right place (`tel:`, `smsto:`, `https://`), the fast path stays out: one reply opens the link and is done, and opening the app's first screen ahead of it would only add a second launch to wait for.
@@ -365,7 +367,7 @@ The `log` callback of `run_task` carries, besides the per-segment lines, lines m
 
 #### Text that was typed is not typed twice
 
-Keys cannot be taken back, and a `type` step has no node the runtime could read back. When a segment's `type` step was delivered and the segment then failed (usually on a goal the planner guessed), the history says `GOAL FAILED, but every step ran and was delivered`, and the next reply is refused once if it types the same text again, with the reason. If the planner sends it a second time, it runs (`Live::retyped` in `core/agent/segment.rs`).
+Keys cannot be taken back, and a `type` step has no node the runtime could read back. When a segment's `type` step was delivered (or may have been: a lost acknowledgement counts) and the segment then failed (usually on a goal the planner guessed), the history says `GOAL FAILED, but every step ran and was delivered`, and the next reply is refused once if it types the same text again, with the reason. This also holds for a `type` step inside an `if` or `while`, and after a reply in between that was not a program. If the planner sends it a second time, it runs (`Live::retyped` and `Typing` in `core/agent/segment.rs`).
 
 ### 4.2 The prompt
 
@@ -409,13 +411,13 @@ OTHER WINDOWS:
 | `{"done":"one sentence"}` | The view already shows the task is complete. |
 | `{"fail":"why"}` | Impossible, unsafe, or it needs something only the user has. |
 
-`extract_json` (`core/agent/model.rs`) takes the first JSON object from the reply, so prose or a code fence around it does no harm.
+`extract_json` (`core/agent/model.rs`) takes the first JSON object that has one of these keys from the reply, so prose, a code fence or a brace in the prose does no harm.
 
 ### 4.3 App maps
 
-An app map is a few hundred bytes of facts about one app: exact labels, shortcuts, deep links, quirks. Built-in maps are compiled in from `crates/parachute-core/maps/*.json`. Your own maps in `~/.config/parachute/maps/*.json` come first (`core/agent/maps.rs`).
+An app map is a few hundred bytes of facts about one app: exact labels, shortcuts, deep links, quirks. Built-in maps are compiled in from `crates/parachute-core/maps/*.json`. Your own maps in `~/.config/parachute/maps/*.json` come first and replace the built-in map of the same app (`core/agent/maps.rs`).
 
-- **APP MAP** is the map whose `apps` list contains the id of the app in front (`for_app`).
+- **APP MAP** is the map whose `apps` list contains the id of the app in front, for this platform (`for_app`).
 - **TARGET APP MAPS** are maps of apps the *task* names, by whole words, for this platform, other than the app in front; at most two (`for_task`). They are shown from the first turn. With one, the model knows the app's first screen or its deep link before the app is open, so it can open the app and keep going in the same segment. "Open the Phone app and dial…" then takes one model call instead of two.
 
 ### 4.4 Streaming: steps run while the model is still writing
@@ -437,9 +439,10 @@ Rules that keep this safe:
 | A refused risky step or the user's Stop ends the reading. | `Live::feed` |
 | **Consistency check.** The finished program's first steps must equal the steps that ran. If not: "the finished reply does not match the steps that ran". | `run_task` |
 | A reply that cannot be parsed and hit the token limit says so in the error. | `run_task` |
+| A reply that may not be a plain segment runs only when it is complete: `fail` or `done` text before the program, a null or non-object step, a `version` other than 1, a second `steps` array. | `StepStream` (`partial.rs`) |
 | Step mode does not stream steps. | `Live::new(opts.stream && opts.mode == Mode::Segments)` |
 
-Because each streamed step is its own session, the 120-second session clock and the instruction budget apply per step there. Time spent running streamed steps counts as run time, not model time.
+Because each streamed step is its own session, the 120-second session clock and the instruction budget apply per step there. Time spent running streamed steps counts as run time, not model time: the loop times the model call itself and takes the steps off.
 
 ### 4.5 Retries
 
@@ -451,13 +454,13 @@ Because each streamed step is its own session, the 120-second session clock and 
 
 | What happened | What the loop does |
 |---|---|
-| The reply is not a JSON object | Adds "your reply was not a JSON object" to the history and asks again. |
+| The reply is not a JSON object | Adds "your reply was not a JSON object" to the history (or that it was cut at the token limit) and asks again. Three in a row end the run. |
 | `{"done": ...}` | Runs the done-check (section 6). Confirmed: the run ends well. Contradicted: the history gets "you said done, but the checker disagrees" and the loop goes on. Uncertain: the run ends as *unverified*. |
 | `{"fail": ...}` | The run ends; the reason is the summary. |
 | The program is invalid | Counts as a failed turn. The error goes into the history. |
-| Step mode, more than one action | The history says so; the model is asked again. |
+| Step mode, more than one action | The history says so; the model is asked again. Three in a row end the run. |
 | Steps ran and the goal held | The history gets `-> ok: steps ran and the goal held`. With `finishes_task`, the done-check runs. |
-| The same steps as last turn, for the same view | The goal held, but nothing changed. Counts as a failed turn, and the model is told to do something different. |
+| The same steps as last turn, for the same view | If the goal held and the view is still the same afterwards, nothing changed. Counts as a failed turn (with `finishes_task`, the done-check runs first), and the model is told to do something different. |
 | A step or the goal failed | Counts as a failed turn. The failure report goes into the history. |
 | The user did not approve a risky step | The run ends at once. |
 
@@ -466,8 +469,8 @@ Each history line names what was acted on, for example `[click #54 ok (ACTION_CL
 ### 4.7 Limits and how a run ends
 
 - **Turn limit.** 12 turns by default (`--max-turns`; the Android app accepts 1 to 40).
-- **Failure counting.** Three invalid or failed segments *in a row* end the run. One good segment resets the count. A segment that repeats the last one on an unchanged view counts as failed, so a plan that goes in circles ends after three repeats.
-- **Stop.** The cancel flag is checked before every turn and before every step. The policy wrapper refuses every further effect and cuts waits short.
+- **Failure counting.** Three invalid or failed segments *in a row* end the run. One good segment resets the count. A repeated segment that leaves the view unchanged counts as failed, so a plan that goes in circles ends after three repeats.
+- **Stop.** The cancel flag is checked before every turn and before every step. The policy wrapper refuses every further effect and cuts waits short. A Stop during a check or a plan wins over its verdict: the run ends as `stopped`.
 
 `Outcome.end` says why the run ended (`End` in `core/agent/mod.rs`). `ok` is true only for `done`.
 
@@ -528,7 +531,7 @@ Streamed steps go through the same wrapper (`Live::run` in `core/agent/segment.r
 | Enter or Space on a button | Pressing Enter or Space, or typing a space or a line break, while a risky button has the focus asks like a click on it. So does a Tab followed by such a press in one step, when a risky button is on the screen. |
 | Permanent delete | A chord with Shift and Delete, in any spelling or order. |
 | Running a line in a terminal | When a terminal has the keyboard: typed text with a line break or control character, `Enter`, `Ctrl+J`, `Ctrl+M`, `Ctrl+O` and the paste chords. This asks for every command, also a read-only one, because the line may already hold something else. A terminal is known by its app id, by the process behind the window, or by the role of the focused node. |
-| Enter that sends | `Enter` (also with modifiers), or typed text with a line break in it, when the app in front is a chat app: Google Messages, Telegram, WhatsApp, Signal, Slack, Discord, Messenger, Element. |
+| Enter that sends | `Enter` (also with modifiers), or text with a line break in it (`type` or `set_value`), when the app in front is a chat app: Google Messages, Telegram, WhatsApp, Signal, Slack, Discord, Messenger, Element, also as a web app or as a browser page with such a title. Enter in the browser's address bar does not ask. |
 | Shell commands | Every `shell` step asks, unless each command on the line is on the read-only list (`ls`, `cat`, `grep`, `find`, `git status`, …). Editors, pagers, `man` and `cargo` are not on it, because they can start other programs. These always ask: `sudo`, `rm`, `mkfs`, `dd`, `shutdown`, `reboot`, `chmod -R`, `chown -R`, pipes into `sh` or `bash`, `curl`, `wget`, `git push`, `git reset --hard`, `pacman`, `yay`, `npm publish`; a redirect into a file (`>`, `>>`, `>&name`, except to `/dev/null`); command substitution (`$(…)`, backticks); options that write a file, delete or start a program (`find -delete`, `-exec`, `-fprint`; `rg --pre`; `git diff --output`; `tree -o`; `file -C`; `history -w`); `git branch` unless it only lists. Options are checked after quotes and backslashes are removed, and a word that the shell could still turn into an option (`$X`, `-del*`) asks. So does a line the check cannot follow exactly: here-documents, `${…}`, comments, tabs (`core/agent/shell_line.rs`). A command with any other control character is refused, also with `--yes`. |
 | Reading secrets | A read-only command still asks when it may print a key: `env`, `ps e`, `$..._KEY` and similar variables, `/proc/*/environ`, and anything in `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.config/parachute`, `.env` files and the like, also through a shell pattern, and `grep -r` over the home folder (`agent/private.rs`). |
 | Sending terminal text | Putting a web address in a field, or pressing Enter on one, asks when the address holds a piece of the agent terminal's output, or a long code while there is such output. The question names the site only. |
@@ -585,7 +588,7 @@ The model saying "done" is not proof. An independent checker decides (`core/agen
 
 | Checker | How it decides |
 |---|---|
-| **Jev** (TypeSafe; needs `TYPESAFE_API_KEY`) | One typed question, "Does the screen show clear evidence that the task is complete?", answered with a probability. 0.8 or more: Confirmed. 0.2 or less: Contradicted. Between: Uncertain. Model `jev-latest`, or `PARACHUTE_JEV_MODEL`. `checker.jev = false` (`PARACHUTE_JEV=0`) turns it off, whatever keys are set. |
+| **Jev** (TypeSafe; needs `TYPESAFE_API_KEY`) | One typed question, "Does the screen show clear evidence that the task is complete?", answered with a probability. 0.8 or more: Confirmed. 0.2 or less: Contradicted. Between: Uncertain. A number outside 0 to 1 is an error. Model `jev-latest`, or `PARACHUTE_JEV_MODEL`. `checker.jev = false` (`PARACHUTE_JEV=0`) turns it off, whatever keys are set. |
 | **Model checker** | A chat model gets `VERIFY_SYSTEM` (`core/agent/prompt.rs`), the task, the steps that ran and the view. It answers `{"verdict":"confirmed"\|"contradicted"\|"uncertain","why":"..."}`. Anything else is Uncertain. |
 | **Offline** | Always Uncertain. Used in tests. |
 
@@ -615,10 +618,12 @@ A default fast model is wrapped in `Fallback`: if the endpoint rejects it with a
 
 | Moment | What is checked |
 |---|---|
-| The model answers `done` | The task against a fresh view. |
+| The model answers `done` | The task, the steps that ran and the closing words, against a fresh view. |
 | A segment with `finishes_task` held its goal | The task plus the history of steps ("each checked by the runtime on a fresh read") plus the goal that held, against a fresh view. The steps are evidence the final screen cannot show, such as which result was opened. |
-| The same, and the goal can only hold if a file exists (a `file` test, alone or inside an `all`) and no step is a `shell` step | No checker is asked. A file on disk is proof. The log says `check (runtime): file goal held on disk`. |
-| **Early check.** A segment held its goal but did not claim to finish | Jev is asked on its own thread while the planner writes the next segment. Before the first step of that next reply runs, the loop waits up to 3 s for the answer. Confirmed: the run ends there; nothing of the new reply runs. Anything else: the reply is used as normal. Only Jev offers this. |
+| The same, and the goal can only hold if a file exists (a `file` test, alone or inside an `all`), this run created or changed that file (`Platform::changed_since`; Linux only), and no step is a `shell` step | No checker is asked. A new file on disk is proof; one that was there before is not. The log says `check (runtime): file goal held on disk`. |
+| **Early check.** A segment held its goal but did not claim to finish | Jev is asked on its own thread while the planner writes the next segment. Before the first step of that next reply runs, the loop waits up to 3 s for the answer. Confirmed: the run ends there; nothing of the new reply runs. Anything else: the reply is used as normal. Only Jev offers this. Not for questions ("What time is it?"): the screen may show the answer, but only a `done` reply says it. |
+
+If the next planner call fails or its reply is not JSON, a Confirmed early check still ends the run as done.
 
 When the early check ends a run, the summary is the answer of a `done` reply if one arrived, otherwise empty (the person is told "Done.").
 
