@@ -62,6 +62,11 @@ have() { command -v "$1" >/dev/null 2>&1; }
 
 usage() { sed -n '3,33p' "$0" 2>/dev/null | sed 's/^# \{0,1\}//'; }
 
+# Everything from here on is one function, called on the last line: with `curl | sh`
+# a download that stops half-way is then a syntax error, not half an install. The call
+# is in braces, so that a cut inside that line runs nothing either.
+main() {
+
 while [ $# -gt 0 ]; do
     case "$1" in
         --yes | -y) YES=1 ;;
@@ -534,6 +539,13 @@ uinput_group() { # the group that may write /dev/uinput, if it is not root's
     awk -F: -v gid="$4" '$3 == gid { print $1; found = 1 } END { exit !found }' /etc/group
 }
 
+# What membership of group input means; said before the question.
+warn_input_group() {
+    say '  Know this first: group input can read every keyboard and mouse, not only type. After this,'
+    say '  any program running as you can type keys and can log all you type, passwords included.'
+    say "  To take it back: sudo gpasswd -d $USER input (or this installer with --uninstall)."
+}
+
 step 'Keyboard (/dev/uinput)'
 if [ -w "$UINPUT" ]; then
     ok 'you can write /dev/uinput: Parachute can type keys'
@@ -549,6 +561,7 @@ else
             note "you are in group $group already, but this session started before that: log out and in again (or reboot)."
         else
             say "  Group $group may write it. This adds $USER to that group."
+            [ "$group" != input ] || warn_input_group
             if ask "Add $USER to group $group (uses sudo)?"; then
                 as_root usermod -aG "$group" "$USER" && remember uinput_group_added "$group"
                 note 'log out and in again (or reboot) for the group to take effect.'
@@ -559,7 +572,7 @@ else
         say "    1. load the uinput module now and at boot ($MODULES_LOAD)"
         say "    2. add a udev rule so group input may write /dev/uinput ($UDEV_RULE)"
         say "    3. add $USER to group input"
-        say '  Note: any program running as you can then type keys, as on most desktops with ydotool or kanata.'
+        warn_input_group
         if ask 'Set up /dev/uinput now (uses sudo)?'; then
             as_root modprobe uinput || warn 'could not load the uinput module'
             if [ ! -e "$MODULES_LOAD" ]; then
@@ -717,3 +730,6 @@ say '  3. parachute demo       watch it act on this desktop, with no model'
 say '  4. parachute run --ui "Open the Files app and go to the Downloads folder."'
 say '  5. SUPER + ALT + P      open the assistant and say the task (needs a speech server or an ElevenLabs key)'
 say "Remove it again with: curl -fsSL https://raw.githubusercontent.com/${REPO#https://github.com/}/main/install.sh | sh -s -- --uninstall"
+
+}
+{ main "$@"; }
