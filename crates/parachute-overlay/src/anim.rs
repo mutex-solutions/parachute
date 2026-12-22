@@ -212,7 +212,7 @@ impl Anim {
             // whole overlay under a tenth of one core (see `examples/bench.rs`).
             Phase::Listening | Phase::Heard | Phase::Opening => Some(1.0 / 30.0),
             Phase::Working => Some(1.0 / 20.0),
-            Phase::PlanCheck | Phase::Approval => Some(1.0 / 15.0),
+            Phase::PlanCheck | Phase::Approval => Some(1.0 / 12.0),
             Phase::Error | Phase::Done if since < 3.0 => Some(1.0 / 30.0),
             Phase::Idle | Phase::Done | Phase::Error if since < 20.0 => Some(1.0 / 12.0),
             // Long idle: freeze the smoke; nothing is drawn until the next event.
