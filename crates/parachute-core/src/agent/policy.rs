@@ -1,40 +1,9 @@
 //! Runtime policy: risky clicks and keys need the user's yes, whatever the model wrote.
 use super::private;
+use super::risk::{self, printable};
 use super::shell_line::{self, Word, has_control_char};
-use crate::{Action, Backend, DispatchError, Effect, Ui};
+use crate::{Action, Backend, DispatchError, Effect, Node, Ui};
 use std::sync::atomic::{AtomicBool, Ordering};
-
-const RISKY: &[&str] = &[
-    "delete",
-    "remove",
-    "erase",
-    "format",
-    "uninstall",
-    "install",
-    "send",
-    "post",
-    "publish",
-    "pay",
-    "buy",
-    "purchase",
-    "checkout",
-    "check out",
-    "place order",
-    "confirm and pay",
-    "commit to buy",
-    "bid",
-    "transfer",
-    "submit order",
-    "subscribe",
-    "allow",
-    "grant",
-    "call",
-    "empty trash",
-    "factory reset",
-    "sign out",
-    "log out",
-    "discard",
-];
 
 /// What to do when an action looks risky.
 pub trait Approver {
@@ -58,50 +27,127 @@ impl Approver for AllowAll {
     }
 }
 
+/// The question an effect earns ("click \"Buy It Now\""), or `None` if it may run without one.
+/// The text is safe to print: see [`risk::printable`].
 pub fn risky_label(ui: &Ui, effect: &Effect) -> Option<String> {
-    if let Some(leak) = private::leak(ui, effect) {
-        return Some(leak);
+    let leak = private::leak(ui, effect).map(|l| printable(&l));
+    match (risky_action(ui, effect), leak) {
+        // One must not hide the other: a line run in a terminal can also carry a secret.
+        (Some(action), Some(leak)) => Some(format!("{action}, and {leak}")),
+        (action, leak) => action.or(leak),
     }
-    let text = match effect {
-        Effect::Act {
-            id,
-            action: Action::Click | Action::LongClick,
-            ..
-        } => {
-            let n = ui.nodes.iter().find(|n| n.id == *id)?;
-            format!("{} {}", n.name, n.value)
-        }
-        Effect::Key { chord, .. } if chord.eq_ignore_ascii_case("Shift+Delete") => "permanent delete".into(),
-        Effect::Shell(cmd) => return risky_shell(cmd).then(|| format!("run `{cmd}`")),
-        // A line break in typed text presses Enter in the middle of it.
-        Effect::Type { text, .. } if text.contains(['\n', '\r']) && sends_on_enter(ui) => {
-            return Some(format!(
-                "type text with a line break in {} (may send a message)",
-                ui.app.as_deref().unwrap_or("a chat app")
-            ));
-        }
-        Effect::Key { chord, .. } if is_enter(chord) && sends_on_enter(ui) => {
-            return Some(format!(
-                "press {chord} in {} (may send a message)",
-                ui.app.as_deref().unwrap_or("a chat app")
-            ));
-        }
-        _ => return None,
-    };
-    let lower = text.to_lowercase();
-    RISKY
-        .iter()
-        .any(|w| contains_word(&lower, w))
-        .then(|| match effect {
-            Effect::Act { .. } => format!("click \"{}\"", text.trim()),
-            Effect::Key { chord, .. } => format!("press {chord}"),
-            _ => unreachable!(),
-        })
 }
 
+/// What `effect` presses, runs or deletes, if that needs a yes.
+fn risky_action(ui: &Ui, effect: &Effect) -> Option<String> {
+    match effect {
+        Effect::Act { id, action, .. } => {
+            let node = ui.nodes.iter().find(|n| n.id == *id)?;
+            match action {
+                Action::Click | Action::LongClick => risky_press(ui, node),
+                Action::Focus => None,
+                // Where a value cannot be set, the platform focuses the node and types.
+                Action::SetValue(text) => risky_typing(ui, Some(node), text),
+            }
+        }
+        Effect::Key { chord, .. } => risky_key(ui, chord),
+        Effect::Type { text, .. } => risky_typing(ui, risk::focused(ui), text).or_else(|| {
+            // A line break in typed text presses Enter in the middle of it.
+            (text.contains(['\n', '\r']) && sends_on_enter(ui)).then(|| {
+                format!(
+                    "type text with a line break in {} (may send a message)",
+                    app_name(ui, "a chat app")
+                )
+            })
+        }),
+        Effect::Shell(cmd) => risky_shell(cmd).then(|| format!("run `{}`", printable(cmd))),
+        _ => None,
+    }
+}
+
+/// Whether a chord presses Enter, alone or with other keys.
 pub(super) fn is_enter(chord: &str) -> bool {
-    let c = chord.to_ascii_lowercase();
-    c == "enter" || c == "return" || c.ends_with("+enter") || c.ends_with("+return")
+    risk::keys(chord).contains("enter")
+}
+
+fn app_name(ui: &Ui, otherwise: &str) -> String {
+    printable(ui.app.as_deref().unwrap_or(otherwise))
+}
+
+/// Pressing `node`, by a click or with a key while it has the focus.
+fn risky_press(ui: &Ui, node: &Node) -> Option<String> {
+    risk::risky_node(ui, node).then(|| {
+        let label = printable(format!("{} {}", node.name, node.value).trim());
+        if label.is_empty() {
+            format!("click a {} without a name", printable(&node.role))
+        } else {
+            format!("click \"{label}\"")
+        }
+    })
+}
+
+fn risky_key(ui: &Ui, chord: &str) -> Option<String> {
+    let keys = risk::keys(chord);
+    let has = |k: &str| keys.contains(k);
+    let chord = printable(chord);
+    if has("shift") && has("delete") {
+        return Some(format!("press {chord} (deletes for good)"));
+    }
+    if risk::in_terminal(ui) && risk::runs_in_terminal(&keys) {
+        return Some(format!(
+            "press {chord} in {} (a terminal: runs what is typed there)",
+            app_name(ui, "a terminal")
+        ));
+    }
+    if has("enter") && sends_on_enter(ui) {
+        return Some(format!(
+            "press {chord} in {} (may send a message)",
+            app_name(ui, "a chat app")
+        ));
+    }
+    if !has("enter") && !has("space") {
+        return None;
+    }
+    if has("tab") {
+        return risky_press_after_tab(ui);
+    }
+    // Enter and Space press the button that has the focus.
+    let node = risk::focused(ui).filter(|n| !risk::takes_text(n))?;
+    risky_press(ui, node)
+}
+
+/// Typing `text` with the keyboard while `node` has the focus.
+fn risky_typing(ui: &Ui, node: Option<&Node>, text: &str) -> Option<String> {
+    // Always, also for a read-only command: the line may already hold something else.
+    if risk::in_terminal(ui) && risk::text_runs_in_terminal(text) {
+        return Some(format!(
+            "type `{}` in {} (a terminal: runs it)",
+            printable(text),
+            app_name(ui, "a terminal")
+        ));
+    }
+    let presses = |t: &str| t.contains(['\n', '\r', ' ']);
+    if presses(text)
+        && let Some(label) = node
+            .filter(|n| !risk::takes_text(n))
+            .and_then(|n| risky_press(ui, n))
+    {
+        return Some(label);
+    }
+    // After a Tab the focus may be on any button; words with spaces in the next field are
+    // ordinary, so only a press right after the Tab or a line break counts.
+    let (_, after) = text.split_once('\t')?;
+    let moved = after.contains(['\n', '\r']) || text.contains("\t ");
+    moved.then(|| risky_press_after_tab(ui)).flatten()
+}
+
+/// Tab and then Enter or Space in one effect: asks if any button it may reach is risky.
+fn risky_press_after_tab(ui: &Ui) -> Option<String> {
+    ui.nodes
+        .iter()
+        .filter(|n| !risk::takes_text(n))
+        .find_map(|n| risky_press(ui, n))
+        .map(|label| format!("move with Tab and press a button (it may {label})"))
 }
 
 /// Apps where Enter in a text field usually sends what was typed.
@@ -280,17 +326,6 @@ fn lists_matching_branches(args: &[Word]) -> bool {
             let known = LISTS_BRANCHES.contains(&w.text.as_str()) || SEARCHES.contains(&w.text.as_str());
             !w.may_become_flag && (known || !w.text.starts_with('-'))
         })
-}
-
-fn contains_word(hay: &str, word: &str) -> bool {
-    hay.match_indices(word).any(|(i, _)| {
-        let before = hay[..i].chars().next_back().is_none_or(|c| !c.is_alphanumeric());
-        let after = hay[i + word.len()..]
-            .chars()
-            .next()
-            .is_none_or(|c| !c.is_alphanumeric());
-        before && after
-    })
 }
 
 /// Wraps a backend; asks the approver before a risky effect is delivered.

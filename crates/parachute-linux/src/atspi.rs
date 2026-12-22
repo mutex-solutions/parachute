@@ -832,6 +832,8 @@ impl Atspi {
                 files: BTreeSet::new(),
                 terminal: None,
                 context: truncated.then(|| format!("(tree cut off after {} ms)", self.deadline.as_millis())),
+                // Set by the backend, which asks the compositor.
+                terminal_in_front: false,
             },
             Some(app_name),
         ))

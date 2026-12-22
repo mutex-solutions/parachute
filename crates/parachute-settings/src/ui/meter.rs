@@ -1,4 +1,4 @@
-//! "Mic level now": a 24-segment meter of the default microphone, green with the last
+//! "Level": a 24-segment meter of the default microphone, green with the last
 //! four segments amber. It records only while it is on screen, through `parec` (the
 //! PulseAudio/PipeWire recorder), and keeps nothing.
 
@@ -78,8 +78,8 @@ fn rgb(c: parachute_config::theme::Rgb) -> (f64, f64, f64) {
 /// The row with the meter.
 pub fn row(ctx: &Rc<Ctx>) -> adw::ActionRow {
     let row = adw::ActionRow::builder()
-        .title("Mic level now")
-        .subtitle("live · default input · say something")
+        .title("Level")
+        .subtitle("Say something: the bar moves with your voice.")
         .use_markup(false)
         .focusable(false)
         .build();
@@ -123,7 +123,7 @@ pub fn row(ctx: &Rc<Ctx>) -> adw::ActionRow {
             }
             let started = start(&level);
             if started.is_none() {
-                row.set_subtitle("needs the parec command (pipewire-pulse) to show the level");
+                row.set_subtitle("The level needs the parec command (package libpulse).");
             }
             child.replace(started);
         });

@@ -536,8 +536,11 @@ impl Backend for LinuxBackend {
                 ..Ui::default()
             },
         };
+        // The keyboard goes to the active window, also when the view shows another app.
+        let active = hypr::active_window();
+        ui.terminal_in_front = active.as_ref().is_some_and(term_context::is_terminal);
         if self.app.is_none()
-            && let Some(note) = active_terminal_note(&ui)
+            && let Some(note) = active.and_then(|hw| active_terminal_note(&ui, &hw))
         {
             ui.context = Some(match ui.context.take() {
                 Some(c) => format!("{note} {c}"),
@@ -620,12 +623,11 @@ impl Backend for LinuxBackend {
 
 /// On Hyprland, when the shown window is a terminal: its tty, foreground
 /// command and cwd, read from /proc.
-fn active_terminal_note(ui: &Ui) -> Option<String> {
-    let hw = hypr::active_window()?;
-    if ui.window.as_deref() != Some(hw.title.as_str()) || !term_context::looks_like_terminal_window(&hw) {
+fn active_terminal_note(ui: &Ui, hw: &hypr::Window) -> Option<String> {
+    if ui.window.as_deref() != Some(hw.title.as_str()) || !term_context::looks_like_terminal_window(hw) {
         return None;
     }
-    term_context::context_for(&hw, &hypr::clients()).map(|c| term_context::summary(&c))
+    term_context::context_for(hw, &hypr::clients()).map(|c| term_context::summary(&c))
 }
 
 /// One log line for an effect; acted-on nodes are named from `ui`, the

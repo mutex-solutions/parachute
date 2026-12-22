@@ -114,7 +114,7 @@ impl PlanApprover for VoicePlan<'_> {
         eprintln!(
             "parachute listen: plan {}: {} {}",
             r.round,
-            r.plan,
+            parachute_core::agent::risk::printable_lines(r.plan),
             plan::QUESTION
         );
         let _card = crate::ui::show_plan(r.plan);

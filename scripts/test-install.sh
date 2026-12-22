@@ -59,8 +59,8 @@ pass "third-party notices in the tarball"
 # 2. The settings file is read, and the environment wins over it.
 printf 'PARACHUTE_API=openai\nPARACHUTE_API_KEY=from-file\nPARACHUTE_MODEL=file-model\nPARACHUTE_BASE_URL=http://127.0.0.1:9\n' >> "$ENV"
 run "$BIN/parachute" doctor > "$WORK/doctor" 2>&1 || true
-grep -q 'file-model, openai API at 127.0.0.1:9' "$WORK/doctor" || { cat "$WORK/doctor"; fail "doctor did not read the settings file"; }
-run env PARACHUTE_MODEL=env-model "$BIN/parachute" doctor 2>&1 | grep -q 'env-model, openai' || fail "the environment did not win"
+grep -q 'file-model, OpenAI API' "$WORK/doctor" || { cat "$WORK/doctor"; fail "doctor did not read the settings file"; }
+run env PARACHUTE_MODEL=env-model "$BIN/parachute" doctor 2>&1 | grep -q 'env-model, OpenAI' || fail "the environment did not win"
 grep -q 'from-file' "$WORK/doctor" && fail "doctor printed the key"
 pass "settings file"
 

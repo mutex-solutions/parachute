@@ -40,7 +40,7 @@ monitor parsing, capture layout, batch reply accounting),
 crates/parachute-linux/src/atspi.rs (window matching for multi-window apps,
 placeholder text), crates/parachute-linux/src/atspi_verify.rs (text
 read-back), crates/parachute-linux/src/term_context.rs (terminal context
-from /proc).
+from /proc), crates/parachute-core/src/agent/risk.rs (list of terminal apps).
 
 -------------------------------------------------------------------------------
 IlyasKhallouki/hypruse, commit 78ba47a
