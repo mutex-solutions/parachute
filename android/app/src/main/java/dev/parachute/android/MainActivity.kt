@@ -128,9 +128,9 @@ class MainActivity : Activity(), TaskRunner.Listener {
             imeOptions = EditorInfo.IME_ACTION_GO
             setRawInputType(android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES)
             // The keyboard's Go, and Enter on a hardware keyboard, both run the task.
-            setOnEditorActionListener { _, action, event ->
-                val enter = event?.keyCode == android.view.KeyEvent.KEYCODE_ENTER
-                if (action == EditorInfo.IME_ACTION_GO || enter) { if (event == null || event.action == android.view.KeyEvent.ACTION_DOWN) runTyped(); true } else false
+            setOnEditorActionListener { _, action, _ -> if (action == EditorInfo.IME_ACTION_GO) { runTyped(); true } else false }
+            setOnKeyListener { _, code, event ->
+                if (code == android.view.KeyEvent.KEYCODE_ENTER) { if (event.action == android.view.KeyEvent.ACTION_UP) runTyped(); true } else false
             }
         }
         val send = ImageView(this).apply {
