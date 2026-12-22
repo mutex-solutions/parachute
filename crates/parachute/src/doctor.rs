@@ -582,10 +582,13 @@ fn typesafe() -> Line {
         return Line::skip("typesafe", "Switched off (checker.jev). Jev is never asked.");
     }
     if Jev::from_env().is_none() {
-        return Line::skip("typesafe", "Off. Optional: it double-checks that a task is done.");
+        return Line::skip(
+            "typesafe",
+            "Off. Optional, recommended: it double-checks that a task is done.",
+        );
     }
     match get("https://api.typesafe.ai/", &[]) {
-        Ok(r) => Line::ok("typesafe", "On. The key is checked when it is first used.").ms(r.ms),
+        Ok(r) => Line::ok("typesafe", "On. To try the key: parachute setup check.").ms(r.ms),
         Err(e) => Line::warn(
             "typesafe",
             "api.typesafe.ai does not answer. The model checks results instead.",
@@ -599,24 +602,40 @@ fn typesafe() -> Line {
 fn voice() -> Vec<Line> {
     let local = env("SPEECH_BASE_URL");
     let eleven = env("ELEVENLABS_API_KEY");
-    if local.is_none() && eleven.is_none() {
+    if parachute_voice::stt::from_env().is_err() && local.is_none() && eleven.is_none() {
         return vec![Line::skip(
             "voice",
-            "Off. Add a speech server or an ElevenLabs key in Settings → Voice.",
+            "Off. Choose how Parachute hears you in Settings → Setup.",
         )];
     }
     let mut lines = Vec::new();
+    let with = |backend: &str, command: &str| match (backend, env(command)) {
+        ("command", Some(c)) => c,
+        (b, _) => b.to_string(),
+    };
+    if let (Ok(stt), Ok(tts)) = (parachute_voice::stt::from_env(), parachute_voice::tts::from_env()) {
+        let speaks = tts.map_or("Does not speak.".into(), |t| {
+            format!("Speaks with {}.", with(t.name(), "PARACHUTE_TTS_COMMAND"))
+        });
+        lines.push(Line::ok(
+            "voice",
+            format!(
+                "Hears with {}. {speaks}",
+                with(stt.name(), "PARACHUTE_STT_COMMAND")
+            ),
+        ));
+    }
     if let Err(e) = parachute_voice::stt::from_env() {
         lines.push(Line::fail(
             "voice",
             format!("{e:#}"),
-            "Open Settings → Voice, or read docs/configuration.md.",
+            "Open Settings → Setup, or read docs/configuration.md.",
         ));
     } else if let Err(e) = parachute_voice::tts::from_env() {
         lines.push(Line::fail(
             "voice",
             format!("{e:#}"),
-            "see the settings table in docs/omarchy.md",
+            "Open Settings → Setup, or read docs/configuration.md.",
         ));
     }
     if let Some(base) = local {
