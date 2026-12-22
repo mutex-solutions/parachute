@@ -13,7 +13,7 @@ trap 'rm -f "$schema" "$doc.new"' EXIT
 if [ $# -ge 1 ]; then
     "$1" config schema --markdown > "$schema"
 else
-    cargo run --quiet --locked -p parachute -- config schema --markdown > "$schema"
+    cargo run --quiet --locked -p parachute-agent --bin parachute -- config schema --markdown > "$schema"
 fi
 awk -v schema="$schema" '
     /^<!-- generated:begin/ { print; print ""; while ((getline line < schema) > 0) print line; skip = 1; next }
