@@ -573,20 +573,26 @@ fn model() -> Vec<Line> {
 
 fn typesafe() -> Line {
     if env("TYPESAFE_API_KEY").is_none() {
+        let has_key = parachute_config::Config::load()
+            .is_ok_and(|c| c.file_value("secrets.typesafe_api_key").is_some());
         return Line::skip(
             "typesafe",
-            "not set up (optional: TYPESAFE_API_KEY adds Jev as the first done-checker)",
+            if has_key {
+                "Jev is off (checker.jev is false); the model checks results itself"
+            } else {
+                "Jev is off: no key. Optional, recommended: it double-checks that a task is done. Add the TypeSafe Jev key in parachute settings"
+            },
         );
     }
     match get("https://api.typesafe.ai/", &[]) {
         Ok(r) => Line::ok(
             "typesafe",
-            "api.typesafe.ai reachable (the key is checked on first use)",
+            "Jev is on: api.typesafe.ai reachable (parachute setup check tries the key)",
         )
         .ms(r.ms),
         Err(e) => Line::warn(
             "typesafe",
-            format!("api.typesafe.ai does not answer: {e}"),
+            format!("Jev is on, but api.typesafe.ai does not answer: {e}"),
             "runs still work: the model checks the result instead. Check your network",
         ),
     }
@@ -596,13 +602,24 @@ fn typesafe() -> Line {
 fn voice() -> Vec<Line> {
     let local = env("SPEECH_BASE_URL");
     let eleven = env("ELEVENLABS_API_KEY");
-    if local.is_none() && eleven.is_none() {
+    if parachute_voice::stt::from_env().is_err() && local.is_none() && eleven.is_none() {
         return vec![Line::skip(
             "voice",
-            "not set up (optional: SPEECH_BASE_URL or ELEVENLABS_API_KEY for parachute listen)",
+            "not set up (optional: pick a voice in parachute settings, or set SPEECH_BASE_URL or ELEVENLABS_API_KEY)",
         )];
     }
     let mut lines = Vec::new();
+    let with = |backend: &str, command: &str| match (backend, env(command)) {
+        ("command", Some(c)) => c,
+        (b, _) => b.to_string(),
+    };
+    if let (Ok(stt), Ok(tts)) = (parachute_voice::stt::from_env(), parachute_voice::tts::from_env()) {
+        let out = tts.map_or("off".into(), |t| with(t.name(), "PARACHUTE_TTS_COMMAND"));
+        lines.push(Line::ok(
+            "voice",
+            format!("in: {} · out: {out}", with(stt.name(), "PARACHUTE_STT_COMMAND")),
+        ));
+    }
     if let Err(e) = parachute_voice::stt::from_env() {
         lines.push(Line::fail(
             "voice",

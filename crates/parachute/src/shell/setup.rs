@@ -20,6 +20,13 @@ pub enum SetupCmd {
     Bindings(Opts),
     /// Bar item and key bindings together
     All(Opts),
+    /// Try the model, voice in, voice out and the done-checker, and say what to fix. Makes one
+    /// tiny call to each service that is set up. Exits non-zero when one does not work
+    Check {
+        /// Print the result as JSON
+        #[arg(long)]
+        json: bool,
+    },
     /// Say what is set up: the bar item and the key bindings
     Status,
     /// List the keys in [keys] that Hyprland already binds to something else, one per
@@ -149,6 +156,7 @@ pub fn run(cmd: SetupCmd) -> Result<()> {
             bar(o)?;
             bindings(o)
         }
+        SetupCmd::Check { json } => std::process::exit(super::check::run(json)),
         SetupCmd::Conflicts => {
             let config = Config::load()?;
             for name in ["keys.toggle", "keys.hold", "keys.stop"] {

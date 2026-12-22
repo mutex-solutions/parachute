@@ -135,7 +135,9 @@ impl HttpModel {
                 "gpt-6.3-astra",
             ),
         };
-        let key = key.context(
+        // A server of one's own (Ollama, llama.cpp) often wants no key.
+        let own_server = api == Api::OpenAi && env(&["PARACHUTE_BASE_URL", "OPENAI_BASE_URL"]).is_some();
+        let key = key.or_else(|| own_server.then(String::new)).context(
             "no model key: set PARACHUTE_API_KEY (and PARACHUTE_BASE_URL, PARACHUTE_MODEL), or ANTHROPIC_API_KEY, or OPENAI_API_KEY",
         )?;
         let model = model_override
@@ -169,6 +171,7 @@ impl HttpModel {
                 ("x-api-key", self.key.clone()),
                 ("anthropic-version", "2023-06-01".to_string()),
             ],
+            Api::OpenAi if self.key.is_empty() => vec![],
             Api::OpenAi => vec![("authorization", format!("Bearer {}", self.key))],
         };
         move || warm(&url, &headers)
@@ -180,6 +183,7 @@ impl HttpModel {
                 .set("x-api-key", &self.key)
                 .set("authorization", &format!("Bearer {}", self.key))
                 .set("anthropic-version", "2023-06-01"),
+            Api::OpenAi if self.key.is_empty() => req,
             Api::OpenAi => req.set("authorization", &format!("Bearer {}", self.key)),
         }
     }

@@ -349,9 +349,15 @@ pub fn env_overrides(name: &str) -> bool {
     std::env::var_os(name).is_some_and(|v| !v.is_empty()) && !from_files().iter().any(|n| n == name)
 }
 
-fn from_files() -> Vec<String> {
+/// The names `parachute` (this one, or the one that started it) set from the files.
+pub fn from_files() -> Vec<String> {
     std::env::var(FROM_FILES_VAR)
-        .map(|v| v.split(',').map(str::to_string).collect())
+        .map(|v| {
+            v.split(',')
+                .filter(|n| !n.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
         .unwrap_or_default()
 }
 

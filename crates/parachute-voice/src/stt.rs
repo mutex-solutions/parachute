@@ -159,14 +159,18 @@ fn text_of(reply: &serde_json::Value) -> Result<String> {
 /// Unset: `local` when `SPEECH_BASE_URL` is set, else `elevenlabs` when
 /// `ELEVENLABS_API_KEY` is set. Other settings: `PARACHUTE_STT_MODEL` (default
 /// `whisper-1` for local, `scribe_v2` for ElevenLabs), `PARACHUTE_STT_LANGUAGE`,
-/// `SPEECH_API_KEY`, `ELEVENLABS_BASE_URL`.
+/// `SPEECH_API_KEY`, `ELEVENLABS_BASE_URL`. `command` runs `PARACHUTE_STT_COMMAND` on a
+/// WAV file (see [`crate::cmd`]); it is also the choice when only that variable is set.
 pub fn from_lookup(lookup: Lookup) -> Result<Arc<dyn Stt>> {
     let choice = match get(lookup, "PARACHUTE_STT") {
         Some(c) => c.to_lowercase(),
         None if get(lookup, "SPEECH_BASE_URL").is_some() => "local".into(),
         None if get(lookup, "ELEVENLABS_API_KEY").is_some() => "elevenlabs".into(),
+        None if get(lookup, "PARACHUTE_STT_COMMAND").is_some() => "command".into(),
         None => {
-            bail!("no speech-to-text configured: set SPEECH_BASE_URL (local server) or ELEVENLABS_API_KEY")
+            bail!(
+                "no speech-to-text configured: pick one in Settings, or set SPEECH_BASE_URL (local server), ELEVENLABS_API_KEY or PARACHUTE_STT_COMMAND"
+            )
         }
     };
     let model = get(lookup, "PARACHUTE_STT_MODEL");
@@ -192,7 +196,13 @@ pub fn from_lookup(lookup: Lookup) -> Result<Arc<dyn Stt>> {
             s.language = language;
             Ok(Arc::new(s))
         }
-        other => bail!("PARACHUTE_STT must be local or elevenlabs (got {other:?})"),
+        #[cfg(unix)]
+        "command" => {
+            let command = get(lookup, "PARACHUTE_STT_COMMAND")
+                .context("PARACHUTE_STT=command needs PARACHUTE_STT_COMMAND")?;
+            Ok(Arc::new(crate::cmd::CommandStt::new(&command)))
+        }
+        other => bail!("PARACHUTE_STT must be local, elevenlabs or command (got {other:?})"),
     }
 }
 
@@ -230,6 +240,10 @@ mod tests {
         let m = map(&[("PARACHUTE_STT", "local")]);
         assert!(from_lookup(&|k| m.get(k).cloned()).is_err());
         assert!(from_lookup(&|_| None).is_err());
+        let m = map(&[("PARACHUTE_STT_COMMAND", "superwhisper")]);
+        assert_eq!(from_lookup(&|k| m.get(k).cloned()).unwrap().name(), "command");
+        let m = map(&[("PARACHUTE_STT", "command")]);
+        assert!(from_lookup(&|k| m.get(k).cloned()).is_err());
         let m = map(&[("PARACHUTE_STT", "nope"), ("ELEVENLABS_API_KEY", "k")]);
         assert!(from_lookup(&|k| m.get(k).cloned()).is_err());
     }
