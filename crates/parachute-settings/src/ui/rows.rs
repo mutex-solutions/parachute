@@ -169,13 +169,16 @@ fn entry(ctx: &Rc<Ctx>, row: Row, secret: bool) -> gtk::Widget {
             .build()
             .upcast()
     } else {
-        gtk::Entry::builder()
+        let e = gtk::Entry::builder()
             .placeholder_text(form::placeholder(row.key))
             .valign(gtk::Align::Center)
             .width_request(if numeric { 150 } else { 280 })
-            .xalign(if numeric { 1.0 } else { 0.0 })
-            .build()
-            .upcast()
+            .build();
+        // An empty field shows the default: that is the value in use, so it reads as one.
+        if !row.key.default.is_empty() {
+            e.add_css_class("has-default");
+        }
+        e.upcast()
     };
     r.add_suffix(&field);
     let editable = field.clone().dynamic_cast::<gtk::Editable>().ok();

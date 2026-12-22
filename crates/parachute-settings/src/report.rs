@@ -96,6 +96,11 @@ pub fn headline(checks: &[Check], seconds: f64) -> String {
     parts.join(" · ")
 }
 
+/// True when every check passed: nothing failed, nothing was skipped, nothing needs you.
+pub fn all_ok(checks: &[Check]) -> bool {
+    checks.iter().all(|c| c.status == Status::Ok)
+}
+
 /// True when nothing failed.
 pub fn passed(checks: &[Check]) -> bool {
     checks.iter().all(|c| c.status != Status::Fail)
@@ -155,6 +160,7 @@ mod tests {
             "1 of 3 passed · 1 need you · 1 skipped · 4.1 s"
         );
         assert!(passed(&checks));
+        assert!(!all_ok(&checks));
         assert_eq!(short(&checks[0]), "412 nodes");
         assert_eq!(short(&checks[1]), "run parachute setup bindings");
         let long = Check {

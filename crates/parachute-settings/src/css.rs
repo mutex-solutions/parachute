@@ -115,7 +115,8 @@ pub fn css(t: &Theme, shape: Shape, reduce_motion: bool) -> String {
     } else {
         ""
     };
-    // Design tokens (LAB/design/tokens.md): supporting text at 76 %, hints at 55 %, hairline 12 %, fills 9/15/22 %.
+    // Design tokens (LAB/design/tokens.md): supporting text at 76 % (88 % on light themes, to
+    // keep 4.5:1), hints at 55 %, hairline 12 %, fills 9/15/22 %.
     out.push_str(&format!(
         r#"
 {motion}
@@ -187,12 +188,17 @@ window.parachute .sidebar-pane {{ background-color: {bg}; border-right: 1px soli
 .parachute .check-detail {{ color: {fg2}; font-size: 12px; }}
 .parachute .result-box {{ border: 1px solid {green}; color: {green}; padding: 9px 12px; border-radius: {control}px; font-weight: 600; }}
 .parachute .result-box.bad {{ border-color: {red}; color: {red}; }}
+.parachute .result-box.warn {{ border-color: {warn}; color: {warn}; }}
+.parachute .notice {{ border: 1px solid {warn}; border-radius: {control}px; padding: 8px 8px 8px 14px; }}
+.parachute .notice > label {{ color: {warn}; font-weight: 600; }}
+.parachute entry.has-default > text > placeholder {{ color: {fg}; opacity: 1; }}
 
 /* Key bindings: one row per action, the keys as keycaps. */
 .parachute .krow {{ border-bottom: 1px solid {hairline}; padding: 11px 0; }}
 .parachute .krow-title {{ font-weight: 700; font-size: 1.1em; }}
 .parachute .keycap {{ background-color: {keycap}; border: 1px solid {line_strong}; border-bottom-width: 2px; border-radius: {control}px; padding: 2px 9px; min-height: 22px; font-size: 12px; color: {fg}; }}
 .parachute .keycap.unset {{ border-style: dashed; color: {fg2}; }}
+.parachute .keycap.dim {{ opacity: 0.5; }}
 .parachute .warn-line {{ color: {warn}; font-size: 12px; }}
 .parachute .ok-line {{ color: {green}; font-size: 12px; }}
 .parachute toast {{ background-color: {raised}; color: {fg}; border: 1px solid {line_strong}; border-radius: {control}px; box-shadow: 0 6px 18px rgba(0,0,0,0.28); }}
@@ -204,7 +210,7 @@ window.parachute .sidebar-pane {{ background-color: {bg}; border-right: 1px soli
         switch = if shape.rounding == 0 { 0 } else { 12 },
         bg = bg.hex(),
         fg = fg.hex(),
-        fg2 = fg.rgba(0.76),
+        fg2 = fg.rgba(if t.dark { 0.76 } else { 0.88 }),
         fg3 = fg.rgba(0.55),
         switch_line = fg.rgba(0.55),
         keycap = fg.rgba(0.08),

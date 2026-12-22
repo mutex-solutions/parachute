@@ -237,19 +237,18 @@ fn fill_shortcuts(list: &gtk::Box, cfg: &parachute_config::Config) -> usize {
             none.add_css_class("unset");
             side.append(&none);
         } else {
-            side.append(&keycap_box(&keys));
-            if s.key.is_some() {
-                let bound = written.contains(&format!("\"{}\"", keys.trim()));
-                let state = gtk::Label::builder()
-                    .label(if bound { "✓ bound" } else { "⚠ not bound yet" })
-                    .halign(gtk::Align::End)
-                    .build();
-                state.add_css_class(if bound { "ok-line" } else { "warn-line" });
-                side.append(&state);
-                if !bound {
-                    missing += 1;
+            let caps = keycap_box(&keys);
+            // Keycaps stay dim until Hyprland has the binding.
+            if s.key.is_some() && !written.contains(&format!("\"{}\"", keys.trim())) {
+                missing += 1;
+                let mut cap = caps.first_child();
+                while let Some(c) = cap {
+                    c.add_css_class("dim");
+                    cap = c.next_sibling();
                 }
+                caps.set_tooltip_text(Some("not bound yet"));
             }
+            side.append(&caps);
         }
         line.append(&side);
         list.append(&line);
@@ -257,13 +256,24 @@ fn fill_shortcuts(list: &gtk::Box, cfg: &parachute_config::Config) -> usize {
     missing
 }
 
-/// The keys as keycaps, one row per action, with what is not bound yet and a button that
-/// writes the missing bindings.
+/// The keys as keycaps, one row per action. When keys are not bound yet, a notice bar on
+/// top says how many and holds the button that writes them.
 pub fn bindings(ctx: &Rc<Ctx>) -> gtk::Widget {
     let column = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
-        .spacing(16)
+        .spacing(14)
         .build();
+    let notice = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(12)
+        .build();
+    notice.add_css_class("notice");
+    let notice_text = gtk::Label::builder().xalign(0.0).hexpand(true).build();
+    notice.append(&notice_text);
+    let write = gtk::Button::builder().label("Write missing bindings").build();
+    write.add_css_class("primary");
+    notice.append(&write);
+    column.append(&notice);
     let list = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .build();
@@ -272,35 +282,32 @@ pub fn bindings(ctx: &Rc<Ctx>) -> gtk::Widget {
         .orientation(gtk::Orientation::Horizontal)
         .spacing(10)
         .build();
-    let write = gtk::Button::builder().label("Write missing bindings").build();
-    write.add_css_class("primary");
+    let again = button("Write bindings again");
     let open = button("Open bindings file");
-    buttons.append(&write);
+    buttons.append(&again);
     buttons.append(&open);
     column.append(&buttons);
 
     let refresh: Rc<dyn Fn(&parachute_config::Config)> = {
-        let (list, write) = (list.clone(), write.clone());
+        let (list, notice, again) = (list.clone(), notice.clone(), again.clone());
         Rc::new(move |cfg| {
             let missing = fill_shortcuts(&list, cfg);
-            write.set_label(if missing > 0 {
-                "Write missing bindings"
-            } else {
-                "Write bindings again"
+            notice_text.set_label(&match missing {
+                1 => "⚠  1 key is not bound yet".to_string(),
+                n => format!("⚠  {n} keys are not bound yet"),
             });
-            if missing > 0 {
-                write.add_css_class("primary");
-                write.remove_css_class("flat-line");
-            } else {
-                write.remove_css_class("primary");
-                write.add_css_class("flat-line");
-            }
+            notice.set_visible(missing > 0);
+            again.set_visible(missing == 0);
         })
     };
     refresh(&ctx.cfg.borrow());
     {
         let refresh = refresh.clone();
         ctx.on_reload(move |cfg| refresh(cfg));
+    }
+    {
+        let write = write.clone();
+        again.connect_clicked(move |_| write.emit_clicked());
     }
     {
         let ctx = ctx.clone();
@@ -345,7 +352,14 @@ pub fn bindings(ctx: &Rc<Ctx>) -> gtk::Widget {
 /// Show the outcome of `parachute demo|doctor --json`: a boxed result line, then one row per
 /// check (mark, name, short result; the whole detail is in the tooltip). Plain text when
 /// the output is not a report. Returns the text for "Copy report".
-fn show_report(into: &gtk::Box, command: &str, ok: bool, output: &str, seconds: f64) -> String {
+fn show_report(
+    ctx: &Rc<Ctx>,
+    into: &gtk::Box,
+    command: &str,
+    ok: bool,
+    output: &str,
+    seconds: f64,
+) -> String {
     while let Some(child) = into.first_child() {
         into.remove(&child);
     }
@@ -376,8 +390,11 @@ fn show_report(into: &gtk::Box, command: &str, ok: bool, output: &str, seconds: 
     let headline = report::headline(&checks, seconds);
     let top = gtk::Label::builder().label(&headline).xalign(0.0).build();
     top.add_css_class("result-box");
+    // Green only when everything passed; yellow with a skip or a warning; red with a failure.
     if !report::passed(&checks) {
         top.add_css_class("bad");
+    } else if !report::all_ok(&checks) {
+        top.add_css_class("warn");
     }
     into.append(&top);
     let grid = gtk::Grid::builder()
@@ -402,17 +419,32 @@ fn show_report(into: &gtk::Box, command: &str, ok: bool, output: &str, seconds: 
         if let Some(fix) = &check.fix {
             full.push_str(&format!("\n→ {fix}"));
         }
-        let detail = gtk::Label::builder()
-            .label(report::short(check))
-            .xalign(0.0)
-            .hexpand(true)
-            .ellipsize(gtk::pango::EllipsizeMode::End)
-            .tooltip_text(&full)
-            .build();
+        let fine = check.status == report::Status::Ok;
+        // A passed check is one short line (the rest is in the tooltip); anything else is
+        // shown in full, with a way to fix it where the window has one.
+        let detail = gtk::Label::builder().xalign(0.0).hexpand(true).build();
+        if fine {
+            detail.set_label(&report::short(check));
+            detail.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            detail.set_tooltip_text(Some(&full));
+        } else {
+            detail.set_label(&full);
+            detail.set_wrap(true);
+            detail.set_selectable(true);
+        }
         detail.add_css_class("check-detail");
+        mark.set_yalign(0.0);
+        name.set_yalign(0.0);
         grid.attach(&mark, 0, row, 1, 1);
         grid.attach(&name, 1, row, 1, 1);
         grid.attach(&detail, 2, row, 1, 1);
+        if !fine && check.name.to_lowercase().contains("voice") {
+            let setup = button("Set up voice");
+            setup.set_valign(gtk::Align::Start);
+            let ctx = ctx.clone();
+            setup.connect_clicked(move |_| ctx.open_page("voice"));
+            grid.attach(&setup, 3, row, 1, 1);
+        }
     }
     into.append(&grid);
     format!("$ parachute {command}\n{headline}\n{}", report::text(&checks))
@@ -491,7 +523,7 @@ pub fn self_test(ctx: &Rc<Ctx>) -> gtk::Widget {
                 other.set_sensitive(true);
                 b.set_label(idle);
                 let seconds = started.elapsed().as_secs_f64();
-                last.replace(show_report(&result, command, ok, &text, seconds));
+                last.replace(show_report(&ctx, &result, command, ok, &text, seconds));
                 copy.set_sensitive(true);
                 let what = if command == "demo" { "Self-test" } else { "Doctor" };
                 ctx.toast(&if ok {

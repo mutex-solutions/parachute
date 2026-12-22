@@ -17,6 +17,9 @@ use std::rc::Rc;
 /// Re-reads one row from the settings.
 type Refresher = Box<dyn Fn(&Config)>;
 
+/// Opens a page by its id.
+type Goto = Box<dyn Fn(&str)>;
+
 /// Run after a theme change.
 type Themed = Box<dyn Fn(&Theme)>;
 
@@ -40,6 +43,8 @@ pub struct Ctx {
     themed: RefCell<Vec<Themed>>,
     /// Started with `--self-test`: the Self-test page runs as soon as it is built.
     pub autorun: Cell<bool>,
+    /// Opens a page by its id; set once the sidebar exists.
+    goto: RefCell<Option<Goto>>,
 }
 
 impl Ctx {
@@ -111,6 +116,13 @@ impl Ctx {
     /// Register a widget that paints with theme colours.
     pub fn paints(&self, area: &gtk::DrawingArea) {
         self.painted.borrow_mut().push(area.clone());
+    }
+
+    /// Open the page with this id.
+    pub fn open_page(&self, id: &str) {
+        if let Some(goto) = self.goto.borrow().as_ref() {
+            goto(id);
+        }
     }
 
     /// Run `f` now and after every theme change.
@@ -282,6 +294,7 @@ fn build(
         painted: RefCell::new(Vec::new()),
         themed: RefCell::new(Vec::new()),
         autorun: Cell::new(autorun),
+        goto: RefCell::new(None),
     });
     ctx.retheme();
 
@@ -331,6 +344,19 @@ fn build(
         .and_then(|id| pages.iter().position(|p| p.id == id))
         .unwrap_or(0);
     nav.select_row(nav.row_at_index(i32::try_from(first).unwrap_or(0)).as_ref());
+    {
+        let nav = nav.clone();
+        let ids: Vec<&'static str> = pages.iter().map(|p| p.id).collect();
+        ctx.goto.replace(Some(Box::new(move |id| {
+            let index = ids
+                .iter()
+                .position(|p| *p == id)
+                .and_then(|i| i32::try_from(i).ok());
+            if let Some(row) = index.and_then(|i| nav.row_at_index(i)) {
+                nav.select_row(Some(&row));
+            }
+        })));
+    }
 
     // Sidebar: the mark over drifting smoke, the pages, the version.
     let sidebar = gtk::Box::builder()

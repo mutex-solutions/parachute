@@ -198,13 +198,14 @@ fn pill(cr: &cairo::Context, w: f64, h: f64, ctx: &Ctx) {
         cr.arc(r + 1.0, r + 1.0, r, 2.0 * FRAC_PI_2, 3.0 * FRAC_PI_2);
         cr.close_path();
     };
-    // The surface: the theme's background pushed towards black, as the pill does.
-    let surface = if theme.dark {
-        theme.background.mix(Rgb(0, 0, 0), 0.35)
+    // The surface: the theme's background pushed towards black (towards white on a light
+    // theme), as the pill does.
+    let (surface, ink) = if theme.dark {
+        (theme.background.mix(Rgb(0, 0, 0), 0.35), Rgb(0xe6, 0xe6, 0xf0))
     } else {
-        Rgb(0x16, 0x16, 0x1e)
+        // Light glass with dark text.
+        (theme.background.mix(Rgb(255, 255, 255), 0.6), theme.foreground)
     };
-    let ink = Rgb(0xe6, 0xe6, 0xf0);
     let _ = cr.save();
     outline(cr);
     cr.clip();
@@ -213,11 +214,12 @@ fn pill(cr: &cairo::Context, w: f64, h: f64, ctx: &Ctx) {
     let _ = cr.paint();
     // Smoke hugs the edge: bright at the ends and along the rim, quiet under the text.
     let colours = smoke_colours(&theme);
+    let glow = if theme.dark { 1.0 } else { 0.6 };
     let spots = [
-        (colours[0], 0.0, h * 0.5, h * 1.5, 0.85),
-        (colours[1], w * 0.34, -h * 0.25, h * 1.1, 0.5),
-        (colours[2], w, h * 0.5, h * 1.5, 0.8),
-        (colours[3], w * 0.7, h * 1.25, h * 1.1, 0.5),
+        (colours[0], 0.0, h * 0.5, h * 1.5, 0.85 * glow),
+        (colours[1], w * 0.34, -h * 0.25, h * 1.1, 0.5 * glow),
+        (colours[2], w, h * 0.5, h * 1.5, 0.8 * glow),
+        (colours[3], w * 0.7, h * 1.25, h * 1.1, 0.5 * glow),
     ];
     for (colour, x, y, radius, alpha) in spots {
         let (cr_, cg, cb) = rgb(colour);

@@ -345,7 +345,7 @@ pub fn waybar_remove(text: &str) -> String {
             end += ws + 1;
         }
         // Alone on its line: the line goes. Else the spaces after the comma go.
-        let line = out[..at].rfind('\n').map_or(0, |i| i);
+        let line = out[..at].rfind('\n').unwrap_or(0);
         let alone = out[line..at].trim().is_empty() && out[end..].starts_with('\n');
         if alone {
             out.replace_range(line..end, "");
