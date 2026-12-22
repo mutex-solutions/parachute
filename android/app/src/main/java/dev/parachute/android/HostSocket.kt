@@ -11,14 +11,14 @@ import kotlin.concurrent.thread
 
 /**
  * Host mode: the Rust core on a computer reaches [AndroidHost] through
- * `adb forward tcp:PORT localabstract:parachute`.
+ * `adb forward localfilesystem:SOCKET localabstract:parachute`.
  *
  * Wire format, one JSON object per line:
  *   -> {"id": 7, "method": "click", "args": {"gen": 3, "id": 12}}
  *   <- {"id": 7, "ok": true, "result": {...}}   or   {"id": 7, "ok": false, "error": "why"}
  *
  * Only two peers are let in, by the kernel's peer credentials: adb's shell user (the forwarded connection) and
- * this app itself. Any other app on the phone that connects is closed without an answer. There is no TCP port.
+ * this app itself. Any other app on the phone that connects is closed without an answer. There is no TCP port, on the phone or on the computer.
  */
 class HostSocket(private val host: AndroidHost) {
     @Volatile private var server: LocalServerSocket? = null
