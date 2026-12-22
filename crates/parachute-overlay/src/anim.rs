@@ -22,6 +22,8 @@ pub struct Anim {
     trav: f32,
     trav_a: f32,
     pal: [Rgb; 4],
+    /// How much of the smoke shows: little while a card closes, so it is never an empty smoky box.
+    veil: f32,
     /// Fast and slow microphone followers.
     pub l: f32,
     ls: f32,
@@ -60,6 +62,7 @@ impl Anim {
             trav: 0.0,
             trav_a: 0.0,
             pal: [[0.0; 3]; 4],
+            veil: 1.0,
             l: 0.0,
             ls: 0.0,
             content,
@@ -95,6 +98,15 @@ impl Anim {
         self.w.target = self.layout.w;
         self.h.target = self.layout.h;
         self.radius.target = self.layout.radius;
+        let closes = self.closes();
+        for s in [&mut self.w, &mut self.h, &mut self.radius] {
+            s.brisk(closes);
+        }
+    }
+
+    /// A card is on its way to a lower pill and still clearly taller than it.
+    fn closes(&self) -> bool {
+        self.h.value > 1.1 * self.h.target
     }
 
     fn preset(&self, m: &Model) -> Preset {
@@ -206,6 +218,12 @@ impl Anim {
             self.pal[i] = mix(self.pal[i], want[i], k);
         }
 
+        let veil = if self.closes() && !self.reduce_motion {
+            0.2
+        } else {
+            1.0
+        };
+        self.veil = follow(self.veil, veil, dt, 0.10, 0.02);
         let shape = [&mut self.w, &mut self.h, &mut self.radius, &mut self.dy];
         let mut moving = false;
         for s in shape {
@@ -308,7 +326,7 @@ impl Anim {
 
     pub fn params(&self, theme: &Theme) -> Params {
         Params {
-            intensity: self.drift[0].value.max(0.0),
+            intensity: self.drift[0].value.max(0.0) * self.veil,
             reach: self.drift[1].value,
             warp: self.drift[2].value,
             band: self.drift[5].value.clamp(0.0, 1.0),

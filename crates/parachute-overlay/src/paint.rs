@@ -582,7 +582,7 @@ impl Painter {
 
         // The row: title, detail, meta.
         let end_block = if c.end == End::None { 0.0 } else { 36.0 };
-        let meta_block = if l.meta_w > 0.0 { 12.0 + l.meta_w } else { 0.0 };
+        let meta_block = l.meta_block(c);
         let key_block = if c.keycap.is_empty() {
             0.0
         } else {

@@ -96,6 +96,8 @@ const HOLD_ERROR: f64 = 4.0;
 pub const CLICK_GUARD: f64 = 0.5;
 /// After Esc stopped the work, a second Esc within this time closes the assistant.
 pub const ESC_GRACE: f64 = 2.5;
+/// The last word after the user's Stop.
+pub const STOPPED: &str = "Stopped. I won’t do anything more.";
 const DISMISS_TIME: f64 = 0.22;
 /// An opened pill with no event yet becomes the idle pill after this long.
 const OPEN_REST: f64 = 8.0;
@@ -469,7 +471,7 @@ impl Model {
                 if *ok || stopped || unapproved {
                     self.result_ok = *ok;
                     self.result = if stopped {
-                        "Stopped. I won’t do anything more.".into()
+                        STOPPED.into()
                     } else if plan_refused {
                         "Plan cancelled, so nothing was done.".into()
                     } else if unapproved {

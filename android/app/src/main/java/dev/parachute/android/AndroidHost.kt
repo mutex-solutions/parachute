@@ -176,6 +176,41 @@ class AndroidHost : Host {
         Subject(words.firstOrNull().orEmpty(), words.drop(1).joinToString(" · "), t.uncovered ?: t.bounds, app)
     }.getOrNull()
 
+    /** A message about to be sent: its literal [text], and [to], the name of the open chat ("" when not certain). */
+    data class Draft(val text: String, val to: String)
+
+    /**
+     * The message in the field that has the input focus, read from the screen now (not from the last read, which may
+     * be older than the typing). The name is given only where it is certain: in a known chat app, with no second
+     * field to type in (such as a list of recipients), when one single text stands in the bar at the top.
+     */
+    fun draft(): Draft? = runCatching {
+        val service = PhoneUseAccessibilityService.instance ?: return null
+        val field = service.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return null
+        val pkg = field.packageName?.toString().orEmpty()
+        val text = field.text?.toString()?.trim().orEmpty()
+        if (pkg == AccessibilityTreeReader.OWN_PACKAGE || field.isPassword || field.isShowingHintText || text.isEmpty()) return null
+        val root = service.rootInActiveWindow?.takeIf { it.packageName?.toString() == pkg && CHATS.any { c -> pkg == c || pkg.startsWith("$c.") } }
+            ?: return Draft(text, "")
+        val barBottom = service.resources.displayMetrics.heightPixels * 13 / 100
+        val names = LinkedHashSet<String>()
+        var fields = 0
+        val r = android.graphics.Rect()
+        val queue = ArrayDeque(listOf(root))
+        var seen = 0
+        while (queue.isNotEmpty() && seen++ < 600) {
+            val n = queue.removeFirst()
+            if (n.isEditable && n.isVisibleToUser) fields++
+            n.getBoundsInScreen(r)
+            val words = n.text?.toString()?.trim().orEmpty()
+            if (n.isVisibleToUser && !n.isEditable && r.centerY() < barBottom && words.length in 1..40 && words.any { it.isLetterOrDigit() } &&
+                n.className?.endsWith("Button") != true
+            ) names.add(words)
+            for (i in 0 until n.childCount) n.getChild(i)?.let { queue.add(it) }
+        }
+        Draft(text, if (fields == 1 && queue.isEmpty()) names.singleOrNull().orEmpty() else "")
+    }.getOrNull()
+
     /** Tells the overlay where the agent is about to act, for the tap mark. */
     private fun actingAt(node: UiNode) {
         val b = node.uncovered ?: node.bounds
@@ -242,6 +277,12 @@ class AndroidHost : Host {
     }
 
     companion object {
+        /** Chat apps whose open conversation is named in the bar at the top. */
+        private val CHATS = listOf(
+            "com.google.android.apps.messaging", "com.android.messaging", "org.telegram", "com.whatsapp",
+            "org.thoughtcrime.securesms", "com.facebook.orca",
+        )
+
         private const val MAX_TEXT = 400
 
         /** How long a tap mark shows before the input it announces. */

@@ -14,13 +14,16 @@ pub const TOP_GAP: f32 = 18.0;
 pub const EXPANDED_W: f32 = 500.0;
 /// The busy width of a long request: the pill grows to show it whole, up to this.
 pub const MAX_BUSY_W: f32 = 680.0;
-/// Room kept in a busy row beside the request: a headline of 20 characters and " · ".
-const HEADLINE_ROOM: f32 = 184.0;
-/// Room kept at the right of a busy row: "step 12", the Esc key cap and Stop.
-const RIGHT_ROOM: f32 = 150.0;
+/// Room kept in a busy row beside the request: a headline of 22 characters and " · ".
+const HEADLINE_ROOM: f32 = 210.0;
+/// Room kept at the right of a busy row: the step slot, the Esc key cap and Stop.
+const RIGHT_ROOM: f32 = 156.0;
+/// The place of the step number or the clock in a busy row. It is kept from the first word to the
+/// last, so neither the request nor the number comes and goes with the length of the headline.
+const META_SLOT: f32 = 50.0;
 /// The idle pill: the mark and Close.
 pub const IDLE_W: f32 = 88.0;
-const MIN_FIT: f32 = 260.0;
+const MIN_FIT: f32 = 140.0;
 const MAX_FIT: f32 = MAX_BUSY_W;
 /// Left edge of the text: 6 padding + 28 mark + 10 gap.
 pub const TEXT_X: f32 = 44.0;
@@ -84,8 +87,10 @@ pub struct Content {
     pub detail: String,
     /// Right-aligned small print (step number, elapsed).
     pub meta: String,
-    /// The meta text gives way when the request would not fit beside it.
-    pub meta_yields: bool,
+    /// The place of the meta text is kept even while there is none (see [`META_SLOT`]).
+    pub meta_slot: bool,
+    /// The pill is made wide enough for these words too: the ones that will replace the title.
+    pub room_for: &'static str,
     /// The request is left out, not scrolled, when it does not fit beside the headline.
     pub detail_yields: bool,
     pub end: End,
@@ -325,7 +330,7 @@ pub fn doing(step: &str) -> String {
 const HEADLINE_CHARS: usize = 32;
 
 /// The longest headline there is: it fits the narrowest busy pill beside the step and Stop.
-const HEADLINE_MAX: usize = 40;
+const HEADLINE_MAX: usize = 38;
 
 /// `s` in at most `max` characters, cut between two words.
 fn whole_words(s: &str, max: usize) -> String {
@@ -406,15 +411,6 @@ fn clock(secs: f64) -> String {
     format!("{}:{:02}", s / 60, s % 60)
 }
 
-/// A wait's length: whole seconds under a minute ("3 s"), then minutes and seconds.
-fn wait_clock(secs: f64) -> String {
-    if secs < 60.0 {
-        format!("{} s", secs.max(0.0) as u64)
-    } else {
-        clock(secs)
-    }
-}
-
 fn first_upper(s: &str) -> String {
     let mut c = s.chars();
     match c.next() {
@@ -446,7 +442,8 @@ impl Content {
             title: String::new(),
             detail: String::new(),
             meta: String::new(),
-            meta_yields: false,
+            meta_slot: false,
+            room_for: "",
             detail_yields: false,
             end: End::Close,
             body: String::new(),
@@ -497,6 +494,8 @@ impl Content {
                     c.end = End::Close;
                 } else if m.stopping {
                     c.title = "Stopping…".into();
+                    // The last word takes its place in a moment: the pill moves once, not twice.
+                    c.room_for = crate::state::STOPPED;
                     c.end = End::Close;
                 } else {
                     // The headline is what it is doing now; the task comes second.
@@ -505,7 +504,7 @@ impl Content {
                         if quiet > 8.0 {
                             "Still checking…"
                         } else {
-                            "Checking the result"
+                            "Checking…"
                         }
                         .into()
                     } else if !m.status.is_empty()
@@ -518,6 +517,8 @@ impl Content {
                         let status = match m.status.as_str() {
                             "Thinking" | "Planning the next step" if m.aura() != Aura::Off => "Planning",
                             "Planning the next step" => "Thinking",
+                            // As short as the other two, so the request keeps its place beside it.
+                            "Checking the result" => "Checking",
                             other => other,
                         };
                         shorten(&format!("{}…", first_upper(status)), 44)
@@ -540,19 +541,17 @@ impl Content {
                     if same_words(&m.step_title, &m.task) {
                         c.detail.clear();
                     }
-                    // Live progress: a wait of two seconds or more counts up, so the pill never stands
-                    // still while the model thinks or an app loads. It takes the step number's place:
-                    // both together would push a normal request out of the row.
+                    // Live progress, in a slot of its own: the step, or the clock of a long wait.
+                    // One segment of the plan may click six times: each action is a step.
+                    let step = m.step_index.max(m.actions);
+                    c.meta_slot = true;
                     c.meta = if quiet >= WAIT_SHOWN {
-                        wait_clock(quiet)
-                    } else if m.step_index > 0 {
-                        // One segment of the plan may click six times: each action is a step.
-                        format!("Step {}", m.step_index.max(m.actions))
+                        clock(quiet)
+                    } else if step > 0 {
+                        format!("Step {step}")
                     } else {
                         String::new()
                     };
-                    // The request matters more than a step number or a short wait.
-                    c.meta_yields = quiet < WAIT_SHOWN;
                     // Beside the name of a real action a request that does not fit is left out; it
                     // comes back while the pill thinks, plans or checks.
                     c.detail_yields = !["Thinking", "Planning", "Checking", "Still "]
@@ -636,12 +635,15 @@ impl Content {
                 c.glyph = if m.result_ok { Glyph::Check } else { Glyph::Canopy };
                 let text = first_upper(&m.result);
                 // A headline is not a sentence: a bare "Done." is shown as "Done".
-                if text.is_empty() || (m.result_ok && text == "Done.") {
+                // The agent's last step ("Delete the file …") is not an answer either.
+                let bare = text.is_empty() || (m.result_ok && text == "Done.");
+                if bare || (m.result_ok && is_instruction(&text) && !m.task.is_empty()) {
                     c.title = "Done".into();
-                } else if m.result_ok && is_instruction(&text) && !m.task.is_empty() {
-                    // The agent's last step is not an answer, and the request was just on the
-                    // pill: say that it is done, without repeating either.
-                    c.title = "Done".into();
+                    // With no sentence of its own, the result says what was done: the request.
+                    if m.result_ok {
+                        c.detail = first_upper(m.task.trim().trim_end_matches('.'));
+                        c.detail_yields = true;
+                    }
                 } else if text.chars().count() > ONE_LINE {
                     // A long answer is read, not skimmed: give it lines.
                     c.title = if m.result_ok { "Done" } else { "Stopped" }.into();
@@ -715,6 +717,17 @@ pub struct Layout {
     pub clipped: bool,
     /// How the row's words fit (see [`Row`]).
     pub row: Row,
+}
+
+impl Layout {
+    /// What the step number takes of the row, with its gap.
+    pub fn meta_block(&self, c: &Content) -> f32 {
+        let slot = if c.meta_slot { META_SLOT } else { 0.0 };
+        match self.meta_w.max(slot) {
+            w if w > 0.0 => 12.0 + w,
+            _ => 0.0,
+        }
+    }
 }
 
 /// How the title and the detail share the row. Words that do not fit are never cut: the part
@@ -824,15 +837,7 @@ pub fn layout(c: &Content, m: &mut dyn Measure) -> Layout {
     } else {
         l.key_w + KEY_GAP
     };
-    if c.meta_yields && l.detail_w > 0.0 {
-        let room = busy_width(&c.fit, m) - TEXT_X - (key_block + end_w + 6.0);
-        let need = l.title_w + l.detail_w - 1.0;
-        // Without the request the meta text has room again.
-        if need > room - 12.0 - l.meta_w && !(c.detail_yields && need > room) {
-            l.meta_w = 0.0;
-        }
-    }
-    let meta_block = if l.meta_w > 0.0 { 12.0 + l.meta_w } else { 0.0 };
+    let meta_block = l.meta_block(c);
     l.meta_right = end_w + 6.0 + key_block;
     let right = meta_block + key_block + end_w + 6.0;
     l.w = match c.phase {
@@ -841,10 +846,24 @@ pub fn layout(c: &Content, m: &mut dyn Measure) -> Layout {
         Phase::Idle if c.title.is_empty() => IDLE_W,
         Phase::Idle => TEXT_X + l.title_w + right.max(14.0),
         Phase::Listening => 228.0,
-        // One width from the words you said to the end of the work ("Stopping…" included).
+        // The work is over: the pill takes the width of the words it ends with, in one move.
+        Phase::Working if c.end == End::Close => {
+            let words = l.title_w.max(m.width(c.room_for, TEXT_SIZE, true) + 3.0);
+            (TEXT_X + words + right.max(14.0)).clamp(MIN_FIT, MAX_FIT)
+        }
+        // One width from the words you said to the end of the work.
         Phase::PlanCheck | Phase::Approval | Phase::Heard | Phase::Working => busy_width(&c.fit, m),
         _ if c.card => EXPANDED_W,
-        _ => (TEXT_X + l.title_w + l.detail_w + right.max(14.0)).clamp(MIN_FIT, MAX_FIT),
+        _ => {
+            let edges = TEXT_X + right.max(14.0);
+            // A request that does not fit beside "Done" is left out, and leaves no gap.
+            let detail = if c.detail_yields && edges + l.title_w + l.detail_w > MAX_FIT {
+                0.0
+            } else {
+                l.detail_w
+            };
+            (edges + l.title_w + detail).clamp(MIN_FIT, MAX_FIT)
+        }
     };
     l.text_w = (l.w - TEXT_X - right.max(14.0)).max(0.0);
     l.row = if l.title_w > l.text_w + 1.0 {
@@ -1020,7 +1039,7 @@ pub(crate) mod tests {
         assert_eq!(c.meta, "");
         // Only a wait of ten seconds counts up.
         assert_eq!(Content::of(&m, 9.0).meta, "");
-        assert_eq!(Content::of(&m, 11.0).meta, "11 s");
+        assert_eq!(Content::of(&m, 11.0).meta, "0:11");
         assert_eq!((c.end, c.keycap.as_str()), (End::Stop, "Esc"));
         assert_eq!(Content::of(&m, 9.0).title, "Still thinking…");
         // One width for the whole task, so Stop stays where it is.
@@ -1036,9 +1055,8 @@ pub(crate) mod tests {
             },
         ]);
         let c = Content::of(&m, 0.5);
-        assert_eq!(c.title, "Opening the Files application window now");
+        assert_eq!(c.title, "Opening the Files application window…");
         assert_eq!(c.meta, "Step 3");
-        assert!(c.meta_yields && !Content::of(&m, 12.0).meta_yields);
         assert_eq!(Content::of(&m, 3.2).meta, "Step 3");
         // Six clicks of one segment are six steps.
         let mut busy = m.clone();
@@ -1072,7 +1090,7 @@ pub(crate) mod tests {
             l2.row
         );
         assert_eq!(l2.w, l.w);
-        let right = 12.0 + l.meta_w + l.key_w + KEY_GAP + 8.0 + 28.0 + 6.0;
+        let right = l.meta_block(&c) + l.key_w + KEY_GAP + 8.0 + 28.0 + 6.0;
         assert!((TEXT_X + l.text_w + right - l.w).abs() < 0.01);
     }
 
@@ -1080,7 +1098,7 @@ pub(crate) mod tests {
     /// last step, whatever the row says.
     #[test]
     fn a_task_keeps_one_width_so_stop_never_moves() {
-        let heard = "Open the terminal and run git status";
+        let heard = "Open the terminal, run git log";
         let mut m = Model::new();
         let mut widths = Vec::new();
         let mut see = |m: &Model, now: f64| {
@@ -1124,6 +1142,22 @@ pub(crate) mod tests {
         m.apply(&UiEvent::StopRequest { from_key: false }, 7.0);
         let (c, _) = see(&m, 7.1);
         assert_eq!((c.title.as_str(), c.end), ("Stopping…", End::Close));
+        // Over: it takes at once the width of the words it ends with.
+        m.apply(
+            &UiEvent::Done {
+                ok: false,
+                summary: parachute_core::agent::STOPPED.into(),
+                text: String::new(),
+                ms: 1,
+            },
+            7.4,
+        );
+        see(&m, 7.5);
+        let [.., (_, stopping), (_, stopped)] = widths.as_slice() else {
+            panic!("{widths:?}")
+        };
+        assert_eq!(stopping, stopped);
+        widths.truncate(widths.len() - 2);
         let w = widths[0].1;
         assert!(w > EXPANDED_W && w < MAX_BUSY_W, "{w}");
         assert!(widths.iter().all(|(_, x)| *x == w), "{widths:?}");
@@ -1386,7 +1420,7 @@ pub(crate) mod tests {
             },
         ]);
         assert_eq!(Content::of(&m, 1.0).title, "Empty Trash?");
-        // A result that is only the last order is shown as "Done": the request is not repeated.
+        // A result that is only the last order is shown as "Done" and the request.
         let m = model(&[
             UiEvent::Working {
                 task: "delete the file a.txt".into(),
@@ -1399,8 +1433,11 @@ pub(crate) mod tests {
             },
         ]);
         let c = Content::of(&m, 1.0);
-        assert_eq!((c.title.as_str(), c.detail.as_str()), ("Done", ""));
-        assert!(!c.card);
+        assert_eq!(
+            (c.title.as_str(), c.detail.as_str()),
+            ("Done", "Delete the file a.txt")
+        );
+        assert!(!c.card && layout(&c, &mut Mono).row == Row::Fits);
     }
 
     #[test]
@@ -1443,7 +1480,7 @@ pub(crate) mod tests {
         }]);
         let c = Content::of(&m, 1.0);
         assert_eq!((c.glyph, c.title.as_str()), (Glyph::Bang, "No microphone found"));
-        // A bare "Done." from the core is the headline "Done", without the task's last order under it.
+        // A bare "Done." from the core is the headline "Done", with the request beside it.
         let m = model(&[
             UiEvent::Working { task: "t".into() },
             UiEvent::Done {
@@ -1454,6 +1491,9 @@ pub(crate) mod tests {
             },
         ]);
         let c = Content::of(&m, 1.0);
-        assert_eq!((c.title.as_str(), c.detail.as_str(), c.card), ("Done", "", false));
+        assert_eq!(
+            (c.title.as_str(), c.detail.as_str(), c.card),
+            ("Done", "T", false)
+        );
     }
 }

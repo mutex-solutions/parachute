@@ -10,6 +10,23 @@ import java.util.concurrent.CopyOnWriteArrayList
  * The overlay sends the user's choices back with [act]. Listeners are called on the main thread.
  */
 sealed class UiState {
+    /**
+     * The time a question has left, shared by the pill (which draws it) and by whoever asked. It stands still while
+     * the user's finger reads the text, for [MAX_HOLD] ms in all, so a lost touch can never keep a question open.
+     */
+    class Countdown(private val deadline: Long) {
+        private var heldSince = 0L
+        private var held = 0L
+        @Synchronized fun hold(on: Boolean, now: Long) {
+            if (on && heldSince == 0L) heldSince = now
+            if (!on && heldSince != 0L) { held += now - heldSince; heldSince = 0L }
+        }
+        /** Milliseconds left at [now]; zero or less: time is up. */
+        @Synchronized fun left(now: Long): Long =
+            deadline + minOf(held + (if (heldSince != 0L) now - heldSince else 0L), MAX_HOLD) - now
+        private companion object { const val MAX_HOLD = 60_000L }
+    }
+
     /** Nothing on screen. */
     object Hidden : UiState()
     /** The assistant is open and waiting (the pill stays on top until dismissed). */
@@ -25,16 +42,18 @@ sealed class UiState {
     /**
      * A risky step waits for approval; no answer by [deadlineAt] (uptime ms) means no. When known: [subject] is the
      * thing the step acts on ("1m Timer"), [detail] more about it, [app] the app's name, and [target] the control on
-     * screen (pixels: left, top, right, bottom) for the outline.
+     * screen (pixels: left, top, right, bottom) for the outline. For a message about to be sent, [message] is its
+     * literal text and [to] the name of the open chat; both are empty when the screen does not say.
      */
     data class Approval(
         val id: Long, val action: String, val deadlineAt: Long,
         val subject: String = "", val detail: String = "", val app: String = "", val target: List<Int>? = null,
+        val message: String = "", val to: String = "", val clock: Countdown = Countdown(deadlineAt),
     ) : UiState()
     /** The agent is about to act at this screen rectangle (pixels), for the tap mark. Transient. */
     data class ActingAt(val left: Int, val top: Int, val right: Int, val bottom: Int) : UiState()
-    /** The run ended: [ok], the [result] to show (also spoken). */
-    data class Done(val ok: Boolean, val result: String) : UiState()
+    /** The run ended: [ok], the [result] to show (also spoken), and the [request] it answers. */
+    data class Done(val ok: Boolean, val result: String, val request: String = "") : UiState()
     /** Something went wrong, in plain words. */
     data class Error(val message: String) : UiState()
 }

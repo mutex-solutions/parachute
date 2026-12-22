@@ -28,6 +28,17 @@ impl Spring {
         Self::new(value, 0.38, 0.80)
     }
 
+    /// Take the pace of the morph spring, or a brisk one without bounce for a card that closes:
+    /// an emptied card is gone in about 0.2 s.
+    pub fn brisk(&mut self, on: bool) {
+        let pace = if on {
+            Self::new(0.0, 0.24, 0.95)
+        } else {
+            Self::morph(0.0)
+        };
+        (self.stiffness, self.friction) = (pace.stiffness, pace.friction);
+    }
+
     /// Appear, done check, tap marker (`spring.pop`).
     pub fn pop(value: f32) -> Self {
         Self::new(value, 0.30, 0.62)
