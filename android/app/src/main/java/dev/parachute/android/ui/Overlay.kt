@@ -54,6 +54,26 @@ object Overlay : UiBus.StateListener, OverlayHooks, Aura.Host {
     private var hiddenForShot = false
     private val shrink = Runnable { sizePill(false) }
 
+    /**
+     * True while the screen is off or locked: nothing of Parachute shows on the lock screen and nothing there takes
+     * touches. A question asked meanwhile cannot be answered and runs out, which means no.
+     */
+    private var locked = false
+    private val lockWatch = object : android.content.BroadcastReceiver() {
+        override fun onReceive(c: Context, i: android.content.Intent) {
+            val km = c.getSystemService(Context.KEYGUARD_SERVICE) as? android.app.KeyguardManager
+            locked = i.action == android.content.Intent.ACTION_SCREEN_OFF || km?.isKeyguardLocked == true
+            applyLock()
+        }
+    }
+
+    private fun applyLock() {
+        if (hiddenForShot) return
+        setShown(!locked)
+        hiddenForShot = false
+        touches.forEach { setTouchable(it, !locked) }
+    }
+
     /** Debug builds: draw the Android 11/12 effects on any phone. Takes effect the next time the pill opens. */
     @Volatile var forceFallback = false
 
@@ -62,6 +82,11 @@ object Overlay : UiBus.StateListener, OverlayHooks, Aura.Host {
         main.post {
             service = s
             s.controller.overlay = this
+            runCatching {
+                s.registerReceiver(lockWatch, android.content.IntentFilter().apply {
+                    addAction(android.content.Intent.ACTION_SCREEN_OFF); addAction(android.content.Intent.ACTION_SCREEN_ON); addAction(android.content.Intent.ACTION_USER_PRESENT)
+                })
+            }
             dev.parachute.android.TaskRunner.wireUi()
             UiBus.removeStateListener(this)
             UiBus.addStateListener(this)
@@ -73,6 +98,7 @@ object Overlay : UiBus.StateListener, OverlayHooks, Aura.Host {
         main.post {
             if (service !== s) return@post
             UiBus.removeStateListener(this)
+            runCatching { s.unregisterReceiver(lockWatch) }
             s.controller.overlay = null
             remove()
             service = null
@@ -101,6 +127,7 @@ object Overlay : UiBus.StateListener, OverlayHooks, Aura.Host {
                 if (t != null) mark(null, Rect(t[0], t[1], t[2], t[3])) else marks?.release()
                 setDrop(if (t != null) clearOf(p, Rect(t[0], t[1], t[2], t[3])) else 0)
                 placeTouch()
+                if (locked) applyLock()
             }
         }
     }
@@ -296,7 +323,7 @@ object Overlay : UiBus.StateListener, OverlayHooks, Aura.Host {
                 pill?.ghost = false
                 pill?.stopAway = false
                 unwindow(spare); spare = null
-                touches.forEach { setTouchable(it, true) }
+                touches.forEach { setTouchable(it, !locked) }
             }
         }
     }
@@ -326,7 +353,7 @@ object Overlay : UiBus.StateListener, OverlayHooks, Aura.Host {
             delay(50)
             return block()
         } finally {
-            withContext(NonCancellable + Dispatchers.Main.immediate) { setShown(true) }
+            withContext(NonCancellable + Dispatchers.Main.immediate) { setShown(!locked); hiddenForShot = false }
         }
     }
 
