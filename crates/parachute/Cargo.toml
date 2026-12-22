@@ -18,6 +18,7 @@ parachute-core = { path = "../parachute-core" }
 parachute-linux = { path = "../parachute-linux" }
 parachute-android = { path = "../parachute-android" }
 parachute-voice = { path = "../parachute-voice" }
+parachute-overlay = { path = "../parachute-overlay" }
 parachute-config = { path = "../parachute-config" }
 similar = "2"
 clap = { version = "4", features = ["derive", "env"] }

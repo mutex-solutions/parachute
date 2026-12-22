@@ -57,6 +57,21 @@ voice/AudioCapture.kt: capture loop with noise-floor calibration, pre-roll, end-
 silence, minimum-speech rule, WAV header; changes are listed in the file).
 
 -------------------------------------------------------------------------------
+phoneaos-agent ("Agent") — https://github.com/Past-da-king/agent, commit 6a29524
+Copyright (c) 2026 Past-da-king. MIT License.
+Used in: android/app/src/main/java/dev/parachute/android/assist/AssistRole.kt and
+android/app/src/main/res/xml/assist_service.xml (adapted from assist/AssistService.kt,
+assist/AssistRecognitionService.kt and res/xml/assist_service.xml: the three services that make
+the app selectable as the phone's digital assistant; the session opens Parachute's persistent
+assistant instead of a sheet and gathers no screen context).
+
+-------------------------------------------------------------------------------
+Material Icons — https://github.com/google/material-design-icons
+Copyright Google LLC. Apache License 2.0.
+Used in: android/app/src/main/res/drawable/ic_*.xml (icon path data; each file names its icon),
+except ic_parachute.xml and ic_launcher_*.xml, which were drawn for this project.
+
+-------------------------------------------------------------------------------
 Mika — https://github.com/wangzan101/Mika, commit 04a31fa
 Copyright 2026 wangzan101. Apache License 2.0.
 Ideas only, no code copied: android/app/src/main/java/dev/parachute/android/voice/VoiceInput.kt
@@ -131,6 +146,15 @@ opensky — https://github.com/saadkamal/opensky, commit 910c29d
 Copyright (c) 2026 Saad Kamal and Opensky contributors. MIT License.
 Ideas only, no code copied: ending a turn sooner when the early transcript is a whole
 command (crates/parachute-voice/src/turn.rs) follows app/speech.js and app/complete.js.
+
+-------------------------------------------------------------------------------
+webgl-noise (https://github.com/ashima/webgl-noise, also stegu/webgl-noise)
+Copyright (C) 2011 Ashima Arts (Ian McEwan). Copyright (C) 2011-2016 Stefan
+Gustavson. MIT License.
+
+The 3D simplex noise function `snoise` in the Android smoke and edge-glow
+shaders (android/app/src/main/java/dev/parachute/android/ui/Smoke.kt), ported
+from GLSL to AGSL.
 
 -------------------------------------------------------------------------------
 MIT License text (applies to the portions above, with the copyright lines
