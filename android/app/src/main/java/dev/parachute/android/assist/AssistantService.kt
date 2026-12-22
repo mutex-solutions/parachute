@@ -66,7 +66,7 @@ class AssistantService : Service(), TaskRunner.Listener {
             is UiState.Listening -> "Listening" to mic
             is UiState.Heard -> "On it" to state.text
             is UiState.Plan -> "Asking: shall I go ahead?" to state.summary
-            is UiState.Approval -> "Asking: ${state.action}" to "Waiting for your answer"
+            is UiState.Approval -> "Asking: ${state.action.replaceFirst(Regex("^click "), "tap ")}?" to "Waiting for your answer · no answer means no"
             is UiState.Working -> ("Working" + if (state.step.isBlank()) "" else " · ${state.step}") to (state.title + when (state.stepsDone) { 0 -> ""; 1 -> " · 1 step done"; else -> " · ${state.stepsDone} steps done" })
             is UiState.Done -> (if (state.ok) "Done" else "Not done") to state.result
             is UiState.Error -> "Something is missing" to state.message
