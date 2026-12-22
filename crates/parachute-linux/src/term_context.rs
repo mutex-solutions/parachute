@@ -37,19 +37,23 @@ struct ProcessInfo {
     pid: u32,
     ppid: u32,
     start_ticks: u64,
+    /// In its tty's foreground process group, i.e. what the user is looking at.
+    foreground: bool,
     command_name: String,
     command_line: String,
     cwd: Option<String>,
     tty_paths: Vec<String>,
 }
 
-fn window_id(w: &Window) -> u64 {
-    u64::from_str_radix(w.address.trim_start_matches("0x"), 16).unwrap_or(0)
+/// Hyprland numbers windows as they open (`stableId`, hexadecimal). Addresses are heap
+/// pointers and say nothing about age.
+fn opened(w: &Window) -> Option<u64> {
+    u64::from_str_radix(w.stable_id.as_deref()?, 16).ok()
 }
 
 /// Terminal context for each window (by address), for the terminal windows
 /// among `windows`. Windows of one terminal process are matched to its PTY
-/// sessions by creation order, and only when the counts agree.
+/// sessions by creation order, and only when that order is known and the counts agree.
 pub fn terminal_contexts(windows: &[Window]) -> HashMap<String, TerminalWindowContext> {
     let terminal_pids: HashSet<u32> = windows
         .iter()
@@ -94,14 +98,14 @@ fn contexts_with_processes(
         if sessions.is_empty() {
             continue;
         }
-        wins.sort_by_key(|w| window_id(w));
+        wins.sort_by_key(|w| opened(w));
         sessions.sort_by_key(|s| s.root_start_ticks);
         let (confidence, reason) = if wins.len() == 1 && sessions.len() == 1 {
             (
                 "high",
                 "Only one terminal window and one PTY session share the terminal app PID.",
             )
-        } else if wins.len() == sessions.len() {
+        } else if wins.len() == sessions.len() && wins.iter().all(|w| opened(w).is_some()) {
             (
                 "heuristic",
                 "Matched terminal windows to PTY sessions by shared terminal app PID and creation order.",
@@ -166,15 +170,17 @@ fn terminal_sessions_for_pid(
         .collect()
 }
 
-/// The newest process on the tty that has no child on it: the foreground job.
+/// The foreground job: the newest process of the tty's foreground group that has no child in it.
+/// A job started with `&` is newer than the shell, but the prompt is free.
 fn active_terminal_process(processes: &[ProcessInfo]) -> Option<ProcessInfo> {
+    let processes: Vec<&ProcessInfo> = processes.iter().filter(|p| p.foreground).collect();
     let parents: HashSet<u32> = processes.iter().map(|p| p.ppid).collect();
     processes
         .iter()
         .filter(|p| !parents.contains(&p.pid))
         .max_by_key(|p| (p.start_ticks, p.pid))
-        .cloned()
-        .or_else(|| processes.iter().max_by_key(|p| (p.start_ticks, p.pid)).cloned())
+        .or_else(|| processes.iter().max_by_key(|p| (p.start_ticks, p.pid)))
+        .map(|p| (*p).clone())
 }
 
 fn process_summary(p: &ProcessInfo) -> TerminalProcess {
@@ -207,12 +213,11 @@ fn process_depth(pid: u32, ancestor: u32, by_pid: &HashMap<u32, &ProcessInfo>) -
     usize::MAX
 }
 
+/// By its class only: a web page can have "kitty" in its title.
 pub fn looks_like_terminal_window(w: &Window) -> bool {
     let class = w.class.trim().to_ascii_lowercase();
     let class = class.strip_suffix(".desktop").unwrap_or(&class);
-    TERMINAL_IDENTITIES.contains(&class)
-        || terminal_detection_hint_matches(class)
-        || terminal_detection_hint_matches(&w.title)
+    TERMINAL_IDENTITIES.contains(&class) || terminal_detection_hint_matches(class)
 }
 
 fn terminal_detection_hint_matches(value: &str) -> bool {
@@ -283,15 +288,14 @@ fn read_process_table(roots: &HashSet<u32>) -> Vec<ProcessInfo> {
     let Ok(entries) = fs::read_dir("/proc") else {
         return Vec::new();
     };
-    let stats: Vec<(u32, u32, u64)> = entries
+    let stats: Vec<(u32, Stat)> = entries
         .flatten()
         .filter_map(|e| {
             let pid = e.file_name().to_string_lossy().parse::<u32>().ok()?;
-            let (ppid, start) = parse_stat(pid)?;
-            Some((pid, ppid, start))
+            Some((pid, parse_stat(pid)?))
         })
         .collect();
-    let parent: HashMap<u32, u32> = stats.iter().map(|(p, pp, _)| (*p, *pp)).collect();
+    let parent: HashMap<u32, u32> = stats.iter().map(|(pid, s)| (*pid, s.ppid)).collect();
     let under_root = |mut pid: u32| {
         for _ in 0..128 {
             if roots.contains(&pid) {
@@ -306,8 +310,8 @@ fn read_process_table(roots: &HashSet<u32>) -> Vec<ProcessInfo> {
     };
     stats
         .into_iter()
-        .filter(|(pid, _, _)| under_root(*pid))
-        .map(|(pid, ppid, start_ticks)| {
+        .filter(|(pid, _)| under_root(*pid))
+        .map(|(pid, stat)| {
             let command_name = fs::read_to_string(format!("/proc/{pid}/comm"))
                 .ok()
                 .map(|v| v.trim().to_string())
@@ -315,8 +319,9 @@ fn read_process_table(roots: &HashSet<u32>) -> Vec<ProcessInfo> {
                 .unwrap_or_else(|| pid.to_string());
             ProcessInfo {
                 pid,
-                ppid,
-                start_ticks,
+                ppid: stat.ppid,
+                start_ticks: stat.start_ticks,
+                foreground: stat.foreground,
                 command_line: read_command_line(pid).unwrap_or_else(|| command_name.clone()),
                 command_name,
                 cwd: fs::read_link(format!("/proc/{pid}/cwd")).ok().map(path_to_string),
@@ -326,14 +331,26 @@ fn read_process_table(roots: &HashSet<u32>) -> Vec<ProcessInfo> {
         .collect()
 }
 
-fn parse_stat(pid: u32) -> Option<(u32, u64)> {
+#[derive(Debug, PartialEq, Eq)]
+struct Stat {
+    ppid: u32,
+    start_ticks: u64,
+    foreground: bool,
+}
+
+fn parse_stat(pid: u32) -> Option<Stat> {
     parse_stat_contents(&fs::read_to_string(format!("/proc/{pid}/stat")).ok()?)
 }
 
-fn parse_stat_contents(stat: &str) -> Option<(u32, u64)> {
+fn parse_stat_contents(stat: &str) -> Option<Stat> {
     let close = stat.rfind(')')?;
     let fields: Vec<&str> = stat.get(close + 2..)?.split_whitespace().collect();
-    Some((fields.get(1)?.parse().ok()?, fields.get(19)?.parse().ok()?))
+    Some(Stat {
+        ppid: fields.get(1)?.parse().ok()?,
+        start_ticks: fields.get(19)?.parse().ok()?,
+        // Its process group is the one the tty is given to (pgrp == tpgid).
+        foreground: fields.get(2)? == fields.get(5)?,
+    })
 }
 
 fn read_command_line(pid: u32) -> Option<String> {
@@ -411,7 +428,7 @@ mod tests {
             workspace: Some(1),
             monitor: Some(0),
             xwayland: false,
-            stable_id: None,
+            stable_id: Some(format!("{id:x}")),
             focus_history_id: None,
         }
     }
@@ -421,6 +438,7 @@ mod tests {
             pid,
             ppid,
             start_ticks,
+            foreground: true,
             command_name: name.into(),
             command_line: name.into(),
             cwd: Some("/home/user".into()),
@@ -479,13 +497,52 @@ mod tests {
             assert!(looks_like_terminal_window(&w), "{class}");
         }
         w.class = "chromium".into();
-        w.title = "Cart | eBay - Chromium".into();
-        assert!(!looks_like_terminal_window(&w));
+        for title in ["Cart | eBay - Chromium", "Hello Kitty wallpapers - Chromium"] {
+            w.title = title.into();
+            assert!(!looks_like_terminal_window(&w), "{title}");
+        }
+    }
+
+    /// cross-linux-astra new #8: addresses are not in creation order.
+    #[test]
+    fn windows_are_matched_by_age_or_not_at_all() {
+        let mut windows = vec![terminal_window(0x20, 100), terminal_window(0x10, 100)];
+        windows[0].stable_id = Some("18000001".into());
+        windows[1].stable_id = Some("18000002".into());
+        let processes = vec![
+            process(100, 1, 1, "foot", None),
+            process(200, 100, 10, "zsh", Some("/dev/pts/3")),
+            process(300, 100, 20, "zsh", Some("/dev/pts/5")),
+        ];
+        let c = contexts_with_processes(&windows, &processes);
+        assert_eq!(
+            (c["0x20"].tty.as_str(), c["0x10"].tty.as_str()),
+            ("/dev/pts/3", "/dev/pts/5")
+        );
+        windows[1].stable_id = None;
+        assert!(contexts_with_processes(&windows, &processes).is_empty());
+    }
+
+    /// cross-linux-opus F, cross-linux-astra new #7.
+    #[test]
+    fn a_background_job_is_not_what_the_terminal_runs() {
+        let mut job = process(201, 200, 11, "sleep", Some("/dev/pts/0"));
+        job.foreground = false;
+        let processes = vec![
+            process(100, 1, 1, "foot", None),
+            process(200, 100, 10, "zsh", Some("/dev/pts/0")),
+            job,
+        ];
+        let c = contexts_with_processes(&[terminal_window(1, 100)], &processes);
+        assert_eq!(c["0x1"].active_process.as_ref().unwrap().command_name, "zsh");
     }
 
     #[test]
     fn parses_proc_stat_with_parenthesized_command() {
         let stat = "123 (cmd with spaces) S 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 12345 26";
-        assert_eq!(parse_stat_contents(stat), Some((7, 12345)));
+        let read = parse_stat_contents(stat).unwrap();
+        assert_eq!((read.ppid, read.start_ticks, read.foreground), (7, 12345, false));
+        let front = "123 (vim) S 7 50 9 10 50 12 13 14 15 16 17 18 19 20 21 22 23 24 12345 26";
+        assert!(parse_stat_contents(front).unwrap().foreground);
     }
 }
