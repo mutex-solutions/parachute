@@ -718,7 +718,7 @@ A platform implements two traits.
 | click | AT-SPI `Action.DoAction` (the action named click, press, activate, …). |
 | focus | AT-SPI `Component.GrabFocus`. |
 | set_value | AT-SPI `EditableText.SetTextContents`, then the value is read back for up to 1 s (`atspi_verify.rs`). If the app has no such method or the value does not match: focus, `Ctrl+A`, type the text. |
-| key, type | A virtual keyboard through `/dev/uinput` (`input.rs`; US layout). If that cannot be opened: GNOME's Mutter RemoteDesktop D-Bus interface (`mutter.rs`), then AT-SPI key events. |
+| key, type | A virtual keyboard through `/dev/uinput` (`input.rs`; US layout). Text with any other character (é, ế, “, 日, emoji) goes through the Wayland virtual keyboard protocol with a keymap made for that text (`vkbd.rs`; Hyprland, Sway); the clipboard is not touched. If uinput cannot be opened: GNOME's Mutter RemoteDesktop D-Bus interface (`mutter.rs`), then AT-SPI key events. |
 | open | Finds the `.desktop` entry by id or name and starts it with `uwsm app` on Hyprland, else `gtk-launch` or `gio launch` (`launch.rs`). |
 | switch | Hyprland IPC: focus the window whose class or title matches (Hyprland only). |
 | shell | Sends the line to the tmux session `parachute` (`terminal.rs`). |
