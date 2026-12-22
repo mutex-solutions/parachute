@@ -7,6 +7,8 @@ pub fn agent(timeout: Duration) -> ureq::Agent {
     ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(5))
         .timeout(timeout)
+        // ureq would send the speech key along to any host a redirect names.
+        .redirects(0)
         .build()
 }
 
@@ -98,15 +100,31 @@ impl Default for Multipart {
     }
 }
 
-/// Turn a ureq error into one line, with the server's message when it sent one.
-pub fn describe(e: ureq::Error) -> anyhow::Error {
-    match e {
-        ureq::Error::Status(code, r) => {
-            let body = r.into_string().unwrap_or_default();
-            let body: String = body.chars().take(300).collect();
-            anyhow::anyhow!("HTTP {code}: {body}")
+/// The answer of a speech call, or one line that says what went wrong. The line never has the
+/// server's own words (it may repeat the key), the address (it may hold a password) or a
+/// header that could not be sent (it may be the key).
+pub fn answer(result: Result<ureq::Response, ureq::Error>) -> anyhow::Result<ureq::Response> {
+    match result {
+        Ok(r) if r.status() < 300 => Ok(r),
+        // A redirect, which [`agent`] does not follow, comes back as `Ok`.
+        Ok(r) | Err(ureq::Error::Status(_, r)) => {
+            let why = match r.status() {
+                300..=399 => "the server sends the call to another address; set that one",
+                401 | 403 => "the speech server refused the key",
+                402 | 429 => "too many requests, or no credit left",
+                404 => "nothing at this address, or an unknown model or voice",
+                500.. => "the speech server has a problem",
+                _ => "the speech server refused the request",
+            };
+            anyhow::bail!("HTTP {}: {why}", r.status())
         }
-        other => anyhow::anyhow!("{other}"),
+        Err(ureq::Error::Transport(e)) if e.kind() == ureq::ErrorKind::BadHeader => {
+            anyhow::bail!("the key holds a line break or another control character")
+        }
+        Err(ureq::Error::Transport(e)) => {
+            let why = std::error::Error::source(&e).map_or(String::new(), |s| format!(": {s}"));
+            anyhow::bail!("{}{why}", e.kind())
+        }
     }
 }
 

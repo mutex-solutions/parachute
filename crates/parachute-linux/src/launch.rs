@@ -1,6 +1,6 @@
 //! Open an app by its desktop entry id or name, without a shell.
+use crate::child::command;
 use anyhow::{Result, bail};
-use parachute_config::store::command;
 use std::path::PathBuf;
 use std::process::Stdio;
 
