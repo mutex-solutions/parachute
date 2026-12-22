@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "id": "mutex-solutions.parachute",
+  "name": "Parachute",
+  "version": "0.1.0",
+  "author": "Mutex Solutions",
+  "license": "Apache-2.0",
+  "description": "Parachute, the open voice screen agent, in the Omarchy bar: shows whether it is idle, listening or working. Click for Settings, right-click for the menu.",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "Parachute",
+    "description": "Parachute's state (idle, listening, working). Left click: Settings. Right click: menu. Middle click: talk.",
+    "category": "Status",
+    "allowMultiple": false,
+    "defaultSection": "right"
+  }
+}
