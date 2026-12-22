@@ -480,16 +480,14 @@ fn show_report(
             full.push_str(&format!("\n→ {fix}"));
         }
         let fine = check.status == report::Status::Ok;
-        // A passed check is at most two lines (the rest is in the tooltip); a problem people
-        // meet often is one plain sentence; anything else is shown in full. Where the window
-        // can fix it, a button goes there.
+        // A passed check is one short text, shown whole (the report's full wording is in the
+        // tooltip); a problem people meet often is one plain sentence; anything else is
+        // shown in full. Where the window can fix it, a button goes there.
         let detail = gtk::Label::builder().xalign(0.0).hexpand(true).build();
         if fine {
             detail.set_label(&report::short(check));
             detail.set_wrap(true);
             detail.set_wrap_mode(gtk::pango::WrapMode::WordChar);
-            detail.set_lines(2);
-            detail.set_ellipsize(gtk::pango::EllipsizeMode::End);
             detail.set_tooltip_text(Some(&full));
         } else if let Some(lead) = report::lead(check) {
             detail.set_label(lead);
@@ -501,12 +499,16 @@ fn show_report(
             detail.set_selectable(true);
         }
         detail.add_css_class("check-detail");
+        // All three start on the row's first line, also beside a button.
+        detail.set_yalign(0.0);
         mark.set_yalign(0.0);
         name.set_yalign(0.0);
         grid.attach(&mark, 0, row, 1, 1);
         grid.attach(&name, 1, row, 1, 1);
-        grid.attach(&detail, 2, row, 1, 1);
-        if !fine && check.name.to_lowercase().contains("voice") {
+        // The text has the row to itself unless a button stands at its end.
+        let with_button = !fine && check.name.to_lowercase().contains("voice");
+        grid.attach(&detail, 2, row, if with_button { 1 } else { 2 }, 1);
+        if with_button {
             let setup = button("Set up voice");
             setup.set_valign(gtk::Align::Start);
             let ctx = ctx.clone();

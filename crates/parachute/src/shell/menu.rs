@@ -74,7 +74,10 @@ fn pick() -> Result<Option<Action>> {
     };
     if on_path("omarchy-menu-select") {
         let mut cmd = Command::new("omarchy-menu-select");
-        cmd.arg("Parachute");
+        // The shell's menu shows the prompt as its filter field's hint and appends "…"
+        // to it. The title is a name, not an action: the line break puts that "…" on a
+        // second line, which the one-line field does not show.
+        cmd.arg("Parachute\n");
         // Omarchy's tools need this; a command started outside the session may lack it.
         if std::env::var_os("OMARCHY_PATH").is_none() {
             cmd.env("OMARCHY_PATH", "/usr/share/omarchy");

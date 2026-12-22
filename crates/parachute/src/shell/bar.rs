@@ -101,9 +101,12 @@ pub fn line(status: &Status, format: Format, config: Option<&Config>) -> String 
         tooltip.push_str(&format!("\n{}", status.detail.trim()));
     }
     let key = config.map(|c| c.get("keys.toggle")).filter(|k| !k.is_empty());
+    // What the keys do right now, in plain words.
     let hint = match (status.state, key) {
         (State::Working | State::Thinking, _) => "Esc stops it".to_string(),
-        (_, Some(k)) => format!("{k} to talk"),
+        (State::Asking, _) => "Answer on the pill".to_string(),
+        (State::Listening, Some(k)) => format!("{k} to close"),
+        (State::Idle | State::Done | State::Error, Some(k)) => format!("{k} to talk"),
         _ => String::new(),
     };
     if !hint.is_empty() {

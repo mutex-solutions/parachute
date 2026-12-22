@@ -106,21 +106,34 @@ pub fn passed(checks: &[Check]) -> bool {
     checks.iter().all(|c| c.status != Status::Fail)
 }
 
-/// What a row shows of a check: at most 120 characters (two lines). A skipped or failed check says what
-/// to do when the report has a fix.
+/// The longest text a row shows: two lines in the window at its normal width.
+const SHORT_MAX: usize = 150;
+
+/// What a row shows of a check: one line of the report, never cut in the middle of a word and
+/// never ending in "…". A text longer than [`SHORT_MAX`] characters ends at its last whole
+/// clause (the whole text is in the tooltip and in "Copy report"). A skipped or failed check
+/// says what to do when the report has a fix.
 pub fn short(check: &Check) -> String {
     let text = match (&check.fix, check.status) {
         (Some(fix), Status::Skip) => format!("skipped: {fix}"),
         (Some(fix), Status::Fail | Status::Warn) => fix.clone(),
         _ => check.detail.clone(),
     };
-    let line = text.lines().next().unwrap_or("").trim();
-    if line.chars().count() <= 120 {
-        line.to_string()
-    } else {
-        let cut: String = line.chars().take(119).collect();
-        format!("{}…", cut.trim_end())
+    // Backticks are how the report quotes a command; a row is plain text.
+    let line = text.lines().next().unwrap_or("").trim().replace('`', "");
+    if line.chars().count() <= SHORT_MAX {
+        return line;
     }
+    let head: String = line.chars().take(SHORT_MAX).collect();
+    // The last clause boundary in the second half, else the last word boundary.
+    let cut = ["; ", ". ", ", ", " and ", " but "]
+        .iter()
+        .filter_map(|sep| head.rfind(sep))
+        .filter(|at| *at >= head.len() / 2)
+        .max()
+        .or_else(|| head.rfind(' '))
+        .unwrap_or(head.len());
+    head[..cut].trim_end_matches([',', ';', '.', ' ']).to_string()
 }
 
 /// A plain sentence for a problem people meet often, shown instead of the raw detail (which
@@ -187,7 +200,25 @@ mod tests {
             detail: "a".repeat(200),
             fix: None,
         };
-        assert_eq!(short(&long).chars().count(), 120);
+        assert_eq!(short(&long).chars().count(), 150);
+        let wordy = Check {
+            name: "Terminal".into(),
+            status: Status::Ok,
+            detail: format!(
+                "ran `echo parachute-selftest` in tmux session `parachute` and read it back, {}; closed it",
+                "then waited ".repeat(9)
+            ),
+            fix: None,
+        };
+        let shown = short(&wordy);
+        assert!(shown.starts_with("ran echo parachute-selftest in tmux session parachute"));
+        assert!(shown.chars().count() <= 150 && !shown.ends_with('…'));
+        assert!(shown.ends_with("waited") || shown.ends_with("then"), "{shown}");
+        let terminal = Check {
+            detail: "ran `echo parachute-selftest-$((50863+7694))` in tmux session `parachute` and read back parachute-selftest-58557".into(),
+            ..wordy
+        };
+        assert!(short(&terminal).ends_with("read back parachute-selftest-58557"));
         let voice = |detail: &str, status| Check {
             name: "Voice".into(),
             status,

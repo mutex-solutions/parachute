@@ -44,6 +44,35 @@ pub fn accent_text(t: &Theme) -> Rgb {
     c
 }
 
+/// WCAG relative luminance of a colour.
+fn luminance(c: Rgb) -> f32 {
+    let lin = |v: u8| {
+        let v = f32::from(v) / 255.0;
+        if v <= 0.03928 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * lin(c.0) + 0.7152 * lin(c.1) + 0.0722 * lin(c.2)
+}
+
+/// WCAG contrast ratio of two colours, 1.0 to 21.0.
+pub fn contrast(a: Rgb, b: Rgb) -> f32 {
+    let (la, lb) = (luminance(a), luminance(b));
+    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+}
+
+/// The opacity for secondary text: `least`, raised in steps until the theme's foreground at
+/// that opacity reads at 4.5:1 on `on` (a theme with a soft foreground needs more of it).
+pub fn readable_alpha(t: &Theme, on: Rgb, least: f32) -> f32 {
+    let mut alpha = least;
+    while alpha < 1.0 && contrast(on.mix(t.foreground, alpha), on) < 4.5 {
+        alpha += 0.02;
+    }
+    alpha.min(1.0)
+}
+
 /// The whole stylesheet.
 pub fn css(t: &Theme, shape: Shape, reduce_motion: bool) -> String {
     let (bg, fg) = (t.background, t.foreground);
@@ -144,7 +173,7 @@ window.parachute .sidebar-pane {{ background-color: {bg}; border-right: 1px soli
 .parachute list.flat > row:hover, .parachute list.flat > row:active {{ background: transparent; }}
 .parachute list.flat > row > box.header {{ margin-left: 0; margin-right: 0; padding: 0; }}
 .parachute row .title {{ font-weight: 700; font-size: 1.1em; }}
-.parachute row .subtitle {{ color: {fg2}; font-size: 12px; opacity: 1; }}
+.parachute row .subtitle {{ color: {fg2}; font-size: 12px; font-weight: 400; opacity: 1; }}
 .parachute row.overridden .subtitle {{ color: {warn}; }}
 .parachute row.result-ok .subtitle {{ color: {green}; }}
 .parachute row.result-bad .subtitle {{ color: {red}; }}
@@ -154,14 +183,14 @@ window.parachute .sidebar-pane {{ background-color: {bg}; border-right: 1px soli
 .parachute entry, .parachute passwordentry {{ background-color: {fill}; border: 1px solid {hairline}; min-height: 36px; padding: 0 12px; color: {fg}; }}
 .parachute entry:focus-within, .parachute passwordentry:focus-within {{ border-color: {accent}; background-color: {fill_hover}; }}
 .parachute entry.error, .parachute entry.error:focus-within {{ border-color: {red}; color: {red}; }}
-.parachute entry > text > placeholder, .parachute passwordentry > text > placeholder {{ color: {fg3}; opacity: 0.8; }}
+.parachute entry > text > placeholder, .parachute passwordentry > text > placeholder {{ color: {hint}; opacity: 1; }}
 .parachute dropdown > button, .parachute button.flat-line {{ background-color: {fill}; border: 1px solid {hairline}; min-height: 36px; padding: 0 14px; color: {fg}; font-weight: 500; }}
 .parachute dropdown > button:hover, .parachute button.flat-line:hover {{ background-color: {fill_hover}; }}
 .parachute dropdown > button:active, .parachute button.flat-line:active {{ background-color: {fill_press}; }}
 .parachute button.primary {{ background-color: {accent}; color: {accent_fg}; border: 1px solid {accent}; min-height: 36px; padding: 0 18px; font-weight: 700; }}
 .parachute button.primary:hover {{ filter: brightness(1.1); }}
 .parachute button.primary:disabled {{ filter: saturate(0.5) opacity(0.7); }}
-.parachute button.icon {{ background: transparent; border: none; min-width: 32px; min-height: 32px; padding: 0; color: {fg3}; }}
+.parachute button.icon {{ background: transparent; border: none; min-width: 36px; min-height: 36px; padding: 0; color: {fg2}; font-size: 14px; }}
 .parachute button.icon:hover {{ background-color: {fill_hover}; color: {red}; }}
 .parachute popover > contents {{ background-color: {raised}; color: {fg}; border: 1px solid {line_strong}; border-radius: {control}px; box-shadow: 0 8px 24px rgba(0,0,0,0.35); padding: 4px; }}
 .parachute popover > arrow {{ background-color: {raised}; border: 1px solid {line_strong}; }}
@@ -200,7 +229,7 @@ window.parachute .sidebar-pane {{ background-color: {bg}; border-right: 1px soli
 .parachute .krow-title {{ font-weight: 700; font-size: 1.1em; }}
 .parachute .keycap {{ background-color: {keycap}; border: 1px solid {line_strong}; border-bottom-width: 2px; border-radius: {control}px; padding: 2px 9px; min-height: 22px; font-size: 12px; color: {fg}; }}
 .parachute .keycap.unset {{ border-style: dashed; color: {fg2}; }}
-.parachute .keycap.dim {{ opacity: 0.5; }}
+.parachute .keycap.dim {{ opacity: 0.8; }}
 .parachute .warn-line {{ color: {warn}; font-size: 12px; }}
 .parachute .ok-line {{ color: {green}; font-size: 12px; }}
 .parachute toast {{ background-color: {raised}; color: {fg}; border: 1px solid {line_strong}; border-radius: {control}px; box-shadow: 0 6px 18px rgba(0,0,0,0.28); }}
@@ -212,8 +241,10 @@ window.parachute .sidebar-pane {{ background-color: {bg}; border-right: 1px soli
         switch = if shape.rounding == 0 { 0 } else { 12 },
         bg = bg.hex(),
         fg = fg.hex(),
-        fg2 = fg.rgba(if t.dark { 0.76 } else { 0.88 }),
+        fg2 = fg.rgba(readable_alpha(t, bg, if t.dark { 0.76 } else { 0.88 })),
         fg3 = fg.rgba(0.55),
+        // Placeholders: an example, quieter than a value but still 4.5:1 on the field.
+        hint = fg.rgba(readable_alpha(t, bg.mix(fg, 0.09), 0.6)),
         switch_line = fg.rgba(0.55),
         keycap = fg.rgba(0.08),
         hairline = fg.rgba(if t.dark { 0.12 } else { 0.14 }),
@@ -265,5 +296,23 @@ mod tests {
         let a = accent_text(&light);
         assert!((a.luma() - light.background.luma()).abs() >= 0.35);
         assert_eq!(Shape { rounding: 20 }.control(), 8);
+        // Secondary text and placeholders keep 4.5:1 on soft-foreground and light themes.
+        for (bg, fg) in [
+            ("#1a1b26", "#a9b1d6"),
+            ("#eff1f5", "#4c4f69"),
+            ("#282a36", "#f8f8f2"),
+        ] {
+            let t = Theme::from_colors_toml(
+                &format!("background = \"{bg}\"\nforeground = \"{fg}\"\n"),
+                "x",
+                bg == "#eff1f5",
+            );
+            let field = t.background.mix(t.foreground, 0.09);
+            for (on, least) in [(t.background, 0.76), (field, 0.6)] {
+                let a = readable_alpha(&t, on, least);
+                assert!(a >= least && a <= 1.0);
+                assert!(contrast(on.mix(t.foreground, a), on) >= 4.5, "{bg} {a}");
+            }
+        }
     }
 }

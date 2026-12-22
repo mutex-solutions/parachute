@@ -432,7 +432,7 @@ pub fn placeholder(key: &Key) -> String {
 /// What a turn preset means, in a few words.
 pub fn preset_summary(preset: &str) -> String {
     let (min, normal, max) = schema::turn_preset_silences(preset);
-    format!("waits {normal} ms of silence ({min} to {max} ms)")
+    format!("{normal} ms of silence ({min}–{max} ms)")
 }
 
 /// The output of `parachute setup conflicts` (`KEYS<tab>WHAT`) as sentences:
@@ -498,7 +498,7 @@ mod tests {
         );
         assert_eq!(placeholder(schema::key("model.max_turns").unwrap()), "12");
         assert_eq!(placeholder(schema::key("secrets.api_key").unwrap()), "not set");
-        assert_eq!(preset_summary("fast"), "waits 400 ms of silence (250 to 1000 ms)");
+        assert_eq!(preset_summary("fast"), "400 ms of silence (250–1000 ms)");
         assert_eq!(plain("`auto` picks"), "auto picks");
         let home = std::path::Path::new("/home/me");
         assert_eq!(
