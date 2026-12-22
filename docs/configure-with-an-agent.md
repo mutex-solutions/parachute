@@ -272,6 +272,7 @@ The keys `parachute setup bindings` writes for Hyprland.
 |---|---|---|---|---|---|
 | `keys.toggle` | string | `SUPER + ALT + P` | — | The key that opens Parachute; it stays on top until you press it again. Hyprland syntax. Empty: no key. | `toggle = "SUPER + ALT + P"` |
 | `keys.hold` | string | (unset) | — | Optional key to hold while you speak; letting go runs the request. Empty: no key. | `hold = "SUPER + SHIFT + ALT + P"` |
+| `keys.stop` | string | `SUPER + ALT + ESCAPE` | — | The key that stops Parachute's work from anywhere. (While it works, Esc alone stops it too.) Empty: no key. | `stop = "SUPER + ALT + ESCAPE"` |
 
 ### `[advanced]` — Advanced (config.toml)
 
@@ -297,7 +298,7 @@ API keys. Stored in secrets.toml (mode 0600), never in config.toml.
 
 Notes on keys:
 
-- `keys.toggle` and `keys.hold` use Hyprland's names joined by ` + `: modifiers `SUPER`,
+- `keys.toggle`, `keys.hold` and `keys.stop` use Hyprland's names joined by ` + `: modifiers `SUPER`,
   `ALT`, `CTRL`, `SHIFT`, then one key (`P`, `SPACE`, `F9`, ...). They take effect when
   `parachute setup bindings` writes them to `~/.config/hypr/parachute.lua`. Check for a
   clash first with `hyprctl binds`; the setup command warns when the key is taken.

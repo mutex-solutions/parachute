@@ -29,7 +29,7 @@ timing: end of speech -> transcript 770 ms (endpoint 499 ms + stt 270 ms, early 
 
 | Piece | Command | What you get |
 |---|---|---|
-| Bar item | `parachute setup bar` | Parachute's mark in the top bar, showing idle / listening / thinking / working / done / error. Left click opens Settings; right click opens a menu (Talk to Parachute, Stop, Settings…, Self-test, Help / Docs, Quit); middle click talks. On Omarchy 4 it is a shell plugin (`~/.config/omarchy/plugins/mutex-solutions.parachute` plus one entry in `~/.config/omarchy/shell.json`); with Waybar it is a `custom/parachute` module that runs `parachute bar --watch`. |
+| Bar item | `parachute setup bar` | Parachute's mark in the top bar, showing idle / listening / thinking / working / asking / done / error. Left click opens Settings; right click opens a menu (Talk to Parachute, Stop, Settings…, Self-test, Help / Docs, Quit); middle click talks. On Omarchy 4 it is a shell plugin (`~/.config/omarchy/plugins/mutex-solutions.parachute` plus one entry in `~/.config/omarchy/shell.json`); with Waybar it is a `custom/parachute` module that runs `parachute bar --watch`. |
 | Key bindings | `parachute setup bindings` | Writes `~/.config/hypr/parachute.lua` from `[keys]` in the config and one marked block in `~/.config/hypr/bindings.lua` that loads it (`parachute.conf` and a `source =` line on a hyprlang config). |
 | Settings window | `parachute settings` | Every setting, a model test, the key bindings, the self-test. It edits the same files as `parachute config`. |
 | Menu | `parachute menu` | The same menu as the right click, drawn by Omarchy's own menu. `parachute menu talk|stop|settings|selftest|help|quit` runs one entry. |
@@ -39,9 +39,9 @@ backup of every file of yours it touches (`bindings.lua.bak.<time>`), and undoes
 with `--remove`. `--yes` skips the question, `--dry-run` only shows the diff, and
 `parachute setup status` says what is installed.
 
-The bar item reads Parachute's state from the running assistant
-(`$XDG_RUNTIME_DIR/parachute/ui.sock`, JSON lines; any object with a `"state"` field), and
-otherwise from `$XDG_RUNTIME_DIR/parachute/state.json`
+The bar item asks the assistant on screen for its state (a `{"type":"ping"}` line on
+`$XDG_RUNTIME_DIR/parachute/ui.sock` is answered with `{"type":"status","phase":"working"}`),
+and otherwise reads `$XDG_RUNTIME_DIR/parachute/state.json`
 (`{"state":"working","detail":"Opening Chromium","pid":1234,"at":1798000000}`).
 For another bar, run `parachute bar --watch` (Waybar JSON; `--format json` adds the theme
 colours, `--format plain` prints the state word).
@@ -92,8 +92,9 @@ delete, system-changing shell commands) are refused unless you add `--yes`.
 ## Key bindings
 
 `parachute setup bindings` writes them for you from `[keys]` in the config
-(`keys.toggle`, default `SUPER + ALT + P`: open or close the assistant; `keys.hold`,
-empty by default: hold to talk). Change a key in Settings or with
+(`keys.toggle`, default `SUPER + ALT + P`: open or close the assistant; `keys.stop`,
+default `SUPER + ALT + ESCAPE`: stop the work from anywhere; `keys.hold`, empty by
+default: hold to talk). Change a key in Settings or with
 `parachute config set keys.toggle "SUPER + CTRL + SPACE"` and run the command again. It
 warns when Hyprland already has a binding on the key.
 

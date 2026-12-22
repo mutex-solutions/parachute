@@ -211,6 +211,18 @@ impl Theme {
 
     /// The current Omarchy theme, or `None` off Omarchy.
     pub fn omarchy() -> Option<Self> {
+        // PARACHUTE_THEME_DIR names a theme directory (one holding colors.toml) to use
+        // instead of the active theme: for previews and screenshots without switching.
+        if let Some(dir) = std::env::var_os("PARACHUTE_THEME_DIR").filter(|d| !d.is_empty()) {
+            let dir = PathBuf::from(dir);
+            let text = std::fs::read_to_string(dir.join("colors.toml")).ok()?;
+            let name = dir
+                .file_name()
+                .map_or("theme".into(), |n| n.to_string_lossy().to_string());
+            let mut t = Self::from_colors_toml(&text, &name, dir.join("light.mode").exists());
+            t.font = omarchy_font();
+            return Some(t);
+        }
         let dir = current_dir()?;
         let text = std::fs::read_to_string(dir.join("theme/colors.toml")).ok()?;
         let name = std::fs::read_to_string(dir.join("theme.name"))

@@ -28,6 +28,7 @@ fn colour(state: State, theme: &Theme) -> Option<String> {
             State::Listening => theme.accent,
             State::Thinking => theme.smoke()[1],
             State::Working => theme.smoke()[2],
+            State::Asking => theme.yellow,
             State::Done => theme.green,
             State::Error => theme.red,
         }
@@ -41,6 +42,7 @@ fn headline(state: State) -> &'static str {
         State::Listening => "Parachute is listening",
         State::Thinking => "Parachute is thinking",
         State::Working => "Parachute is working",
+        State::Asking => "Parachute is waiting for your answer",
         State::Done => "Parachute is done",
         State::Error => "Parachute hit a problem",
     }
@@ -99,7 +101,7 @@ pub fn line(status: &Status, format: Format, config: Option<&Config>) -> String 
 pub fn run(watch: bool, format: Format) -> anyhow::Result<()> {
     let load = || Config::load().ok();
     if !watch {
-        println!("{}", line(&state::read_file(), format, load().as_ref()));
+        println!("{}", line(&state::current(), format, load().as_ref()));
         return Ok(());
     }
     state::follow(|status| {

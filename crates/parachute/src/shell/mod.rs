@@ -22,7 +22,7 @@ pub enum ShellCmd {
     /// The top-bar item: print Parachute's state as Waybar JSON
     Bar {
         /// Stay and print a line on every change (Waybar: "exec" without "interval")
-        #[arg(long)]
+        #[arg(long, alias = "waybar")]
         watch: bool,
         #[arg(long, value_enum, default_value = "waybar")]
         format: bar::Format,
@@ -71,7 +71,7 @@ pub fn run(cmd: ShellCmd) -> Result<()> {
         ShellCmd::Setup { cmd } => setup::run(cmd),
         ShellCmd::State { cmd } => {
             match cmd {
-                StateCmd::Get => println!("{}", state::read_file().state.name()),
+                StateCmd::Get => println!("{}", state::current().state.name()),
                 StateCmd::Set { state, detail, pid } => state::write(&state::Status { state, detail }, pid)?,
             }
             Ok(())

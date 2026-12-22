@@ -514,7 +514,7 @@ const CONF_BEGIN: &str = "# parachute:begin (managed by `parachute setup binding
 const CONF_END: &str = "# parachute:end";
 
 /// The Lua file for Omarchy's Hyprland config (`o.bind`, `o.bind_hold` are Omarchy's helpers).
-pub fn bindings_lua(toggle: &str, hold: &str, exe: &str) -> String {
+pub fn bindings_lua(toggle: &str, hold: &str, stop: &str, exe: &str) -> String {
     let q = |s: &str| format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""));
     let mut out = String::from(
         "-- Parachute key bindings for Hyprland.\n\
@@ -527,8 +527,15 @@ pub fn bindings_lua(toggle: &str, hold: &str, exe: &str) -> String {
     if !toggle.trim().is_empty() {
         out.push_str(&format!(
             "-- One key opens the assistant; it stays on top until the key is pressed again.\n\
-             o.bind({}, \"Parachute: open / close the assistant\", parachute .. \" assistant toggle\")\n\n",
+             o.bind({}, \"Parachute: open / close the assistant\", parachute .. \" menu talk\")\n\n",
             q(toggle.trim())
+        ));
+    }
+    if !stop.trim().is_empty() {
+        out.push_str(&format!(
+            "-- Stops what Parachute is doing, whatever has the focus. (While it works, Esc stops it too.)\n\
+             o.bind({}, \"Parachute: stop\", parachute .. \" menu stop\")\n\n",
+            q(stop.trim())
         ));
     }
     if !hold.trim().is_empty() {
@@ -558,14 +565,19 @@ fn hyprlang_key(keys: &str) -> Option<(String, String)> {
 }
 
 /// The same bindings for a hyprlang (`.conf`) Hyprland config.
-pub fn bindings_conf(toggle: &str, hold: &str, exe: &str) -> String {
+pub fn bindings_conf(toggle: &str, hold: &str, stop: &str, exe: &str) -> String {
     let mut out = String::from(
         "# Parachute key bindings for Hyprland. Written by `parachute setup bindings` from [keys]\n\
          # in ~/.config/parachute/config.toml. Do not edit; remove with `parachute setup bindings --remove`.\n",
     );
     if let Some((mods, key)) = hyprlang_key(toggle) {
         out.push_str(&format!(
-            "bindd = {mods}, {key}, Parachute: open / close the assistant, exec, {exe} assistant toggle\n"
+            "bindd = {mods}, {key}, Parachute: open / close the assistant, exec, {exe} menu talk\n"
+        ));
+    }
+    if let Some((mods, key)) = hyprlang_key(stop) {
+        out.push_str(&format!(
+            "bindd = {mods}, {key}, Parachute: stop, exec, {exe} menu stop\n"
         ));
     }
     if let Some((mods, key)) = hyprlang_key(hold) {
@@ -628,7 +640,11 @@ fn taken(keys: &str) -> Vec<String> {
 
 fn bindings(opts: Opts) -> Result<()> {
     let config = Config::load()?;
-    let (toggle, hold) = (config.get("keys.toggle"), config.get("keys.hold"));
+    let (toggle, hold, stop) = (
+        config.get("keys.toggle"),
+        config.get("keys.hold"),
+        config.get("keys.stop"),
+    );
     let hypr = config_home()?.join("hypr");
     let lua = hypr.join("hyprland.lua").is_file();
     if !lua && !hypr.join("hyprland.conf").is_file() {
@@ -637,10 +653,10 @@ fn bindings(opts: Opts) -> Result<()> {
             hypr.display()
         );
     }
-    let none = toggle.trim().is_empty() && hold.trim().is_empty();
+    let none = [&toggle, &hold, &stop].iter().all(|k| k.trim().is_empty());
     let remove = opts.remove || none;
     if none && !opts.remove {
-        println!("keys.toggle and keys.hold are both empty: taking the bindings out.");
+        println!("Every key in [keys] is empty: taking the bindings out.");
     }
     let edits = if lua {
         let ours = hypr.join("parachute.lua");
@@ -658,7 +674,7 @@ fn bindings(opts: Opts) -> Result<()> {
         vec![
             Edit {
                 path: ours,
-                new: (!remove).then(|| bindings_lua(&toggle, &hold, &exe())),
+                new: (!remove).then(|| bindings_lua(&toggle, &hold, &stop, &exe())),
                 backup: false,
             },
             Edit {
@@ -685,7 +701,7 @@ fn bindings(opts: Opts) -> Result<()> {
         vec![
             Edit {
                 path: ours,
-                new: (!remove).then(|| bindings_conf(&toggle, &hold, &exe())),
+                new: (!remove).then(|| bindings_conf(&toggle, &hold, &stop, &exe())),
                 backup: false,
             },
             Edit {
@@ -703,7 +719,7 @@ fn bindings(opts: Opts) -> Result<()> {
     let mut edits = edits;
     edits.retain(|e| e.new.is_some() || e.path.exists());
     if !remove {
-        for keys in [&toggle, &hold] {
+        for keys in [&toggle, &hold, &stop] {
             for other in taken(keys) {
                 println!(
                     "warning: {keys} is already bound to \"{other}\"; Hyprland would run both. Pick another key with `parachute config set keys.toggle ...`."
@@ -720,6 +736,9 @@ fn bindings(opts: Opts) -> Result<()> {
             }
             if !hold.trim().is_empty() {
                 println!("{hold}: hold to talk.");
+            }
+            if !stop.trim().is_empty() {
+                println!("{stop}: stop.");
             }
             println!(
                 "Hyprland reloads its config by itself; check with `hyprctl binds | grep -i parachute`."
@@ -838,12 +857,22 @@ mod tests {
 
     #[test]
     fn binding_files() {
-        let lua = bindings_lua("SUPER + ALT + P", "", "/usr/bin/parachute");
-        assert!(lua.contains("o.bind(\"SUPER + ALT + P\", \"Parachute: open / close the assistant\", parachute .. \" assistant toggle\")"));
+        let lua = bindings_lua(
+            "SUPER + ALT + P",
+            "",
+            "SUPER + ALT + ESCAPE",
+            "/usr/bin/parachute",
+        );
+        assert!(
+            lua.contains(
+                "o.bind(\"SUPER + ALT + ESCAPE\", \"Parachute: stop\", parachute .. \" menu stop\")"
+            )
+        );
+        assert!(lua.contains("o.bind(\"SUPER + ALT + P\", \"Parachute: open / close the assistant\", parachute .. \" menu talk\")"));
         assert!(!lua.contains("bind_hold"));
-        let conf = bindings_conf("SUPER + ALT + P", "SUPER + SHIFT + ALT + P", "parachute");
+        let conf = bindings_conf("SUPER + ALT + P", "SUPER + SHIFT + ALT + P", "", "parachute");
         assert!(conf.contains(
-            "bindd = SUPER ALT, P, Parachute: open / close the assistant, exec, parachute assistant toggle"
+            "bindd = SUPER ALT, P, Parachute: open / close the assistant, exec, parachute menu talk"
         ));
         assert!(conf.contains("bindrd = SUPER SHIFT ALT, P,"));
         assert_eq!(modmask("SUPER ALT"), 72);

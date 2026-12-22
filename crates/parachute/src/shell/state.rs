@@ -2,16 +2,17 @@
 //!
 //! Two sources, in this order:
 //!
-//! 1. The UI event socket of the running assistant, `$XDG_RUNTIME_DIR/parachute/ui.sock`:
-//!    JSON lines; every object with a `"state"` field is a state change
-//!    (`{"state":"working","detail":"Opening Chromium"}`).
+//! 1. The assistant on screen (the pill). It listens on `$XDG_RUNTIME_DIR/parachute/ui.sock`
+//!    (`PARACHUTE_UI_SOCK` overrides) and answers one JSON line `{"type":"ping"}` with
+//!    `{"type":"status","phase":"working"}` (`parachute_core::ui_event`). The bar item asks
+//!    a few times a second while a pill is there.
 //! 2. The state file `$XDG_RUNTIME_DIR/parachute/state.json`, one JSON object:
 //!    `{"state":"listening","detail":"","pid":1234,"at":1798000000}`. Anything may write it
 //!    (`parachute state set working "Opening Chromium"`). A file whose `pid` is gone, or
-//!    that says `done` for longer than a few seconds, reads as idle.
+//!    that says `done` or `error` for longer than a few seconds, reads as idle.
 
 use serde_json::Value;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -23,6 +24,8 @@ pub enum State {
     Listening,
     Thinking,
     Working,
+    /// Waiting for the user: a plan to confirm or a risky step to allow.
+    Asking,
     Done,
     Error,
 }
@@ -35,6 +38,7 @@ impl State {
             State::Listening => "listening",
             State::Thinking => "thinking",
             State::Working => "working",
+            State::Asking => "asking",
             State::Done => "done",
             State::Error => "error",
         }
@@ -43,10 +47,11 @@ impl State {
     /// Parse a state word. Words other helpers use for the same thing are accepted.
     pub fn parse(s: &str) -> Option<Self> {
         Some(match s.trim().to_ascii_lowercase().as_str() {
-            "idle" | "hidden" | "closed" | "ready" => State::Idle,
-            "listening" | "hearing" | "recording" => State::Listening,
-            "thinking" | "transcribing" | "planning" | "understanding" => State::Thinking,
-            "working" | "acting" | "running" | "approval" | "asking" | "speaking" => State::Working,
+            "idle" | "hidden" | "dismissing" | "closed" | "ready" | "stopped" => State::Idle,
+            "listening" | "opening" | "hearing" | "recording" => State::Listening,
+            "thinking" | "heard" | "transcribing" | "planning" | "checking" => State::Thinking,
+            "working" | "acting" | "running" | "speaking" => State::Working,
+            "asking" | "approval" | "plan_check" | "paused" => State::Asking,
             "done" | "success" | "finished" => State::Done,
             "error" | "failed" | "not_done" => State::Error,
             _ => return None,
@@ -91,9 +96,43 @@ pub fn runtime_dir() -> PathBuf {
     PathBuf::from(home).join(".local/state/parachute")
 }
 
-/// The UI event socket of the running assistant.
+/// The socket of the assistant on screen (the same rule as `parachute_core::ui_event`).
 pub fn ui_sock() -> PathBuf {
-    runtime_dir().join("ui.sock")
+    match std::env::var_os("PARACHUTE_UI_SOCK").filter(|p| !p.is_empty()) {
+        Some(p) => PathBuf::from(p),
+        None => runtime_dir().join("ui.sock"),
+    }
+}
+
+/// Ask the assistant on screen what it shows. `None`: no assistant is running.
+pub fn ask_pill() -> Option<Status> {
+    let mut stream = UnixStream::connect(ui_sock()).ok()?;
+    stream.set_read_timeout(Some(Duration::from_millis(400))).ok()?;
+    stream.set_write_timeout(Some(Duration::from_millis(400))).ok()?;
+    stream.write_all(b"{\"type\":\"ping\"}\n").ok()?;
+    let mut reader = BufReader::new(stream);
+    let mut line = String::new();
+    // The pill may send other lines first; the status is among the first few.
+    for _ in 0..8 {
+        line.clear();
+        if reader.read_line(&mut line).ok()? == 0 {
+            return None;
+        }
+        let v: Value = serde_json::from_str(&line).ok()?;
+        if v.get("type").and_then(Value::as_str) == Some("status") {
+            let state = State::parse(v.get("phase")?.as_str()?)?;
+            return Some(Status {
+                state,
+                detail: String::new(),
+            });
+        }
+    }
+    None
+}
+
+/// The status now: from the assistant on screen, else from the state file.
+pub fn current() -> Status {
+    ask_pill().unwrap_or_else(read_file)
 }
 
 /// The state file.
@@ -148,63 +187,19 @@ pub fn read_file() -> Status {
     status
 }
 
-/// Call `on_change` with the current status, then again every time it changes. Never
-/// returns unless `on_change` returns false (the reader went away).
+/// Call `on_change` with the current status, then again every time it changes. Returns
+/// when `on_change` returns false (the reader went away).
 pub fn follow(mut on_change: impl FnMut(&Status) -> bool) {
     let mut last: Option<Status> = None;
-    let mut emit = |s: Status, last: &mut Option<Status>| -> bool {
-        if last.as_ref() == Some(&s) {
-            return true;
-        }
-        let keep = on_change(&s);
-        *last = Some(s);
-        keep
-    };
     loop {
-        // While an assistant serves the socket, it is the truth.
-        if let Ok(stream) = UnixStream::connect(ui_sock()) {
-            let _ = stream.set_read_timeout(Some(Duration::from_secs(1)));
-            let mut reader = BufReader::new(stream);
-            let mut line = String::new();
-            let mut done_at: Option<std::time::Instant> = None;
-            loop {
-                line.clear();
-                match reader.read_line(&mut line) {
-                    Ok(0) => break,
-                    Ok(_) => {
-                        let status = serde_json::from_str::<Value>(&line)
-                            .ok()
-                            .and_then(|v| Status::from_json(&v));
-                        if let Some(s) = status {
-                            done_at =
-                                matches!(s.state, State::Done | State::Error).then(std::time::Instant::now);
-                            if !emit(s, &mut last) {
-                                return;
-                            }
-                        }
-                    }
-                    Err(e)
-                        if matches!(
-                            e.kind(),
-                            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-                        ) =>
-                    {
-                        // Quiet socket: let a finished state fade back to idle.
-                        if done_at.is_some_and(|t| t.elapsed().as_secs() >= LINGER_S) {
-                            done_at = None;
-                            if !emit(Status::idle(), &mut last) {
-                                return;
-                            }
-                        }
-                    }
-                    Err(_) => break,
-                }
+        let now = current();
+        if last.as_ref() != Some(&now) {
+            if !on_change(&now) {
+                return;
             }
+            last = Some(now);
         }
-        if !emit(read_file(), &mut last) {
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(250));
+        std::thread::sleep(Duration::from_millis(300));
     }
 }
 
@@ -219,6 +214,17 @@ mod tests {
         assert_eq!(s.state, State::Working);
         assert_eq!(s.detail, "open the browser");
         assert_eq!(State::parse("recording"), Some(State::Listening));
+        // The pill's phases.
+        for (phase, state) in [
+            ("hidden", State::Idle),
+            ("opening", State::Listening),
+            ("heard", State::Thinking),
+            ("plan_check", State::Asking),
+            ("approval", State::Asking),
+            ("dismissing", State::Idle),
+        ] {
+            assert_eq!(State::parse(phase), Some(state), "{phase}");
+        }
         assert_eq!(State::parse("nonsense"), None);
         assert!(Status::from_json(&serde_json::json!({"level": 0.3})).is_none());
     }

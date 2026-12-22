@@ -540,6 +540,15 @@ pub const KEYS: &[Key] = &[
         "Optional key to hold while you speak; letting go runs the request. Empty: no key.",
         "SUPER + SHIFT + ALT + P",
     ),
+    k(
+        "keys.stop",
+        Kind::Text,
+        "SUPER + ALT + ESCAPE",
+        None,
+        "Stop",
+        "The key that stops Parachute's work from anywhere. (While it works, Esc alone stops it too.) Empty: no key.",
+        "SUPER + ALT + ESCAPE",
+    ),
     // --- advanced
     k(
         "advanced.max_nodes",

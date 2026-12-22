@@ -104,12 +104,20 @@ fn pick() -> Result<Option<Action>> {
     Ok(by_label(&String::from_utf8_lossy(&out.stdout)))
 }
 
-/// Run `assistant <verb>`; when this build has no assistant (exit code 2 from the argument
-/// parser), run the `listen` fallback instead.
+/// Run the assistant's `verb`. The assistant's command has had two spellings
+/// (`parachute assistant toggle`, `parachute toggle`); the argument parser answers an
+/// unknown one with exit code 2, and then the next is tried, down to the `listen` fallback
+/// of a build without the on-screen assistant.
 fn assistant(verb: &str, fallback: &[&str]) -> Result<()> {
-    let status = me().args(["assistant", verb]).stderr(Stdio::null()).status()?;
-    if status.code() == Some(2) && !fallback.is_empty() {
-        me().args(fallback).status()?;
+    let tries: [&[&str]; 3] = [&["assistant", verb], &[verb], fallback];
+    for args in tries {
+        if args.is_empty() {
+            continue;
+        }
+        let status = me().args(args).stderr(Stdio::null()).status()?;
+        if status.code() != Some(2) {
+            break;
+        }
     }
     Ok(())
 }
@@ -139,7 +147,7 @@ pub fn act(action: Action) -> Result<()> {
         Action::Talk => assistant("toggle", &["listen", "--once"]),
         Action::Stop => assistant("stop", &["listen", "--stop"]),
         Action::Quit => {
-            assistant("quit", &["listen", "--stop"])?;
+            assistant("dismiss", &["listen", "--stop"])?;
             let _ = std::fs::remove_file(super::state::state_file());
             Ok(())
         }
