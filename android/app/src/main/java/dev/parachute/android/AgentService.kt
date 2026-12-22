@@ -71,12 +71,16 @@ class AgentService : Service() {
         /** The latest progress line, shown in the notification. */
         fun update(line: String) {
             val s = live ?: return
+            // With the assistant session open, its own notification mirrors the pill; this one stays still.
+            if (dev.parachute.android.assist.AssistantService.isOpen) return
             runCatching { manager(s).notify(RUNNING_ID, running(s, line)) }
         }
 
         /** Ends the service and leaves the result as a normal notification. */
         fun finish(context: Context, result: String) {
             live?.end()
+            // The open session's notification already shows the result (one notification, not a log of them).
+            if (dev.parachute.android.assist.AssistantService.isOpen) return
             runCatching {
                 manager(context).notify(
                     RESULT_ID,
