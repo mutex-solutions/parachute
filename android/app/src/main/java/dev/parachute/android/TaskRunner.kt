@@ -225,7 +225,7 @@ object TaskRunner {
                     // A good result stays long enough to read, then the pill goes back to waiting; a failure stays
                     // until the user closes it or asks for something else.
                     val stay = when {
-                        stopped -> 1_500L
+                        stopped -> 2_500L
                         shown is UiState.Done && ok -> (4_000L + 40L * summary.take(240).length).coerceAtMost(10_000L)
                         else -> 0L
                     }

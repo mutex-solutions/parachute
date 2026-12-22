@@ -152,7 +152,7 @@ internal class Aura(private val context: Context, private val host: Host) {
         for (i in 0 until 12) pal[i] = Smoke.follow(pal[i], want[i], dt, 0.16f)
         modeReach = Smoke.follow(modeReach, mode.reach, dt, 0.25f)
         modeAlpha = Smoke.follow(modeAlpha, mode.alpha, dt, 0.25f)
-        alpha = (if (palette.dark) 0.85f else 1f) * modeAlpha * minOf(1.15f, boost)
+        alpha = (if (palette.dark) 0.76f else 0.92f) * modeAlpha * minOf(1.15f, boost)
         if (!showing && strips.isNotEmpty()) strips[0].post { if (!showing) remove() }
     }
 
@@ -249,7 +249,7 @@ internal class Aura(private val context: Context, private val host: Host) {
 
     private companion object {
         const val SCALE = 4
-        const val REACH_DP = 38f
+        const val REACH_DP = 30f
         const val LAYERS = 9
     }
 }
