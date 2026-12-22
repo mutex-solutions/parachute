@@ -272,6 +272,10 @@ impl Model {
     /// Feed one event.
     pub fn apply(&mut self, ev: &UiEvent, now: f64) -> Vec<Out> {
         let mut out = Vec::new();
+        // On the way out, a closing session's last words must not bring the pill back.
+        if self.phase == Phase::Dismissing && !matches!(ev, UiEvent::Open | UiEvent::Ping) {
+            return out;
+        }
         match ev {
             UiEvent::Open => {
                 self.persistent = true;
@@ -682,6 +686,9 @@ mod tests {
         assert_eq!(m.result, "Stopped");
         // Now the same control closes.
         assert_eq!(m.click(Control::End, 2.0), vec![Out::Reply(UiReply::Dismissed)]);
+        assert_eq!(m.phase, Phase::Dismissing);
+        // The session's "listening again" arrives late: the pill still leaves.
+        m.apply(&UiEvent::Idle, 100.0);
         assert_eq!(m.phase, Phase::Dismissing);
         assert_eq!(m.tick(2.5, false), vec![Out::Quit]);
         assert_eq!(m.phase, Phase::Hidden);
