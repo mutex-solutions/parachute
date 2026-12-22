@@ -44,7 +44,7 @@ class ParachuteTile : TileService() {
         tile.label = "Parachute"
         tile.icon = Icon.createWithResource(this, R.drawable.ic_parachute_small)
         tile.subtitle = when {
-            working -> "Working · tap to stop"
+            working -> "Tap to stop"
             AssistantService.isOpen -> "Listening"
             else -> "Talk"
         }

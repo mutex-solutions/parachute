@@ -50,11 +50,14 @@ class MainActivity : Activity(), TaskRunner.Listener {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // The keyboard comes only when the text box is tapped, not each time the app returns.
+        window.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN or android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         val store = SettingsStore(this)
         Kit.applyTheme(this, store.load().theme)
         if (!store.welcomed && savedInstanceState == null) startActivity(Intent(this, OnboardingActivity::class.java))
 
         // The bar holds only the wordmark, on the left: its middle is where the pill lands when the assistant is open.
+        // (The column takes the focus first, so the text box does not open the keyboard by itself.)
         val root = Kit.screen(this, null, back = false, leading = {
             addView(Kit.icon(context, R.drawable.ic_parachute, R.color.on_surface, 24), Kit.lp(dp(context, 24), dp(context, 24), start = dp(context, 20)))
             addView(Kit.text(context, "Parachute", 20f, medium = true), Kit.lp(Kit.WRAP, Kit.WRAP, start = dp(context, 10)))
@@ -85,6 +88,7 @@ class MainActivity : Activity(), TaskRunner.Listener {
             visibility = View.GONE
         }
         root.addView(lastRun, Kit.lp(top = dp(this, 12)))
+        root.isFocusableInTouchMode = true
         Kit.enter(root)
         Speaker.warm(this)
         if (Build.VERSION.SDK_INT >= 33 && !granted(Manifest.permission.POST_NOTIFICATIONS) && savedInstanceState == null && store.welcomed) {
@@ -171,6 +175,7 @@ class MainActivity : Activity(), TaskRunner.Listener {
 
     override fun onResume() {
         super.onResume()
+        task.clearFocus()
         showSetup()
         // The system binds the accessibility service a moment after the app starts; look again.
         setup.postDelayed({ if (!isDestroyed) showSetup() }, 1500)
