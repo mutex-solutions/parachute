@@ -19,6 +19,9 @@ import android.util.Log
 class AgentService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
+    /** True when this run holds the session's notification instead of its own. */
+    private var shared = false
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
             TaskRunner.stop()
@@ -27,7 +30,11 @@ class AgentService : Service() {
         // Every start must reach startForeground, also one that is about to stop.
         try {
             val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0
-            startForeground(RUNNING_ID, running(this, "Starting…"), type)
+            // With the assistant session open there is one notification: the session's, which mirrors the pill.
+            val session = dev.parachute.android.assist.AssistantService.sharedNotification()
+            shared = session != null
+            if (session != null) startForeground(session.first, session.second, type)
+            else startForeground(RUNNING_ID, running(this, "Starting…"), type)
         } catch (e: Exception) {
             Log.w(TAG, "foreground refused: ${e.javaClass.simpleName}")
         }
@@ -38,7 +45,7 @@ class AgentService : Service() {
 
     private fun end() {
         live = null
-        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopForeground(if (shared) STOP_FOREGROUND_DETACH else STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
 

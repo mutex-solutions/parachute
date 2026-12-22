@@ -76,11 +76,14 @@ class AssistantService : Service(), TaskRunner.Listener {
         val key = "$title\n$text"
         if (key != shownTitle && live === this && state !is UiState.Hidden && state !is UiState.ActingAt) {
             shownTitle = key
-            runCatching { getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification(this, title.take(60), text.take(120), TaskRunner.running, approval)) }
+            val n = notification(this, title.take(60), text.take(120), TaskRunner.running, approval)
+            shownNotification = n
+            runCatching { getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, n) }
             ParachuteTile.refresh(this)
         }
     }
     private var shownTitle = ""
+    private var shownNotification: Notification? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -138,7 +141,9 @@ class AssistantService : Service(), TaskRunner.Listener {
                 granted() -> ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
                 else -> ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
             }
-            startForeground(NOTIFICATION_ID, notification(this, "Listening", "The microphone is on until you close Parachute", TaskRunner.running, null), type)
+            val n = notification(this, "Parachute is open", "Tap the pill, or just talk", TaskRunner.running, null)
+            shownNotification = n
+            startForeground(NOTIFICATION_ID, n, type)
         } catch (e: Exception) {
             Log.w(TAG, "foreground refused: ${e.javaClass.simpleName}")
         }
@@ -359,6 +364,12 @@ class AssistantService : Service(), TaskRunner.Listener {
         private const val TAG = "ParachuteAssistant"
         private const val CHANNEL = "assistant"
         private const val NOTIFICATION_ID = 3
+
+        /**
+         * The open session's notification (id and content), for the task service to hold as its own foreground
+         * notification: one notification for Parachute, not two. Null when no session is open.
+         */
+        fun sharedNotification(): Pair<Int, Notification>? = live?.shownNotification?.let { NOTIFICATION_ID to it }
         const val ACTION_OPEN = "dev.parachute.android.assist.OPEN"
         const val ACTION_CLOSE = "dev.parachute.android.assist.CLOSE"
         const val ACTION_STOP = "dev.parachute.android.assist.STOP"
