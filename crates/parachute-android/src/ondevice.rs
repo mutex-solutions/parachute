@@ -292,7 +292,7 @@ impl Model for Interruptible {
 
 /// Runs the shared agent loop on the phone with the given model and checker.
 /// With `plan_always`, and for a request that says "plan first", the plan is put to the
-/// user before anything is done. Returns `{"ok":true,"outcome":{...}}`, or `{"ok":false,"error":"..."}` when the run could not start.
+/// user before anything is done. Returns `{"ok":true,"user_text":"...","spoken_text":"...","outcome":{...}}`, or `{"ok":false,"error":"..."}` when the run could not start.
 pub fn run<T: Transport>(
     transport: T,
     task: &str,
@@ -336,11 +336,17 @@ pub fn run<T: Transport>(
     if report.is_some_and(|r| !r.approved && r.why.as_deref() == Some("the plan was not approved")) {
         outcome.summary = CANCELLED.into();
     }
-    json!({"ok": true, "outcome": outcome})
+    // The app shows and speaks these two and nothing else of the outcome.
+    json!({
+        "ok": true,
+        "user_text": outcome.user_text(),
+        "spoken_text": outcome.spoken_text(),
+        "outcome": outcome,
+    })
 }
 
 /// What a run says when the user said no to its plan.
-pub const CANCELLED: &str = "Cancelled. Nothing was changed.";
+pub use agent::say::CANCELLED;
 
 fn http(s: &Settings, model: &str, cancel: &Arc<AtomicBool>) -> Interruptible {
     Interruptible {
@@ -516,6 +522,9 @@ mod tests {
         );
         assert_eq!(out["ok"], true, "{out}");
         assert_eq!(out["outcome"]["ok"], true, "{out}");
+        // The app is handed "Done.", not the planner's note for its segment.
+        assert_eq!(out["user_text"], "Done.", "{out}");
+        assert_eq!(out["spoken_text"], "Done.", "{out}");
         assert_eq!(out["outcome"]["model_calls_ms"], json!([7]));
         assert_eq!(
             out["outcome"]["turns"][0]["actions"].as_array().map(Vec::len),
@@ -549,6 +558,7 @@ mod tests {
         assert_eq!(calls(&phone, "plan"), 1);
         assert_eq!(out["outcome"]["ok"], false, "{out}");
         assert_eq!(out["outcome"]["summary"], CANCELLED);
+        assert_eq!(out["user_text"], CANCELLED);
         assert!(!phone.0.borrow().dark);
         // No answer at all (the app timed out or was closed) is a no too.
         let (phone, _) = planned(json!({}), true, "Turn on Dark theme");

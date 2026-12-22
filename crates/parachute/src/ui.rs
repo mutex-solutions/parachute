@@ -84,13 +84,16 @@ fn bar_status(ev: &UiEvent) -> Option<crate::shell::state::Status> {
         UiEvent::Working { task } => (State::Thinking, task.clone()),
         UiEvent::Step { title, .. } => (State::Working, title.clone()),
         UiEvent::Checking => (State::Working, "Checking the result".into()),
-        UiEvent::Done {
-            ok: true, summary, ..
-        } => (State::Done, summary.clone()),
         UiEvent::Done { summary, .. } if summary == parachute_core::agent::STOPPED => {
             (State::Idle, String::new())
         }
-        UiEvent::Done { summary, .. } => (State::Error, summary.clone()),
+        // The words for the person; the summary is the log's.
+        UiEvent::Done {
+            ok, summary, text, ..
+        } => (
+            if *ok { State::Done } else { State::Error },
+            if text.trim().is_empty() { summary } else { text }.clone(),
+        ),
         UiEvent::Error { message } => (State::Error, message.clone()),
         UiEvent::Dismiss => (State::Idle, String::new()),
         _ => return None,
@@ -269,7 +272,18 @@ pub fn assistant(action: &str) -> anyhow::Result<i32> {
             parachute_overlay::client::control(&UiEvent::Dismiss);
         }
         ("close", None) => {}
-        ("toggle" | "open", None) => spawn_overlay(&["--assistant"])?,
+        ("toggle" | "open", None) => {
+            spawn_overlay(&["--assistant"])?;
+            // The pill leaves at once when its listening session cannot start (no speech
+            // set up, no microphone). A key press must never end in nothing at all.
+            if !crate::shell::menu::came_up() {
+                crate::shell::menu::tell(
+                    "Parachute could not start listening",
+                    "Set up speech in Settings → Voice, or run `parachute doctor`.",
+                );
+                return Ok(1);
+            }
+        }
         ("open", Some(_)) => {}
         (other, _) => anyhow::bail!("unknown action {other:?}: use toggle, open, close or status"),
     }
@@ -328,6 +342,7 @@ mod tests {
         let done = |ok: bool, summary: &str| UiEvent::Done {
             ok,
             summary: summary.into(),
+            text: String::new(),
             ms: 1,
         };
         assert_eq!(state(done(true, "ok")), Some(State::Done));

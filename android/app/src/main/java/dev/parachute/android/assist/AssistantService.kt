@@ -391,7 +391,7 @@ class AssistantService : Service(), TaskRunner.Listener {
         // The app without the new overlay (or with accessibility off) still gets a state for the end of the run.
         val now = UiBus.current
         if (now is UiState.Heard || now is UiState.Working) {
-            UiBus.publish(UiState.Done(result.optBoolean("ok"), result.optString("summary")))
+            UiBus.publish(UiState.Done(result.optBoolean("ok"), result.optString("text").ifBlank { if (result.optBoolean("ok")) "Done." else "Not finished." }))
         }
     }
 

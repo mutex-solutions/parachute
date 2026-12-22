@@ -7,6 +7,7 @@ pub mod partial;
 pub mod plan;
 pub mod policy;
 pub mod prompt;
+pub mod say;
 pub mod segment;
 pub mod sse;
 
@@ -98,7 +99,7 @@ pub struct Turn {
 }
 
 /// How a run ended, so a front end can show and say the right thing without reading `summary`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum End {
     /// The task is done and a check confirmed it (the only end with `ok` true).
@@ -124,6 +125,8 @@ pub struct Outcome {
     pub ok: bool,
     /// Why the run ended; `ok` is true only for [`End::Done`].
     pub end: End,
+    /// For logs and reports. Show [`Outcome::user_text`] and speak [`Outcome::spoken_text`] instead:
+    /// they are the only words meant for the person.
     pub summary: String,
     pub verdict: Option<Verdict>,
     pub turns: Vec<Turn>,
@@ -137,34 +140,6 @@ pub struct Outcome {
     pub model_first_text_ms: Vec<u64>,
     /// Where the time went, in milliseconds.
     pub timing: Timing,
-}
-
-impl Outcome {
-    /// One or two plain sentences for the person who asked, to show or to speak. The `summary`
-    /// of a run that went wrong is written for logs ("three failed segments in a row",
-    /// "model error: HTTP 401: {...}"); this says what happened and what to do next instead.
-    pub fn user_text(&self) -> String {
-        let said = self.summary.trim();
-        match self.end {
-            End::Done if said.is_empty() => "Done.".into(),
-            End::Done => said.to_string(),
-            End::Unverified => format!("I think this is done, but I could not confirm it. {said}"),
-            End::Refused => "I stopped before a step that needs your OK.".into(),
-            End::Stopped => "Stopped.".into(),
-            End::GaveUp => format!("I can't do that. {said}"),
-            End::Failed => "I got stuck: the app did not react the way I expected.".into(),
-            End::ModelError if said.contains("HTTP 401") || said.contains("HTTP 403") => {
-                "The model refused my key. Check the model settings.".into()
-            }
-            End::ModelError if said.contains("HTTP 429") => {
-                "The model is busy right now. Try again in a moment.".into()
-            }
-            End::ModelError => {
-                "I could not reach the model. Check the connection and the model settings.".into()
-            }
-            End::OutOfTurns => "I ran out of steps before finishing.".into(),
-        }
-    }
 }
 
 /// Wall time per phase. `harness_ms` is everything that is not a model or checker call.
@@ -377,7 +352,7 @@ pub fn run_task<P: Platform + ?Sized>(
                 let summary = answer
                     .as_ref()
                     .and_then(|a| a["done"].as_str())
-                    .map(String::from)
+                    .map(|done| said(done, log))
                     .unwrap_or_default();
                 log(&format!(
                     "check (early, {}): Confirmed after the last segment ({} ms waited); {}",
@@ -437,7 +412,7 @@ pub fn run_task<P: Platform + ?Sized>(
                     } else {
                         End::Unverified
                     },
-                    done.to_string(),
+                    said(done, log),
                     Some(v),
                     turns,
                     calls,
@@ -687,6 +662,18 @@ pub fn run_task<P: Platform + ?Sized>(
         tin,
         tout,
     )
+}
+
+/// The planner's `done` text as the run's summary: kept when it is an answer for the person,
+/// dropped (with a log line) when it is an order or a plan, so nobody is told what to do next.
+fn said(done: &str, log: &mut dyn FnMut(&str)) -> String {
+    let answer = say::answer(done);
+    if answer.is_empty() && !done.trim().is_empty() {
+        log(&format!(
+            "the planner's done text reads like a step, not an answer; not shown or said: {done:?}"
+        ));
+    }
+    answer
 }
 
 /// True if `goal` can only hold when a file exists: a `file` test, or an `all` with one in it.

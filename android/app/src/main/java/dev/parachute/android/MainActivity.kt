@@ -330,9 +330,11 @@ class MainActivity : Activity(), TaskRunner.Listener {
         // "DONE: …" is the log's wording; here it is a sentence.
         val last = end ?: lines.firstOrNull().orEmpty()
         val task = lines.firstOrNull { it.startsWith("task: ") }?.removePrefix("task: ").orEmpty()
+        // The log's reason ("why: …") only tells how the run ended; the words shown are the core's sentence.
+        val why = lines.lastOrNull { it.startsWith("why: ") }?.removePrefix("why: ").orEmpty()
         lastSummary.text = when {
-            last.startsWith("NOT DONE") -> Kit.humanResult(false, false, last.substringAfter(":"))
-            last.startsWith("DONE") -> Kit.humanResult(true, false, last.substringAfter(":"), task)
+            last.startsWith("NOT DONE") -> Kit.humanResult(false, false, why, text = last.substringAfter(":"))
+            last.startsWith("DONE") -> Kit.humanResult(true, false, "", task, text = last.substringAfter(":"))
             last.startsWith("STOPPED") -> "Stopped"
             else -> last
         }
@@ -355,7 +357,7 @@ class MainActivity : Activity(), TaskRunner.Listener {
                 val task = run.optString("task")
                 val icon = if (ok) R.drawable.ic_l_ok else if (stopped) R.drawable.ic_l_minus else R.drawable.ic_l_alert
                 // One line here: the short form of a refusal (the Last run card below has the whole sentence).
-                val what = Kit.humanResult(ok, stopped, run.optString("summary"), task).let { if (it.startsWith("Not done · you said no")) "Not done · you said no" else it }
+                val what = Kit.humanResult(ok, stopped, run.optString("summary"), task, run.optString("text")).let { if (it.startsWith("Not done · you said no")) "Not done · you said no" else it }
                 val detail = listOfNotNull(Kit.ago(run.optLong("at")), what).joinToString(" · ")
                 addView(Kit.line(context, icon, task.replaceFirstChar { it.uppercase() }, detail, Kit.icon(context, R.drawable.ic_l_replay, R.color.on_surface_variant, 20),
                     iconTint = if (ok) R.color.ok else if (stopped) R.color.on_surface_variant else R.color.warn) { AssistantService.task(context, task) }.apply {

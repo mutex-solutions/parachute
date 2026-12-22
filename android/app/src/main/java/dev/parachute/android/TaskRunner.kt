@@ -68,13 +68,9 @@ object TaskRunner {
         "block" to "blocked", "cancel" to "cancelled", "sign out" to "signed out", "log out" to "logged out",
     )
 
-    private fun same(a: String, b: String) = a.trim().trimEnd('.').equals(b.trim().trimEnd('.'), ignoreCase = true)
-
     /** What the pill shows while the task runs. */
     @Volatile private var title = ""
     @Volatile private var step = ""
-    /** The model's own sentence for the segment it is on (not shown; a result that only repeats it is not a result). */
-    @Volatile private var lastPlan = ""
     @Volatile private var stepsDone = 0
     @Volatile private var startedAt = 0L
 
@@ -119,7 +115,8 @@ object TaskRunner {
     private fun follow(line: String) {
         val t = line.trim()
         when {
-            t.startsWith("segment ") -> { lastPlan = t.substringAfter(": ", t).replace(Regex("\\s*\\(\\d+ ms model[^)]*\\)$"), ""); return }
+            // The model's own sentence for its segment is an order to itself: never shown, never said.
+            t.startsWith("segment ") -> return
             t.startsWith("-> ") -> if (t.contains("FAILED")) step = "Trying another way" else return
             t.startsWith("check") -> step = "Checking the result"
             line.startsWith("  ") && t.contains(" ok") -> { stepsDone += 1; phrase(t.substringBefore(" ok"))?.let { step = it } }
@@ -218,7 +215,6 @@ object TaskRunner {
         AgentService.start(app)
         title = task.trim().replaceFirstChar { it.uppercase() }.take(80)
         step = ""
-        lastPlan = ""
         stepsDone = 0
         refusal = null
         startedAt = startAt
@@ -257,18 +253,22 @@ object TaskRunner {
         val endAt = SystemClock.uptimeMillis()
         val outcome = reply.optJSONObject("outcome")
         val ok = outcome?.optBoolean("ok") == true
-        val raw = outcome?.optString("summary")?.takeIf { it.isNotBlank() } ?: reply.optString("error", "no result")
-        // The engine's or the provider's error ("model call failed: HTTP 401: {…}") becomes a plain sentence with what to do.
-        val summary = if (!stopped && (outcome == null || (!ok && Problems.technical(raw)))) Problems.of(raw).line.also { line("error: ${raw.take(300)}") } else raw
-        val failed = summary !== raw
+        // The log's words, for the log only. What is shown and said comes from the core (`Outcome::user_text` and
+        // `spoken_text`): an answer or "Done.", never the planner's note for a step.
+        val summary = outcome?.optString("summary").orEmpty()
+        val error = reply.optString("error").ifBlank { "the core gave no result" }
+        val raw = summary.ifBlank { error }
+        // The engine's or the provider's error ("model call failed: HTTP 401: {…}") becomes one plain sentence with
+        // what to do ([Problems]): more exact than the core's general line, and it names the place to fix it.
+        val problem = if (!stopped && (outcome == null || outcome.optString("end") == "model_error" || (!ok && Problems.technical(raw)))) Problems.of(raw) else null
+        val failed = problem != null
         // Home says a standing problem until something works again. The model's own "no" to one request is not one.
-        if (failed && Problems.of(raw).kind != dev.parachute.android.app.Problem.Kind.MODEL_SAID_NO) Problems.remember(app, raw) else if (outcome != null) Problems.remember(app, null)
-        val spoken = when {
-            stopped -> "Stopped."
-            ok -> "Done. ${summary.take(160)}"
-            else -> "I could not finish. ${summary.take(160)}"
-        }
-        line(if (ok) "DONE: $summary" else if (stopped) "STOPPED" else "NOT DONE: $summary")
+        if (problem != null && problem.kind != dev.parachute.android.app.Problem.Kind.MODEL_SAID_NO) Problems.remember(app, raw) else if (outcome != null) Problems.remember(app, null)
+        val words = Words.of(reply, stopped)
+        val text = problem?.line ?: words.shown
+        val spoken = problem?.let { "I could not finish. ${it.line}" } ?: words.spoken
+        line(if (ok) "DONE: $text" else if (stopped) "STOPPED" else "NOT DONE: $text")
+        if (!ok && !stopped && raw.trim() != text) line("why: ${raw.take(300)}")
         AgentService.finish(app, spoken)
         runningId = 0L
         // The pill: unless the user closed it meanwhile, it stays up with the result (Stop goes back to waiting).
@@ -276,17 +276,15 @@ object TaskRunner {
             UiBus.publish(
                 when {
                     stopped -> UiState.Done(false, STOPPED)
-                    failed -> UiState.Error(summary.take(200))
-                    !ok && refusal != null && summary.contains("did not approve") -> UiState.Done(false, "Not done. $refusal")
-                    // The core's summary is often just the last plan sentence again; then the result is "Done" and the task.
-                    ok && same(summary, lastPlan) -> UiState.Done(true, "Done. ${title.take(120)}")
-                    else -> UiState.Done(ok, summary.take(240))
+                    failed || outcome == null -> UiState.Error(text.take(200))
+                    !ok && refusal != null && outcome.optString("end") == "refused" && summary.contains("did not approve") -> UiState.Done(false, "Not done. $refusal")
+                    else -> UiState.Done(ok, text.take(240))
                 }.also { shown ->
                     // A good result stays long enough to read, then the pill goes back to waiting; a failure stays
                     // until the user closes it or asks for something else.
                     val stay = when {
                         stopped -> 2_500L
-                        shown is UiState.Done && ok -> (4_000L + 40L * summary.take(240).length).coerceAtMost(10_000L)
+                        shown is UiState.Done && ok -> (4_000L + 40L * text.take(240).length).coerceAtMost(10_000L)
                         else -> 0L
                     }
                     if (stay > 0) main.postDelayed({ if (UiBus.current === shown) UiBus.publish(UiState.Idle) }, stay)
@@ -296,7 +294,7 @@ object TaskRunner {
         each { it.onRunning(false) }
 
         val timing = timing(outcome, voice, startAt, endAt, firstActionAt)
-        val result = JSONObject().put("task", task).put("ok", ok).put("stopped", stopped).put("summary", summary)
+        val result = JSONObject().put("task", task).put("ok", ok).put("stopped", stopped).put("summary", summary.ifBlank { if (outcome == null) error else "" }).put("text", text)
             .put("model", settings.model).put("timing", timing).put("at", System.currentTimeMillis())
         outcome?.let { result.put("outcome", it) }
         var reported = false

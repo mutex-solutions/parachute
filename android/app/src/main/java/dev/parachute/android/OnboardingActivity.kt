@@ -128,7 +128,10 @@ class OnboardingActivity : Activity() {
     }
 
     private fun micOk() = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-    private fun accessOk() = PhoneUseAccessibilityService.instance != null
+    /** On in the system's list counts: the system binds the service a moment after the switch. */
+    private fun accessOk() = PhoneUseAccessibilityService.instance != null ||
+        (Settings.Secure.getString(contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES) ?: "")
+            .contains("$packageName/")
     /** A key and a model are saved; while the form is open, only once the model has answered the test. */
     private fun modelOk() = store.load().ready && store.modelTested
     private fun ready() = micOk() && accessOk() && modelOk()

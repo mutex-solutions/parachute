@@ -381,26 +381,34 @@ object Kit {
 
     /** True when the phone's "Remove animations" is on, or the app's own switch. */
     /**
-     * A run's result as a person would say it: the agent's own summary as a sentence, and plain reasons instead of
-     * the log's words for the ways a run ends without doing the task.
+     * A run's result as one line for a list: [text] is the core's sentence for the person (`Outcome::user_text`),
+     * [summary] the log's words, which only tell here how a run ended. Runs saved by an older version have no [text];
+     * their summary is shown, unless it is an order the planner gave itself.
      */
-    fun humanResult(ok: Boolean, stopped: Boolean, summary: String, task: String = ""): String {
+    fun humanResult(ok: Boolean, stopped: Boolean, summary: String, task: String = "", text: String = ""): String {
         val s = summary.trim().removePrefix("nothing was done:").trim()
         val low = s.lowercase()
+        val said = text.trim().ifEmpty { if (ok && order(s)) "" else s }
         return when {
             stopped -> "Stopped"
-            // A result that only repeats the request says nothing new: "Done" is enough.
-            ok && task.isNotBlank() && bare(s) == bare(task) -> "Done"
             "plan was not approved" in low || low.startsWith("cancelled") -> "Not done · you cancelled the plan"
             "did not approve" in low -> "Not done · you said no to " + s.substringAfterLast(": ", "a risky step").replace("click ", "tapping ")
+            // A result that only repeats the request says nothing new: "Done" is enough.
+            ok && (said.isBlank() || bare(said) == "done" || (task.isNotBlank() && bare(said) == bare(task))) -> "Done"
+            ok -> said.replaceFirstChar { it.uppercase() }
+            Problems.isLine(text.trim()) -> text.trim()
+            text.isNotBlank() -> "Not done · ${text.trim()}"
             "failed segments" in low -> "Not done · it tried three ways and could not do it"
-            s.isBlank() -> if (ok) "Done" else "Not done"
+            s.isBlank() -> "Not done"
             // A problem line ("The key was refused. Check…") is a sentence of its own.
-            !ok && Problems.isLine(s) -> s
-            ok -> s.replaceFirstChar { it.uppercase() }
+            Problems.isLine(s) -> s
             else -> "Not done · " + s.replaceFirstChar { it.lowercase() }
         }
     }
+
+    /** True for a sentence that starts like an order ("Open Display settings ..."): a planner's note, not a result. */
+    private fun order(text: String): Boolean =
+        text.substringBefore(' ').lowercase() in setOf("open", "navigate", "go", "click", "tap", "press", "type", "enter", "select", "find", "search", "scroll", "swipe", "launch", "switch", "set", "enable", "disable", "turn", "toggle", "use", "wait", "check", "verify")
 
     /** The words of a sentence without case, punctuation and "the": to see that two lines say the same thing. */
     private fun bare(text: String): String =
