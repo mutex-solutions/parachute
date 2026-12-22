@@ -1,5 +1,6 @@
 package dev.parachute.android
 
+import android.content.Context
 import android.content.Intent
 import android.os.Handler
 import android.os.Looper
@@ -27,6 +28,7 @@ import kotlin.math.sin
  *   $B --es state acting --ei l 100 --ei t 900 --ei r 500 --ei b 1040
  *   $B --es state done --es text "Dark theme is on." [--ez ok false]
  *   $B --es state error --es text "The model did not answer."
+ *   $B --es state run --es text "Turn on Dark theme"       (a real task, started without the activity)
  *   $B --es state tour                                      (every state in turn, about 30 s)
  *   $B --ez fallback true                                   (draw the Android 11/12 effects; reopen the pill)
  */
@@ -36,7 +38,7 @@ object UiDebug {
     private var logging = false
     private var nextId = 1000L
 
-    fun handle(intent: Intent) {
+    fun handle(context: Context, intent: Intent) {
         if (!logging) {
             logging = true
             UiBus.addActionListener { Log.i(TAG, "action: $it") }
@@ -64,6 +66,7 @@ object UiDebug {
             "done" -> UiBus.publish(UiState.Done(intent.getBooleanExtra("ok", true), text))
             "error" -> UiBus.publish(UiState.Error(text))
             "tour" -> tour()
+            "run" -> TaskRunner.start(context, text)
         }
     }
 

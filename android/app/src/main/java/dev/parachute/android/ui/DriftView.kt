@@ -32,6 +32,8 @@ internal class DriftView(context: Context) : View(context) {
     val pill = RectF()
     var radius = 0f
     var markX = 0f; var markY = 0f
+    /** The quiet zone: the bounds of text and meta, in window pixels. The smoke stays out of it. */
+    val text = RectF()
     var pillAlpha = 1f
 
     private val density = resources.displayMetrics.density
@@ -52,7 +54,9 @@ internal class DriftView(context: Context) : View(context) {
 
     override fun onDraw(canvas: Canvas) {
         if (pill.isEmpty || pillAlpha <= 0.003f) return
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !forceFallback) drawShader(canvas) else drawBlobs(canvas)
+        // A window can be given a software canvas (seen right after a dark/light switch); shaders need the GPU.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !forceFallback && canvas.isHardwareAccelerated) drawShader(canvas)
+        else { if (!canvas.isHardwareAccelerated) android.util.Log.w("ParachuteUi", "software canvas"); drawBlobs(canvas) }
     }
 
     @TargetApi(Build.VERSION_CODES.TIRAMISU)
@@ -64,6 +68,10 @@ internal class DriftView(context: Context) : View(context) {
         s.setFloatUniform("u_pill", pill.left / density, pill.top / density, pill.width() / density, pill.height() / density)
         s.setFloatUniform("u_rad", minOf(radius, pill.height() / 2f) / density)
         s.setFloatUniform("u_mark", (markX - pill.left) / density, (markY - pill.top) / density)
+        s.setFloatUniform(
+            "u_text", (text.left - pill.left) / density, (text.top - pill.top) / density,
+            (text.right - pill.left) / density, (text.bottom - pill.top) / density,
+        )
         s.setFloatUniform("u_H", UNIT_DP)
         s.setFloatUniform("u_ph", d.ph)
         s.setFloatUniform("u_fl", d.fl)
@@ -74,8 +82,8 @@ internal class DriftView(context: Context) : View(context) {
         s.setFloatUniform("u_band", d.band)
         s.setFloatUniform("u_calm", d.calm)
         s.setFloatUniform("u_light", if (palette.dark) 0f else 1f)
-        s.setFloatUniform("u_ain", if (palette.dark) 0.80f else 0.62f)
-        s.setFloatUniform("u_aout", if (palette.dark) 0.42f else 0.50f)
+        s.setFloatUniform("u_ain", if (palette.dark) 0.90f else 0.62f)
+        s.setFloatUniform("u_aout", if (palette.dark) 0.42f else 0.40f)
         s.setFloatUniform("u_alpha", pillAlpha)
         s.setFloatUniform("u_shadow", if (palette.dark) 0.28f else 0.16f)
         s.setFloatUniform("u_p0", p[0], p[1], p[2])

@@ -19,7 +19,7 @@ class Palette(context: Context) {
     /** The pill's body, a little see-through. */
     val surface: Int
     val onSurface: Int
-    /** Secondary text (72 %) and meta text (52 %). */
+    /** Secondary text (86 %) and meta text (76 %). */
     val onSurface2: Int
     val onSurface3: Int
     val hairline: Int
@@ -59,8 +59,8 @@ class Palette(context: Context) {
             )
         }
         surface = withAlpha(body, if (dark) 0.92f else 0.94f)
-        onSurface2 = withAlpha(onSurface, 0.72f)
-        onSurface3 = withAlpha(onSurface, 0.56f)
+        onSurface2 = withAlpha(onSurface, 0.86f)
+        onSurface3 = withAlpha(onSurface, 0.76f)
         hairline = withAlpha(onSurface, if (dark) 0.12f else 0.14f)
         fill = withAlpha(onSurface, 0.09f)
         fillPress = withAlpha(onSurface, 0.22f)

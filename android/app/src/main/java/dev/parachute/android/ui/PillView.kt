@@ -53,6 +53,8 @@ internal class PillView(context: Context) : ViewGroup(context) {
         val buttons: List<Pair<String, Boolean>>,
         val hits: List<Hit>,
         val preset: DriftPreset,
+        /** The height of the header row's text block. */
+        val textH: Float,
     ) {
         val born = SystemClock.uptimeMillis()
         var subBorn = 0L
@@ -274,7 +276,7 @@ internal class PillView(context: Context) : ViewGroup(context) {
             kind == Kind.DONE -> palette.ok
             else -> palette.onSurface
         }
-        return Scene(kind, state, w, h, min(h / 2f, 28 * dp), h, glyph, color, t, s, sub.orEmpty(), control, null, false, emptyList(), hits, preset)
+        return Scene(kind, state, w, h, min(h / 2f, 28 * dp), h, glyph, color, t, s, sub.orEmpty(), control, null, false, emptyList(), hits, preset, textH)
     }
 
     /** An expanded pill: a header row, the text in question and two buttons. */
@@ -298,7 +300,7 @@ internal class PillView(context: Context) : ViewGroup(context) {
         )
         return Scene(
             kind, state, w, h, 28 * dp, headerH, glyph, if (kind == Kind.APPROVAL) palette.warn else palette.onSurface, t, null, "",
-            control, b, well, listOf(no.first to false, yes.first to true), hits, preset,
+            control, b, well, listOf(no.first to false, yes.first to true), hits, preset, t.height.toFloat(),
         )
     }
 
@@ -372,6 +374,10 @@ internal class PillView(context: Context) : ViewGroup(context) {
         drift.markX = rect.left + MARK_CX_DP * dp * scale
         drift.markY = rect.top + min(s.headerH * scale, h) / 2f
         drift.pillAlpha = opacity
+        // The quiet zone: from the text's left edge to the control, as tall as the text block (cards: the whole body).
+        val quietTop = if (s.body != null) rect.top + 6 * dp else rect.top + (h - min(h - 16 * dp, s.textH + 6 * dp)) / 2f
+        val quietBottom = if (s.body != null) rect.bottom - 8 * dp else rect.bottom - (h - min(h - 16 * dp, s.textH + 6 * dp)) / 2f
+        drift.text.set(rect.left + (TEXT_X_DP - 4) * dp, quietTop, rect.right - (if (s.body != null) 10 else 50) * dp, quietBottom)
         val moving = !wSpring.settled || !hSpring.settled || !pop.settled || previous != null || opacity < 1f || shakeAt != 0L || hiding
         val every = when {
             moving -> 1

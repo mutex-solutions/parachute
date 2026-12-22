@@ -37,9 +37,10 @@ internal class Aura(private val context: Context, private val host: Host) {
         fun removeStrip(view: View)
     }
 
-    enum class Mode(val lap: Float, val breathBase: Float, val breathAmp: Float, val breathPeriod: Float) {
-        WORK(22f, 0.92f, 0.08f, 5.0f),
-        HOLD(60f, 0.72f, 0.28f, 2.6f),
+    /** WORK travels round the screen; HOLD (waiting for the user) settles: narrower, fainter, no travel. */
+    enum class Mode(val lap: Float, val breathBase: Float, val breathAmp: Float, val breathPeriod: Float, val reach: Float, val alpha: Float) {
+        WORK(24f, 0.95f, 0.05f, 5.0f, 1.0f, 1.0f),
+        HOLD(1e9f, 0.92f, 0.08f, 3.2f, 0.62f, 0.64f),
     }
 
     /** Debug builds: draw the Android 11/12 version on any phone. */
@@ -60,6 +61,7 @@ internal class Aura(private val context: Context, private val host: Host) {
     private var palReady = false
     private var lastFrame = 0L
     private var breath = 1f; private var g = 1.4f; private var boost = 1f; private var alpha = 1f
+    private var modeReach = 1f; private var modeAlpha = 1f
 
     val showing: Boolean get() = on || fade > 0.002f
 
@@ -101,7 +103,7 @@ internal class Aura(private val context: Context, private val host: Host) {
         val b = wm.currentWindowMetrics.bounds
         screenW = b.width(); screenH = b.height()
         cornerDp = displayCornerRadius() / density
-        val t = ceil(REACH_DP * 1.36f * density).toInt()
+        val t = ceil(REACH_DP * 1.6f * 1.15f * density).toInt()
         for (r in listOf(Rect(0, 0, screenW, t), Rect(0, screenH - t, screenW, screenH), Rect(0, t, t, screenH - t), Rect(screenW - t, t, screenW, screenH - t))) {
             val s = Strip(context, r)
             if (host.addStrip(s, r)) strips.add(s)
@@ -148,7 +150,9 @@ internal class Aura(private val context: Context, private val host: Host) {
         for (i in 0 until 4) Smoke.linear(colors[i], want, i * 3)
         if (!palReady) { want.copyInto(pal); palReady = true }
         for (i in 0 until 12) pal[i] = Smoke.follow(pal[i], want[i], dt, 0.16f)
-        alpha = (if (palette.dark) 0.85f else 1f) * minOf(1.15f, boost)
+        modeReach = Smoke.follow(modeReach, mode.reach, dt, 0.25f)
+        modeAlpha = Smoke.follow(modeAlpha, mode.alpha, dt, 0.25f)
+        alpha = (if (palette.dark) 0.85f else 1f) * modeAlpha * minOf(1.15f, boost)
         if (!showing && strips.isNotEmpty()) strips[0].post { if (!showing) remove() }
     }
 
@@ -169,7 +173,9 @@ internal class Aura(private val context: Context, private val host: Host) {
             override fun onDraw(canvas: Canvas) {
                 advance(SystemClock.uptimeMillis())
                 if (!showing) return
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !forceFallback) drawShader(canvas) else drawFallback(canvas)
+                // A window can be given a software canvas (seen right after a dark/light switch); shaders need the GPU.
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !forceFallback && canvas.isHardwareAccelerated) drawShader(canvas)
+                else { if (!canvas.isHardwareAccelerated) android.util.Log.w("ParachuteUi", "software canvas (glow)"); drawFallback(canvas) }
                 // The motion is slow: every second frame is plenty, except during the sweep in and the fade out.
                 if (Palette.reduceMotion(context) && on && tOn > 0.6f) return
                 if (!on || tOn < 0.9f) postInvalidateOnAnimation() else postInvalidateDelayed(30)
@@ -201,7 +207,7 @@ internal class Aura(private val context: Context, private val host: Host) {
             s.setFloatUniform("u_origin", bounds.left / density, bounds.top / density)
             s.setFloatUniform("u_size", screenW / density, screenH / density)
             s.setFloatUniform("u_R", cornerDp)
-            s.setFloatUniform("u_T", REACH_DP)
+            s.setFloatUniform("u_T", REACH_DP * modeReach)
             s.setFloatUniform("u_ph", ph)
             s.setFloatUniform("u_lapph", lapph)
             s.setFloatUniform("u_breath", breath)
@@ -234,7 +240,7 @@ internal class Aura(private val context: Context, private val host: Host) {
             val k = density / SCALE
             for (i in 0 until LAYERS) {
                 val f = i / (LAYERS - 1f)
-                paint.strokeWidth = (2.5f + f * f * REACH_DP * 1.9f) * k
+                paint.strokeWidth = (2.5f + f * f * REACH_DP * modeReach * 1.5f) * k
                 paint.alpha = (255 * fade * alpha * breath * (0.55f * (1f - f) * (1f - f) + 0.04f)).toInt().coerceIn(0, 255)
                 canvas.drawPath(outline, paint)
             }
@@ -243,7 +249,7 @@ internal class Aura(private val context: Context, private val host: Host) {
 
     private companion object {
         const val SCALE = 4
-        const val REACH_DP = 30f
+        const val REACH_DP = 38f
         const val LAYERS = 9
     }
 }

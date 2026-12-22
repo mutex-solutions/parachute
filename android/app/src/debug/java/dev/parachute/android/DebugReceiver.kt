@@ -45,7 +45,7 @@ class DebugReceiver : BroadcastReceiver() {
                 else withActivity(context) { it.listenForTest(wav) }
             }
             "$PREFIX.STOP" -> TaskRunner.stop()
-            "$PREFIX.UI" -> UiDebug.handle(intent)
+            "$PREFIX.UI" -> UiDebug.handle(context, intent)
         }
     }
 
