@@ -116,6 +116,11 @@ pub fn apply_config_env() {
     // Names a parent `parachute` took from the files stay marked as such.
     let mut set = parachute_config::store::from_files();
     for (name, value) in config.env_pairs() {
+        // `set_var` panics on these, and prints the value.
+        if value.contains('\0') {
+            eprintln!("parachute: {name} ignored: its value in the settings files has a NUL character in it");
+            continue;
+        }
         if std::env::var_os(&name).is_none_or(|v| v.is_empty()) {
             set_env(&name, &value);
             set.push(name);

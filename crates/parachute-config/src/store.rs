@@ -95,8 +95,8 @@ impl Config {
 
     /// Load the files at `paths`.
     pub fn load_from(paths: Paths) -> Result<Self> {
-        let doc = read_doc(&paths.config)?;
-        let secrets = read_doc(&paths.secrets)?;
+        let doc = read_doc(&paths.config, false)?;
+        let secrets = read_doc(&paths.secrets, true)?;
         let legacy = std::fs::read_to_string(&paths.legacy_env)
             .map(|t| crate::legacy::parse(&t))
             .unwrap_or_default();
@@ -534,11 +534,20 @@ fn item_text(item: &Item) -> Option<String> {
     })
 }
 
-fn read_doc(path: &Path) -> Result<DocumentMut> {
+/// The parser's own error quotes the broken line, which in either file can hold a key. So it is
+/// replaced by the place, and for a file that is not `secret` by the parser's reason too.
+fn read_doc(path: &Path, secret: bool) -> Result<DocumentMut> {
     match std::fs::read_to_string(path) {
-        Ok(text) => text
-            .parse::<DocumentMut>()
-            .with_context(|| format!("{} is not valid TOML", path.display())),
+        Ok(text) => text.parse::<DocumentMut>().map_err(|e| {
+            let before = e.span().and_then(|s| text.get(..s.start)).unwrap_or(&text);
+            let line = before.matches('\n').count() + 1;
+            let why = if secret {
+                "look for a missing quote or `=`"
+            } else {
+                e.message().trim()
+            };
+            anyhow::anyhow!("{} is not valid TOML at line {line}: {why}", path.display())
+        }),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(DocumentMut::new()),
         Err(e) => Err(e).with_context(|| format!("cannot read {}", path.display())),
     }

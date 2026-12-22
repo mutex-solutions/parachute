@@ -34,11 +34,7 @@ fn note_override(r: &adw::ActionRow, row: &Row, cfg: &Config) {
     let (value, source) = cfg.effective(row.key.path);
     let help_full = form::tooltip(row.key);
     if source == Source::Env {
-        let shown = if row.key.is_secret() {
-            parachute_config::store::mask(&value)
-        } else {
-            value
-        };
+        let shown = row.key.shown(&value);
         let env = row.key.env.unwrap_or("the environment");
         r.set_subtitle(&format!(
             "Set by {env} in your environment. That wins over this field."

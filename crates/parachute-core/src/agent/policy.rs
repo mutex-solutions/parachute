@@ -1,4 +1,5 @@
 //! Runtime policy: risky clicks and keys need the user's yes, whatever the model wrote.
+use super::private;
 use super::shell_line::{self, Word, has_control_char};
 use crate::{Action, Backend, DispatchError, Effect, Ui};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -58,6 +59,9 @@ impl Approver for AllowAll {
 }
 
 pub fn risky_label(ui: &Ui, effect: &Effect) -> Option<String> {
+    if let Some(leak) = private::leak(ui, effect) {
+        return Some(leak);
+    }
     let text = match effect {
         Effect::Act {
             id,
@@ -95,7 +99,7 @@ pub fn risky_label(ui: &Ui, effect: &Effect) -> Option<String> {
         })
 }
 
-fn is_enter(chord: &str) -> bool {
+pub(super) fn is_enter(chord: &str) -> bool {
     let c = chord.to_ascii_lowercase();
     c == "enter" || c == "return" || c.ends_with("+enter") || c.ends_with("+return")
 }
@@ -148,7 +152,6 @@ const SAFE_SHELL: &[&str] = &[
     "uptime",
     "ps",
     "which",
-    "env",
     "git status",
     "git log",
     "git diff",
@@ -199,6 +202,9 @@ pub fn risky_shell(cmd: &str) -> bool {
     if alarming.iter().any(|a| c.contains(a)) {
         return true;
     }
+    if private::reads_secret(c) {
+        return true;
+    }
     // Every command of the line must be a read-only one. A line that writes a file, has a command
     // inside another or cannot be followed exactly asks too.
     !shell_line::commands(cmd).is_some_and(|all| all.iter().all(|words| safe_command(words)))
@@ -234,8 +240,7 @@ fn safe_command(words: &[Word]) -> bool {
         "git branch" => !flag(&|w| !LISTS_BRANCHES.contains(&w)) || lists_matching_branches(args),
         // `history 20` prints; its options write files or delete entries.
         "history" => !flag(&|w| !w.chars().all(|c| c.is_ascii_digit())),
-        // `env NAME=value command` runs the command; plain `env` only prints.
-        "env" | "python3 --version" | "node --version" => args.is_empty(),
+        "python3 --version" | "node --version" => args.is_empty(),
         _ => true,
     }
 }
@@ -481,7 +486,6 @@ mod tests {
             "ls -la 2>/dev/null | wc -l",
             "grep -c foo file; echo DONE-1",
             "find ~/x -name '*.rs' | wc -l",
-            "env",
             "git branch",
             "git log --oneline | head -5",
             "git diff -M main",
@@ -650,7 +654,6 @@ mod tests {
             "echo oops >&2",
             "ls 2>&- | head",
             "ls &>/dev/null",
-            "env 2>/dev/null",
             "history",
             "history 20",
             "history | tail -5",

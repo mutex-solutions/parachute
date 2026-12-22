@@ -388,7 +388,8 @@ fn read_active_window() -> Outcome {
 }
 
 fn tmux(args: &[&str]) -> Result<String> {
-    let out = parachute_config::store::command("tmux")
+    // This may start the tmux server the agent's own shell runs under later.
+    let out = parachute_linux::child::command("tmux")
         .args(args)
         .stdin(Stdio::null())
         .output()?;
