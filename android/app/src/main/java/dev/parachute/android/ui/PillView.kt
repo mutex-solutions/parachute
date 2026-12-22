@@ -658,12 +658,13 @@ internal class PillView(context: Context) : ViewGroup(context) {
         if (prev != null) {
             val t = (now - swapAt).toFloat()
             val out = 1f - (t / (if (reduce) 150f else 90f)).coerceIn(0f, 1f)
-            val into = ((t - (if (reduce) 0f else 60f)) / 160f).coerceIn(0f, 1f)
+            // The new words start only when the old ones are gone, so two lines never show one over the other.
+            val into = ((t - (if (reduce) 150f else 90f)) / 160f).coerceIn(0f, 1f)
             // The control is not part of the swap when both sides have the same one: Stop never fades or moves.
             val shared = prev.control == s.control
             if (out > 0f) drawScene(canvas, prev, out * visInk, if (reduce) 0f else -3 * dp * (1f - out), now, false)
             // The new content comes in from a quarter visible, never from nothing: no blank frame.
-            drawScene(canvas, s, (0.25f + 0.75f * into) * visInk, if (reduce) 0f else 4 * dp * (1f - into), now, false)
+            drawScene(canvas, s, into * visInk, if (reduce) 0f else 4 * dp * (1f - into), now, false)
             // The control changes with the content, in the same frame: the old one is gone at once and the new one
             // fades in at its final place (Stop never shows over Close or the other way round).
             val ca = if (shared) 1f else (t / 120f).coerceIn(0f, 1f)
