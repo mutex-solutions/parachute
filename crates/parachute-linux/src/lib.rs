@@ -10,11 +10,14 @@ pub mod launch_wait;
 pub mod mutter;
 pub mod term_context;
 pub mod terminal;
+pub mod vkbd;
 
 use anyhow::Result;
 use parachute_core::{Action, Backend, DispatchError, Effect, Ui};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 pub use atspi::Atspi;
@@ -49,6 +52,8 @@ pub struct LinuxBackend {
     /// Called just before each effect is delivered, so a viewer (the overlay) can show where
     /// the agent acts. Not called in a dry run.
     pub on_effect: Option<EffectHook>,
+    /// The user's Stop, asked while a text is being typed.
+    cancel: Option<Arc<AtomicBool>>,
 }
 
 /// A callback for [`LinuxBackend::on_effect`].
@@ -203,6 +208,7 @@ impl LinuxBackend {
             dry_run: false,
             events: hypr::Events::open(),
             on_effect: None,
+            cancel: None,
         };
         b.refresh();
         Ok(b)
@@ -313,9 +319,16 @@ impl LinuxBackend {
     }
 
     fn type_text(&mut self, text: &str) -> Result<String> {
-        if let Some(k) = self.keyboard() {
-            k.text(text)?;
-            return Ok("uinput".into());
+        let cancel = self.cancel.clone();
+        let stop = move || cancel.as_ref().is_some_and(|c| c.load(Ordering::Relaxed));
+        if input::can_type(text) {
+            if let Some(k) = self.keyboard() {
+                k.text(text, &stop)?;
+                return Ok("uinput".into());
+            }
+        } else if vkbd::available() {
+            vkbd::type_text(text, &stop)?;
+            return Ok("Wayland virtual keyboard".into());
         }
         if input::can_type(text) && self.mutter() {
             let shift = evdev::KeyCode::KEY_LEFTSHIFT;
@@ -337,7 +350,7 @@ impl LinuxBackend {
         // Fall back to inserting at the caret of the focused editable node.
         let focus = self.ui.focus.and_then(|id| self.atspi.resolve(id).cloned());
         let Some(obj) = focus else {
-            anyhow::bail!("no keyboard and no focused text field")
+            anyhow::bail!("no keyboard that can type this text and no focused text field")
         };
         self.rt.block_on(async {
             let p = zbus::proxy::Builder::<zbus::Proxy>::new(&self.atspi_conn())
@@ -360,7 +373,7 @@ impl LinuxBackend {
                 .await?;
             anyhow::Ok(())
         })?;
-        Ok("inserted with EditableText (uinput unavailable)".into())
+        Ok("inserted with EditableText (no keyboard for this text)".into())
     }
 
     /// The bus names of the apps on the accessibility bus.
@@ -715,6 +728,10 @@ impl parachute_core::agent::Platform for LinuxBackend {
                 || id.contains(&class) && !class.is_empty()
                 || title.contains(&name)
         })
+    }
+
+    fn set_cancel(&mut self, cancel: Option<Arc<AtomicBool>>) {
+        self.cancel = cancel;
     }
 
     fn drain_log(&mut self) -> Vec<String> {

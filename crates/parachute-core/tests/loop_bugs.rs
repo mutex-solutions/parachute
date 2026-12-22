@@ -1349,19 +1349,13 @@ fn the_terminal_is_shown_without_a_tree() {
 }
 
 #[test]
-fn white_space_can_be_typed_and_long_text_names_the_limit() {
+fn white_space_can_be_typed() {
     let parse = |text: &str| {
         let step = serde_json::json!({"type": {"window": "w", "text": text}}).to_string();
         Step::parse_one(&step, &mut MAX_PROGRAM_STEPS.clone())
     };
     assert!(parse(" ").is_ok() && parse("\n").is_ok());
     assert!(parse("").is_err());
-    let e = parse(&"é".repeat(540)).unwrap_err();
-    assert!(
-        e.contains("1080") && e.contains("1024") && e.contains("Split"),
-        "{e}"
-    );
-    assert!(parachute_core::agent::prompt::SYSTEM.contains("1024 bytes"));
 }
 
 #[test]

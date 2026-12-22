@@ -13,16 +13,13 @@ use super::{End, Outcome, STOPPED};
 pub const CANCELLED: &str = "Cancelled. Nothing was changed.";
 
 /// First words of an order ("Open Settings ...") rather than an answer ("Settings is open.").
-const ORDERS: [&str; 49] = [
+const ORDERS: [&str; 52] = [
     "open", "navigate", "go", "click", "tap", "press", "type", "enter", "select", "choose", "find", "search",
     "scroll", "swipe", "launch", "start", "switch", "set", "enable", "disable", "turn", "toggle", "use",
     "wait", "check", "verify", "look", "read", "close", "bring", "focus", "move", "create", "write", "save",
-    "run", "fill", "pick", "try", "continue", "ensure", "confirm", "locate", "activate", "change", "add",
-    "remove", "delete", "send",
+    "run", "fill", "pick", "try", "continue", "then", "next", "now", "ensure", "confirm", "locate",
+    "activate", "change", "add", "remove", "delete", "send",
 ];
-
-/// Words that open an order as well as an answer: "Next, open Settings", "Next meeting is at 3".
-const LINKS: [&str; 3] = ["then", "next", "now"];
 
 /// Verbs that make the words before them a subject: "Search results show 3 flights".
 const STATES: [&str; 14] = [
@@ -46,51 +43,45 @@ const PLANS: [&str; 9] = [
 /// True when `text` reads like the planner's order to itself or a plan, not like an answer.
 pub fn is_instruction(text: &str) -> bool {
     let text = text.trim_start();
-    let order = |text: &str| {
-        let first: String = text
-            .chars()
-            .take_while(|c| c.is_alphabetic() || *c == '\'' || *c == '’')
-            .collect();
-        ORDERS.iter().any(|v| first.eq_ignore_ascii_case(v)) && !has_subject(text, first.len())
-    };
-    if order(text) {
-        return true;
-    }
-    if let Some((first, rest)) = text.split_once([' ', ','])
-        && LINKS.iter().any(|v| first.eq_ignore_ascii_case(v))
-        && order(rest.trim_start_matches([' ', ',']))
-    {
-        return true;
-    }
+    let first: String = text
+        .chars()
+        .take_while(|c| c.is_alphabetic() || *c == '\'' || *c == '’')
+        .collect();
     let low = text.to_lowercase();
+    if ORDERS.iter().any(|v| first.eq_ignore_ascii_case(v)) {
+        return !states_something(&low, &first.to_lowercase());
+    }
     PLANS.iter().any(|p| low.starts_with(p))
 }
 
-/// True when `text`, whose first word (`len` bytes) could be an order, uses it as part of a name or
-/// a subject: "Check-in is at 2 pm", "Open until 9 pm", "Go 1.25 is installed".
-fn has_subject(text: &str, len: usize) -> bool {
-    let rest = &text[len..];
-    if rest.starts_with(['-', ':', '\'', '’']) {
-        return true;
+/// True when a text that begins with an order's word (`first`; `low` is all of it in lower case) is
+/// a statement all the same: "Next Friday is January 1.", "Open apps: Files", "Set to 50 percent."
+fn states_something(low: &str, first: &str) -> bool {
+    let rest = low[first.len()..].trim_start_matches([' ', ',']);
+    let words: Vec<&str> = rest.split_whitespace().collect();
+    let next = words.first().copied().unwrap_or("");
+    match first {
+        // These order nothing themselves: "Next, open Files" does, "Next Friday is ..." does not.
+        "then" | "next" | "now" => {
+            let next: String = next.chars().take_while(|c| c.is_alphabetic()).collect();
+            return !next.is_empty() && !is_instruction(rest);
+        }
+        "set" if matches!(next, "to" | "at" | "for") => return true,
+        "open" if matches!(next, "until" | "from" | "since" | "now" | "today" | "24") => return true,
+        _ => {}
     }
-    let words: Vec<String> = rest
-        .split_whitespace()
-        .take(3)
-        .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase())
-        .collect();
-    if words.first().is_some_and(|w| w == "until") {
-        return true;
-    }
-    for (i, w) in words.iter().enumerate() {
-        // "Check whether it is on" is still an order.
+    // The subject and its verb, or a list, stand before anything the sentence adds.
+    for (i, w) in words.iter().enumerate().take(5) {
         if matches!(
-            w.as_str(),
-            "it" | "that" | "whether" | "if" | "what" | "which" | "there" | "this" | "and" | "until"
-        ) {
+            *w,
+            "if" | "when" | "whether" | "that" | "and" | "until" | "so" | "to"
+        ) || w.ends_with(',')
+        {
             return false;
         }
+        // "Search results show 3 flights".
         let plural_before = i > 0 && words[i - 1].ends_with('s');
-        if STATES.contains(&w.as_str()) || plural_before && matches!(w.as_str(), "show" | "have" | "cost") {
+        if STATES.contains(w) || w.ends_with(':') || plural_before && matches!(*w, "show" | "have" | "cost") {
             return true;
         }
     }
@@ -393,5 +384,30 @@ mod tests {
             "I cannot see any Wi-Fi switch here."
         );
         assert_eq!(outcome(End::GaveUp, " ").user_text(), "I can't do that.");
+    }
+
+    #[test]
+    fn answers_that_begin_like_an_order_are_kept() {
+        for said in [
+            "Next Friday is January 1.",
+            "Now playing: Yesterday by The Beatles.",
+            "Set to 50 percent.",
+            "Open apps: Files, Writer and foot.",
+            "Open windows are Files and foot.",
+            "Open until 9 pm today.",
+            "Then it was 14:05.",
+        ] {
+            assert!(!is_instruction(said), "{said}");
+            assert_eq!(answer(said), said);
+        }
+        for order in [
+            "Now click Save.",
+            "Next, open Files.",
+            "Set the volume to 50 percent.",
+            "Open Files, then check that it is empty.",
+            "Check whether the switch is on",
+        ] {
+            assert!(is_instruction(order), "{order}");
+        }
     }
 }

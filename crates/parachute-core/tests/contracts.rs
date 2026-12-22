@@ -426,3 +426,34 @@ fn nth_picks_one_of_identical_twins() {
     let zero = json!({"version":1,"steps":[{"act":{"window":"Doc","target":{"role":"button","name":"Save","nth":0},"action":"click"}}],"goal":{"window":"Doc"}});
     assert!(Program::parse(&zero.to_string()).is_err());
 }
+
+#[test]
+fn long_texts_can_be_typed_and_the_limit_is_named() {
+    let program = |step: String| format!(r#"{{"version":1,"steps":[{step}],"goal":{{"window":"w"}}}}"#);
+    let typing = |n: usize| {
+        program(format!(
+            r#"{{"type":{{"window":"w","text":"{}"}}}}"#,
+            "a".repeat(n)
+        ))
+    };
+    let filling = |n: usize| {
+        program(format!(
+            r#"{{"act":{{"window":"w","target":{{"role":"input"}},"action":{{"set_value":"{}"}}}}}}"#,
+            "a".repeat(n)
+        ))
+    };
+    let shell = |n: usize| program(format!(r#"{{"shell":"{}"}}"#, "a".repeat(n)));
+    // Six long paragraphs.
+    for src in [typing(8000), filling(8000), shell(8000)] {
+        assert!(Program::parse(&src).is_ok());
+    }
+    let e = Program::parse(&typing(9000)).unwrap_err();
+    assert!(e.contains("8192") && e.contains("more than one"), "{e}");
+    // Names, windows and the like stay short.
+    let name = program(format!(
+        r#"{{"act":{{"window":"w","target":{{"role":"button","name":"{}"}},"action":"click"}}}}"#,
+        "a".repeat(1025)
+    ));
+    assert!(Program::parse(&name).unwrap_err().contains("1024"));
+    assert!(parachute_core::agent::prompt::SYSTEM.contains("8000 characters"));
+}

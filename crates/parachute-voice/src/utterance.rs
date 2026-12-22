@@ -12,6 +12,7 @@
 //!   (`[BLANK_AUDIO]`, `(coughing)`, `♪`).
 //! - [`is_stop`]: true when the whole utterance is a stop word ("stop", "arrête",
 //!   "توقف" ...). "stop the timer" stays a task.
+//! - [`stops_work`]: the looser test for what is said while Parachute works.
 
 use crate::pcm::rms_dbfs;
 
@@ -166,7 +167,69 @@ const STOP_WORDS: &[&str] = &[
     "остановись",
     "хватит",
     "отмена",
+    // Vietnamese
+    "dừng",
+    "dừng lại",
+    "dừng ngay",
+    "ngừng",
+    "ngừng lại",
+    "thôi",
+    "hủy",
+    "huỷ",
+    "hủy bỏ",
 ];
+
+/// Words around a stop that do not change it: "wait, stop", "stop the task right now".
+const AROUND_STOP: &[&str] = &[
+    "wait",
+    "no",
+    "oh",
+    "hey",
+    "ok",
+    "okay",
+    "please",
+    "parachute",
+    "just",
+    "now",
+    "right",
+    "immediately",
+    "it",
+    "this",
+    "that",
+    "everything",
+    "all",
+    "the",
+    "task",
+    "work",
+    "working",
+    "doing",
+    "what",
+    "you're",
+    "you",
+    "are",
+    "attends",
+    "non",
+    "maintenant",
+    "nein",
+    "warte",
+    "jetzt",
+    "espera",
+    "ya",
+    "không",
+    "đi",
+    "ngay",
+    "lại",
+];
+
+/// Words that turn a stop around: "don't stop".
+const NOT_A_STOP: &[&str] = &["don't", "dont", "not", "never", "without", "đừng"];
+
+/// Stop words that begin or end ordinary sentences too ("para" is also "for"): they count only
+/// as a whole utterance.
+const WEAK_STOPS: &[&str] = &["para", "pare", "alto", "freeze", "thôi", "قف"];
+
+/// The most words a stop in the middle of the work may have.
+const STOP_WORDS_MAX: usize = 6;
 
 const POLITE: &[&str] = &[
     "hey",
@@ -208,6 +271,35 @@ pub fn is_stop(text: &str) -> bool {
     // "stop, stop" / "arrête arrête"
     let parts: Vec<&str> = s.split(' ').collect();
     (2..=3).contains(&parts.len()) && parts.iter().all(|p| *p == parts[0]) && is_word(parts[0])
+}
+
+/// True when `text`, said while Parachute works, asks it to stop.
+///
+/// Looser than [`is_stop`], because there is no request it could be instead, and a stop that is
+/// not obeyed is worse than one too many: a short utterance that begins or ends with a stop word
+/// counts ("wait, stop", "stop, that is the wrong one"). With `may_go_on` the user may still be
+/// adding to the request ("... and stop the timer"), so only words that say nothing else may
+/// stand around the stop.
+pub fn stops_work(text: &str, may_go_on: bool) -> bool {
+    if is_stop(text) {
+        return true;
+    }
+    let n = norm(&clean_transcript(text));
+    let words: Vec<&str> = n.split(' ').collect();
+    if words.len() > STOP_WORDS_MAX || words.iter().any(|w| NOT_A_STOP.contains(w)) {
+        return false;
+    }
+    let is_stop_word =
+        |w: &str| STOP_WORDS.iter().any(|x| norm(x) == w) && !WEAK_STOPS.iter().any(|x| norm(x) == w);
+    let only_a_stop = words.iter().any(|w| is_stop_word(w))
+        && words
+            .iter()
+            .all(|w| is_stop_word(w) || AROUND_STOP.iter().any(|x| norm(x) == *w));
+    let at_an_end = [words.first(), words.last()]
+        .into_iter()
+        .flatten()
+        .any(|w| is_stop_word(w));
+    only_a_stop || (!may_go_on && at_an_end)
 }
 
 #[cfg(test)]
@@ -256,5 +348,48 @@ mod tests {
         ] {
             assert!(!is_stop(s), "{s}");
         }
+    }
+
+    #[test]
+    fn natural_stop_phrases_stop_the_work() {
+        for s in [
+            "Wait stop",
+            "Wait, stop.",
+            "No, stop.",
+            "Stop right now.",
+            "Stop the task.",
+            "Stop working.",
+            "Stop, please stop.",
+            "Oh no, please stop it now!",
+            "Dừng lại.",
+            "Dừng lại đi",
+            "Non, arrête !",
+        ] {
+            assert!(stops_work(s, false), "{s}");
+            assert!(stops_work(s, true), "{s}");
+        }
+        // Not sure what it is about, but it begins or ends with a stop: better to stop.
+        for s in ["Stop, that is the wrong one", "that's the wrong file, stop"] {
+            assert!(stops_work(s, false), "{s}");
+        }
+        for s in [
+            "don't stop",
+            "Don’t stop.",
+            "do not stop",
+            "never stop",
+            "open the files app",
+            "and then stop the music in the living room please",
+            "I think the next bus stop is on the left",
+            "",
+        ] {
+            assert!(!stops_work(s, false), "{s}");
+        }
+        // Said right after the request, this is more of it, not a stop.
+        for s in ["stop the timer", "and stop the timer", "cancel my meeting"] {
+            assert!(!stops_work(s, true), "{s}");
+        }
+        // As a request, "stop the timer" stays a task.
+        assert!(!is_stop("Stop the timer."));
+        assert!(is_stop("Dừng lại."));
     }
 }

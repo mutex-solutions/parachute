@@ -734,6 +734,88 @@ fn a_file_goal_counts_only_for_a_file_this_run_changed() {
     }
 }
 
+/// Keeps what it was asked and confirms.
+struct Asked(Vec<String>);
+
+impl Decider for Asked {
+    fn name(&self) -> &'static str {
+        "asked"
+    }
+    fn is_done(&mut self, task: &str, _: &str) -> anyhow::Result<decider::Decision> {
+        self.0.push(task.to_string());
+        Ok(decider::Decision {
+            verdict: Verdict::Confirmed,
+            why: String::new(),
+            ms: 0,
+            tokens: 0,
+        })
+    }
+}
+
+#[test]
+fn the_checker_is_given_the_answer_to_a_question() {
+    let effects = Rc::new(Cell::new(0));
+    let mut phone = Phone::new(effects.clone());
+    let model = Scripted {
+        reply: r#"{"done":"Canberra is the capital of Australia."}"#.into(),
+        later: RefCell::new(Vec::new()),
+        cut: None,
+        effects,
+        seen: RefCell::new(Vec::new()),
+    };
+    let mut checker = Asked(Vec::new());
+    let task = "What is the capital of Australia?";
+    let out = run_task(
+        &mut phone,
+        &model,
+        &mut checker,
+        &mut AllowAll,
+        task,
+        &Options::default(),
+        &mut |_| {},
+    );
+    assert!(out.ok);
+    assert_eq!(checker.0.len(), 1);
+    assert!(checker.0[0].starts_with(task));
+    assert!(
+        checker.0[0].contains("Canberra is the capital"),
+        "{}",
+        checker.0[0]
+    );
+}
+
+/// A platform that still holds a log line of the task before.
+struct Leftover(Phone, Vec<String>);
+
+impl Backend for Leftover {
+    fn now(&self) -> u64 {
+        self.0.now()
+    }
+    fn refresh(&mut self) {}
+    fn snapshot(&self) -> &Ui {
+        self.0.snapshot()
+    }
+    fn advance(&mut self, until: u64) {
+        self.0.advance(until)
+    }
+    fn dispatch(&mut self, effect: Effect) -> Result<(), crate::DispatchError> {
+        self.0.dispatch(effect)
+    }
+}
+
+impl Platform for Leftover {
+    fn platform(&self) -> &'static str {
+        "test"
+    }
+    fn other_windows(&mut self) -> String {
+        String::new()
+    }
+    fn watch_files(&mut self, _: Vec<String>) {}
+    fn drain_log(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.1)
+    }
+}
+
 #[test]
 fn a_shell_step_is_found_at_any_depth() {
     let steps = |src: &str| {
@@ -764,4 +846,33 @@ fn knows_a_question_from_a_request() {
     ] {
         assert!(!is_question(r), "{r}");
     }
+}
+
+#[test]
+fn actions_of_a_stopped_task_are_not_reported_in_the_next_one() {
+    let effects = Rc::new(Cell::new(0));
+    let mut desk = Leftover(
+        Phone::new(effects.clone()),
+        vec!["open LibreOffice Writer ok".into()],
+    );
+    let model = Scripted {
+        reply: reply(KEY),
+        later: RefCell::new(Vec::new()),
+        cut: None,
+        effects,
+        seen: RefCell::new(Vec::new()),
+    };
+    let mut lines = Vec::new();
+    let out = run_task(
+        &mut desk,
+        &model,
+        &mut Offline,
+        &mut AllowAll,
+        "press Tab",
+        &Options::default(),
+        &mut |l| lines.push(l.to_string()),
+    );
+    assert!(out.ok);
+    assert!(out.turns.iter().all(|t| t.actions.is_empty()), "{:?}", out.turns);
+    assert!(!lines.iter().any(|l| l.contains("Writer")), "{lines:?}");
 }

@@ -36,6 +36,16 @@ pub(super) fn commands(line: &str) -> Option<Vec<Vec<Word>>> {
     let mut quoted = false;
     let mut rest = line.chars();
     while let Some(c) = rest.next() {
+        if c == '$'
+            && let Some(after) = arithmetic(rest.as_str())
+        {
+            // The result is a number, perhaps a negative one: it may look like an option.
+            let w = word.get_or_insert_default();
+            w.may_become_flag |= w.text.is_empty() || w.text.starts_with('-');
+            w.text.push('0');
+            rest = after.chars();
+            continue;
+        }
         match c {
             ' ' => words.extend(word.take()),
             '\n' | ';' | '&' | '|' => {
@@ -75,6 +85,12 @@ pub(super) fn commands(line: &str) -> Option<Vec<Vec<Word>>> {
                 quoted = true;
                 let w = word.get_or_insert_default();
                 loop {
+                    if let Some(after) = rest.as_str().strip_prefix('$').and_then(arithmetic) {
+                        w.may_become_flag |= w.text.is_empty() || w.text.starts_with('-');
+                        w.text.push('0');
+                        rest = after.chars();
+                        continue;
+                    }
                     match rest.next()? {
                         '"' => break,
                         '`' => return None,
@@ -106,10 +122,33 @@ pub(super) fn commands(line: &str) -> Option<Vec<Vec<Word>>> {
     Some(all)
 }
 
+/// What follows `$((…))` when it only calculates with plain numbers. `after` starts behind the `$`.
+/// Names are not followed: a variable's text is evaluated again and can run a command.
+fn arithmetic(after: &str) -> Option<&str> {
+    let inside = after.strip_prefix("((")?;
+    let mut depth = 0;
+    for (i, c) in inside.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' if depth > 0 => depth -= 1,
+            ')' => return inside[i..].strip_prefix("))"),
+            '0'..='9' | ' ' | '+' | '-' | '*' | '/' | '%' => {}
+            _ => return None,
+        }
+    }
+    None
+}
+
 /// Adds a character that means the same inside and outside double quotes.
 fn plain(c: char, next: &str, word: &mut Word) -> Option<()> {
+    // The home folder is a path from `/`, so a word that begins with it is no option.
+    let home = word.text.is_empty()
+        && next
+            .strip_prefix("HOME")
+            .is_some_and(|r| !r.starts_with(|c: char| c.is_alphanumeric() || c == '_'));
     let next = next.chars().next();
     match c {
+        '$' if home => {}
         // `$(…)` and `${…}` can produce any text.
         '$' if matches!(next, Some('(' | '{' | '[')) => return None,
         '$' => word.may_become_flag = true,

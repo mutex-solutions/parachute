@@ -17,6 +17,7 @@ The sections below describe the first contract. The interpreter in `src/language
 | `name_contains` in `Q` | Case-insensitive substring of the name, for waiting on content not seen yet. `Q` needs `role`, `name` or `name_contains`. | `Query`, `model.rs` `Node::matches` |
 | `…` suffix | A `name` or `value` ending in `…` or `...` after at least 8 characters matches by prefix, because the view cuts long names. | `model.rs` `same_text` |
 | Window = title or app | `window` in steps and predicates matches the foreground title or the app id, ignoring ASCII case. | `model.rs` `Ui::in_window` |
+| Long texts | The text of `type`, `set_value` and `shell` may hold 8,192 characters. Other strings keep the limit of 1,024 bytes. | `language.rs` `shape` |
 | Readable text | Special spaces equal a plain space and invisible marks are ignored in names, values and window titles; a run of white space in a name or title equals one space. | `model.rs` `readable` |
 | Whole name first | In a target, a node whose whole name is the given text wins over longer names that a trailing `…` also matches. | `runtime.rs` |
 | `nth` in predicates | `exists` needs that many matches; `focus` needs the focus on that match. | `Predicate::observe` |

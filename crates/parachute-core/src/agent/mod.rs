@@ -36,6 +36,9 @@ pub trait Platform: Backend {
     fn watch_files(&mut self, files: Vec<String>);
     /// Effects delivered since the last call, one line each, for the log.
     fn drain_log(&mut self) -> Vec<String>;
+    /// The user's Stop for the run that starts now, for a platform whose single effects can take
+    /// long (typing a page of text). The default ignores it.
+    fn set_cancel(&mut self, _cancel: Option<Arc<AtomicBool>>) {}
     /// Platform-specific rules appended to the system prompt (empty on Linux, whose
     /// rules are the prompt's defaults).
     fn notes(&mut self) -> String {
@@ -323,6 +326,7 @@ fn run_loop<P: Platform + ?Sized>(
     // File times come from a coarser clock, a few milliseconds behind.
     let started = SystemTime::now() - Duration::from_millis(20);
     TIMING.with(|c| c.set(Timing::default()));
+    platform.set_cancel(opts.cancel.clone());
     if opts.prewarm {
         prewarm(model, decider);
     }
@@ -640,11 +644,8 @@ fn run_loop<P: Platform + ?Sized>(
             if let Some(done) = answer["done"].as_str() {
                 log(&format!("model says done: {done} ({model_ms} ms model)"));
                 // The checker sees what the planner saw: the steps, for what the screen no longer
-                // shows, and the answer, which it could not judge otherwise.
-                let claim = format!(
-                    "THE AGENT'S CLOSING WORDS TO THE USER (a claim to check, not evidence): {}",
-                    serde_json::json!(done)
-                );
+                // shows, and the answer, which may be nowhere on the screen.
+                let claim = format!("{}\n{done}", prompt::ANSWER);
                 let (v, why) = verify(platform, decider, &evidence(task, &history, &claim), opts, log);
                 if v == Verdict::Contradicted {
                     typed_before_failure = std::mem::take(&mut live.no_retype);
