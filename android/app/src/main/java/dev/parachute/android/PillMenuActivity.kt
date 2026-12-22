@@ -34,8 +34,8 @@ class PillMenuActivity : Activity() {
             addView(View(context).apply { background = Kit.round(Kit.alpha(Kit.col(context, R.color.on_surface), 0.3f), dp(context, 2).toFloat()) },
                 Kit.lp(dp(context, 32), dp(context, 4), bottom = dp(context, 8), gravity = Gravity.CENTER_HORIZONTAL))
             addView(Kit.text(context, "Parachute", 22f), Kit.lp(top = dp(context, 4), start = dp(context, 16), bottom = dp(context, 8)))
-            addView(Kit.navRow(context, R.drawable.ic_l_model, "Settings", "AI key, voice, safety, look") { go(SettingsActivity::class.java) })
-            addView(Kit.navRow(context, R.drawable.ic_l_pulse, "Self-test", "Checks everything without AI") { go(SelfTestActivity::class.java) })
+            addView(Kit.navRow(context, R.drawable.ic_l_gear, "Settings", "AI key, voice, safety, appearance") { go(SettingsActivity::class.java) })
+            addView(Kit.navRow(context, R.drawable.ic_l_pulse, "Self-test", "Checks this phone, without AI") { go(SelfTestActivity::class.java) })
             addView(Kit.navRow(context, R.drawable.ic_l_help, "Help", "What to say, how to stop it") { go(HelpActivity::class.java) })
             addView(Kit.navRow(context, R.drawable.ic_l_stopc, "Close Parachute", "Puts the pill away and turns the microphone off") { UiBus.act(UiAction.Dismiss); finish() })
         }

@@ -10,11 +10,14 @@ import android.os.Looper
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 import dev.parachute.android.R
+import dev.parachute.android.SettingsStore
 import dev.parachute.android.TaskRunner
+import dev.parachute.android.ui.UiBus
+import dev.parachute.android.ui.UiState
 
 /**
- * The Quick Settings tile (spec §6.1): "Talk" opens the assistant over whatever is on screen, the next press
- * closes it; while Parachute works the tile is lit and says "Stop".
+ * The Quick Settings tile (spec §6.1): "Tap to talk" opens the assistant over whatever is on screen, the
+ * next press closes it; while Parachute works the tile is lit and says "Tap to stop".
  */
 class ParachuteTile : TileService() {
     /** Remembered, so the setup screen can show the tile step as done however the tile was added. */
@@ -40,15 +43,21 @@ class ParachuteTile : TileService() {
     private fun update() {
         val tile = qsTile ?: return
         val working = TaskRunner.running
-        tile.state = if (AssistantService.isOpen || working) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
+        val asks = UiBus.current is UiState.Approval || UiBus.current is UiState.Plan
+        tile.state = if (AssistantService.isOpen || working || asks) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
         tile.label = "Parachute"
         tile.icon = Icon.createWithResource(this, R.drawable.ic_parachute_small)
+        // About 14 letters fit under the name before Android cuts the line.
         tile.subtitle = when {
-            working -> "Stop"
-            AssistantService.isOpen -> "Listening"
-            else -> "Talk"
+            asks -> "Answer needed"
+            working -> "Tap to stop"
+            // The microphone is on, or the pill only waits: the tile says which.
+            AssistantService.isOpen -> if (UiBus.current is UiState.Listening || AssistantService.hears) "Listening" else "Open"
+            !SettingsStore(this).load().ready -> "Not set up yet"
+            else -> "Tap to talk"
         }
-        tile.contentDescription = "Parachute, ${tile.subtitle}"
+        tile.contentDescription = "Parachute"
+        tile.stateDescription = tile.subtitle
         tile.updateTile()
     }
 

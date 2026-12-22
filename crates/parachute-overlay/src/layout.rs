@@ -1,6 +1,6 @@
 //! Layout maths: what the pill says in each phase and where every part sits.
 //! Pure; text is measured through [`Measure`], so tests need no fonts.
-use crate::state::{Control, Model, Phase};
+use crate::state::{Aura, CLICK_GUARD, Control, Model, Phase};
 
 /// Collapsed pill height, logical pixels.
 pub const H: f32 = 40.0;
@@ -84,6 +84,10 @@ pub struct Content {
     pub detail: String,
     /// Right-aligned small print (step number, elapsed).
     pub meta: String,
+    /// The meta text gives way when the request would not fit beside it.
+    pub meta_yields: bool,
+    /// The request is left out, not scrolled, when it does not fit beside the headline.
+    pub detail_yields: bool,
     pub end: End,
     /// Expanded phases: the text under the header, and whether it sits in a well.
     pub body: String,
@@ -91,6 +95,8 @@ pub struct Content {
     pub primary: String,
     /// The primary button is shown but cannot be pressed.
     pub primary_off: bool,
+    /// The question has only just appeared: its buttons take no click yet and look it.
+    pub settling: bool,
     pub secondary: String,
     pub hint: String,
     /// Small note under the pill.
@@ -111,21 +117,93 @@ const HEARD_ONE_LINE: usize = 68;
 const ONE_LINE: usize = 58;
 /// How long the idle capsule says that the microphone stays open.
 const STILL_LISTENING: f64 = 1.8;
+/// A wait this long shows its seconds.
+const WAIT_SHOWN: f64 = 10.0;
+/// An opening pill stays a bare mark this long before it says "Starting…".
+const OPENING_QUIET: f64 = 0.7;
 
-/// The verb of a risky action, for buttons that say what they do ("Send" / "Don't send").
+/// Words that make an action risky, and the button's verb for them. Whole words only: "Display"
+/// is not "Pay" and "Border" is not "Order". The first line that matches wins.
+const RISKS: [(&[&str], &str); 13] = [
+    (&["delete", "trash", "erase", "format"], "Delete"),
+    (&["uninstall"], "Uninstall"),
+    (&["remove"], "Remove"),
+    (&["discard"], "Discard"),
+    (&["send", "reply", "submit"], "Send"),
+    (&["post", "publish"], "Post"),
+    (&["buy", "pay", "order", "purchase", "checkout", "bid"], "Pay"),
+    (&["transfer"], "Transfer"),
+    (&["subscribe"], "Subscribe"),
+    (&["install"], "Install"),
+    (&["call"], "Call"),
+    (&["reset"], "Reset"),
+    (&["allow", "grant"], "Allow"),
+];
+
+/// The verb of a risky action, for buttons that say what they do ("Send" / "Don't send"). A
+/// control's own label decides when there is one, not the name of the app around it.
 pub fn verb_of(what: &str) -> &'static str {
-    let w = what.to_lowercase();
-    let has = |words: &[&str]| words.iter().any(|x| w.contains(x));
-    if w.starts_with("run ") {
-        "Run"
-    } else if has(&["delete", "remove", "trash", "erase"]) {
-        "Delete"
-    } else if has(&["send", "post", "reply", "submit", "publish"]) {
-        "Send"
-    } else if has(&["buy", "pay", "order", "purchase", "checkout"]) {
-        "Pay"
-    } else {
-        "Allow"
+    if what.get(..4).is_some_and(|w| w.eq_ignore_ascii_case("run ")) {
+        return "Run";
+    }
+    let label = quoted(what).unwrap_or(what).to_lowercase();
+    let words: Vec<&str> = label.split(|c: char| !c.is_alphanumeric()).collect();
+    if label.contains("sign out") || label.contains("log out") {
+        return "Sign out";
+    }
+    RISKS
+        .iter()
+        .find(|(risk, _)| risk.iter().any(|r| words.contains(r)))
+        .map_or("Allow", |(_, verb)| verb)
+}
+
+/// What no answer means, for each verb.
+fn no_answer_means(verb: &str) -> &'static str {
+    match verb {
+        "Run" => "nothing runs",
+        "Delete" => "nothing is deleted",
+        "Uninstall" => "nothing is uninstalled",
+        "Remove" => "nothing is removed",
+        "Discard" => "nothing is discarded",
+        "Send" => "nothing is sent",
+        "Post" => "nothing is posted",
+        "Pay" => "nothing is paid",
+        "Transfer" => "nothing is transferred",
+        "Install" => "nothing is installed",
+        "Call" => "no call is made",
+        "Reset" => "nothing is reset",
+        _ => "no",
+    }
+}
+
+/// The literal action as a sentence. A command is shown bare, exactly as it will run.
+fn action_line(what: &str) -> String {
+    let what = what.trim();
+    if let Some(cmd) = what
+        .strip_prefix("run `")
+        .and_then(|c| c.strip_suffix('`'))
+        .filter(|c| !c.trim().is_empty())
+    {
+        return cmd.to_string();
+    }
+    if let Some(rest) = what.strip_prefix("click ") {
+        let line = format!("Parachute will click {}", curly(rest));
+        // The button alone does not say who it reaches: say where to look before a yes.
+        return match quoted(what).map(str::to_lowercase).as_deref() {
+            Some("call" | "send" | "reply" | "post" | "pay" | "transfer") => {
+                format!("{line}. Check on the screen who it goes to.")
+            }
+            _ => line,
+        };
+    }
+    first_upper(&curly(what))
+}
+
+/// Straight quotes around a label, as typographic ones.
+fn curly(s: &str) -> String {
+    match (s.find('"'), s.rfind('"')) {
+        (Some(a), Some(b)) if a < b => format!("{}“{}”{}", &s[..a], &s[a + 1..b], &s[b + 1..]),
+        _ => s.to_string(),
     }
 }
 
@@ -141,7 +219,9 @@ fn quoted(what: &str) -> Option<&str> {
 }
 
 /// Verbs a step starts with, and their "-ing" form.
-const VERBS: [(&str, &str); 60] = [
+const VERBS: [(&str, &str); 62] = [
+    ("calculate", "Calculating"),
+    ("compute", "Computing"),
     ("open", "Opening"),
     ("click", "Clicking"),
     ("type", "Typing"),
@@ -223,9 +303,20 @@ pub fn doing(step: &str) -> String {
         let place = place.strip_prefix("the ").unwrap_or(place);
         return format!("Opening {place}");
     }
+    // "Bring the calculator to the front" is a switch of windows.
+    if first.eq_ignore_ascii_case("bring") && !rest.is_empty() {
+        let what = [" to ", " forward", " into "]
+            .iter()
+            .filter_map(|c| rest.find(c))
+            .min();
+        return format!("Switching to {}", &rest[..what.unwrap_or(rest.len())]);
+    }
     match VERBS.iter().find(|(v, _)| first.eq_ignore_ascii_case(v)) {
         Some((_, ing)) if rest.is_empty() => (*ing).to_string(),
         Some((_, ing)) => format!("{ing} {}", first_clause(rest)),
+        None if step.chars().count() > HEADLINE_CHARS && !rest.is_empty() => {
+            format!("{first} {}", first_clause(rest))
+        }
         None => step.to_string(),
     }
 }
@@ -233,18 +324,69 @@ pub fn doing(step: &str) -> String {
 /// A headline longer than this says one thing only.
 const HEADLINE_CHARS: usize = 32;
 
+/// The longest headline there is: it fits the narrowest busy pill beside the step and Stop.
+const HEADLINE_MAX: usize = 40;
+
+/// `s` in at most `max` characters, cut between two words.
+fn whole_words(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        return s.to_string();
+    }
+    let head: String = s.chars().take(max).collect();
+    let end = head.rfind(' ').unwrap_or(head.len());
+    format!("{}…", head[..end].trim_end_matches([' ', ',', ';', ':']))
+}
+
 /// The action itself: "the Files app and wait for its window" is "the Files app". What comes
-/// after "and", "then" or a comma is the next thing, or the check, and has its own moment.
+/// after "and", "then" or a comma is the next thing, or the check, and has its own moment. Of a
+/// clause that is still long, only what it acts on is said: "flights from Hanoi to Da Nang
+/// sorted by price" is "flights", so the request keeps its place beside the headline.
 fn first_clause(rest: &str) -> &str {
-    if rest.chars().count() + 8 <= HEADLINE_CHARS {
+    let long = |s: &str| s.chars().count() + 8 > HEADLINE_CHARS;
+    let cut = |s: &'_ str, seps: &[&str], least: usize| {
+        seps.iter()
+            .filter_map(|sep| s.find(sep))
+            .filter(|at| *at >= least)
+            .min()
+            .unwrap_or(s.len())
+    };
+    if !long(rest) {
         return rest;
     }
-    [" and ", ", then ", " then ", ", ", "; "]
-        .iter()
-        .filter_map(|sep| rest.find(sep))
-        .filter(|at| *at >= 4)
-        .min()
-        .map_or(rest, |at| &rest[..at])
+    let clause = &rest[..cut(
+        rest,
+        &[
+            " and ",
+            " while ",
+            " since ",
+            " because ",
+            " so ",
+            " before ",
+            " after ",
+            " until ",
+            ", then ",
+            " then ",
+            ", ",
+            "; ",
+        ],
+        4,
+    )];
+    if clause.chars().count() <= HEADLINE_CHARS {
+        return clause;
+    }
+    let object = &clause[..cut(
+        clause,
+        &[
+            " from ", " to ", " for ", " with ", " that ", " which ", " sorted ", " using ", " on ", " in ",
+        ],
+        4,
+    )];
+    // "for flights from …": what is left must still name something.
+    if object.split_whitespace().count() >= 2 {
+        object
+    } else {
+        clause
+    }
 }
 
 /// The same sentence, whatever its capitals and its final full stop.
@@ -304,11 +446,14 @@ impl Content {
             title: String::new(),
             detail: String::new(),
             meta: String::new(),
+            meta_yields: false,
+            detail_yields: false,
             end: End::Close,
             body: String::new(),
             body_in_well: false,
             primary: String::new(),
             primary_off: false,
+            settling: false,
             secondary: String::new(),
             hint: String::new(),
             below: String::new(),
@@ -318,7 +463,15 @@ impl Content {
             fit: m.fit.clone(),
         };
         match m.phase {
-            Phase::Hidden | Phase::Dismissing | Phase::Opening => c.end = End::None,
+            Phase::Hidden | Phase::Dismissing => c.end = End::None,
+            Phase::Opening => {
+                // The microphone is usually up at once; when it is not, say what the wait is.
+                if now - m.since < OPENING_QUIET {
+                    c.end = End::None;
+                } else {
+                    c.title = "Starting…".into();
+                }
+            }
             Phase::Listening => c.title = "Listening…".into(),
             Phase::Heard => {
                 // What you said is shown whole: on the row, or on two or three lines.
@@ -330,9 +483,9 @@ impl Content {
                 }
             }
             Phase::Idle => {
-                c.live_dot = m.persistent;
+                c.live_dot = m.persistent && m.mic_open;
                 // Said once, inside the capsule, which then shrinks to the mark.
-                if m.persistent && now - m.since < STILL_LISTENING {
+                if c.live_dot && now - m.since < STILL_LISTENING {
                     c.title = "Still listening".into();
                 }
             }
@@ -340,7 +493,7 @@ impl Content {
                 c.end = End::Stop;
                 if m.refused {
                     // The answer was no: say so at once, with no sign of work.
-                    c.title = "Not approved, so nothing was done.".into();
+                    c.title = m.refusal();
                     c.end = End::Close;
                 } else if m.stopping {
                     c.title = "Stopping…".into();
@@ -355,9 +508,19 @@ impl Content {
                             "Checking the result"
                         }
                         .into()
-                    } else if !m.status.is_empty() && !(m.status == "Thinking" && quiet > 8.0) {
+                    } else if !m.status.is_empty()
+                        && !(matches!(m.status.as_str(), "Thinking" | "Planning the next step")
+                            && quiet > 8.0)
+                    {
                         // What it is doing this moment (a model call, a wait, a step) leads.
-                        shorten(&format!("{}…", first_upper(&m.status)), 44)
+                        // Once it has acted the edge glows, and the glow never stands beside
+                        // "Thinking": between two steps it is planning.
+                        let status = match m.status.as_str() {
+                            "Thinking" | "Planning the next step" if m.aura() != Aura::Off => "Planning",
+                            "Planning the next step" => "Thinking",
+                            other => other,
+                        };
+                        shorten(&format!("{}…", first_upper(status)), 44)
                     } else if m.step_title.is_empty() && m.actions > 0 {
                         // It acts before it named a step: the edge glows, so do not say "Thinking".
                         "Working…".into()
@@ -369,7 +532,7 @@ impl Content {
                         }
                         .into()
                     } else {
-                        shorten(&doing(&first_upper(&m.step_title)), 90)
+                        whole_words(&doing(&first_upper(&m.step_title)), HEADLINE_MAX)
                     };
                     // The request is shown whole: the pill is sized for it, and a longer row scrolls.
                     c.detail = shorten(&first_upper(&m.task), 160);
@@ -377,17 +540,24 @@ impl Content {
                     if same_words(&m.step_title, &m.task) {
                         c.detail.clear();
                     }
-                    c.meta = if m.step_index > 0 {
-                        format!("step {}", m.step_index)
+                    // Live progress: a wait of two seconds or more counts up, so the pill never stands
+                    // still while the model thinks or an app loads. It takes the step number's place:
+                    // both together would push a normal request out of the row.
+                    c.meta = if quiet >= WAIT_SHOWN {
+                        wait_clock(quiet)
+                    } else if m.step_index > 0 {
+                        // One segment of the plan may click six times: each action is a step.
+                        format!("Step {}", m.step_index.max(m.actions))
                     } else {
                         String::new()
                     };
-                    // Live progress: any wait of over a second counts up, so the pill never
-                    // stands still while the model thinks or an app loads.
-                    if quiet >= 1.0 {
-                        let sep = if c.meta.is_empty() { "" } else { " · " };
-                        c.meta = format!("{}{sep}{}", c.meta, wait_clock(quiet));
-                    }
+                    // The request matters more than a step number or a short wait.
+                    c.meta_yields = quiet < WAIT_SHOWN;
+                    // Beside the name of a real action a request that does not fit is left out; it
+                    // comes back while the pill thinks, plans or checks.
+                    c.detail_yields = !["Thinking", "Planning", "Checking", "Still "]
+                        .iter()
+                        .any(|g| c.title.starts_with(g));
                     c.keycap = "Esc".into();
                 }
             }
@@ -405,24 +575,19 @@ impl Content {
                 c.title = match (named, verb) {
                     (Some(label), _) => format!("{}?", first_upper(label)),
                     (_, "Run") => "Run this command?".into(),
-                    (_, "Delete") => "Delete this?".into(),
-                    (_, "Send") => "Send this?".into(),
                     (_, "Pay") => "Pay for this?".into(),
-                    _ => "Allow this?".into(),
+                    (_, "Call") => "Make this call?".into(),
+                    (_, "Sign out" | "Subscribe") => format!("{verb}?"),
+                    _ => format!("{verb} this?"),
                 };
                 c.primary = verb.into();
                 c.secondary = format!("Don’t {}", verb.to_lowercase());
                 c.keycap = "Esc".into();
                 if let Some(a) = &m.ask {
                     // The literal action, whole: a yes to words nobody could read is no yes.
-                    c.body = first_upper(a.text.trim());
-                    let nothing = match verb {
-                        "Run" => "nothing runs",
-                        "Delete" => "nothing is deleted",
-                        "Send" => "nothing is sent",
-                        "Pay" => "nothing is paid",
-                        _ => "no",
-                    };
+                    c.body = action_line(&a.text);
+                    let nothing = no_answer_means(verb);
+                    c.settling = now - a.shown_at < CLICK_GUARD;
                     c.primary_off = m.ask_clipped;
                     c.hint = if m.ask_clipped {
                         "Too long to show in full, so it cannot be allowed here.".into()
@@ -439,8 +604,9 @@ impl Content {
                 c.title = "Here’s the plan".into();
                 c.primary = "Start".into();
                 c.secondary = "Cancel".into();
+                c.keycap = "Esc".into();
                 if let Some(a) = &m.ask {
-                    c.body = shorten(&a.text, 210);
+                    c.body = shorten(&a.text, 340);
                     c.hint = if m.paused {
                         "Paused while the pointer is here."
                     } else {
@@ -451,7 +617,13 @@ impl Content {
             }
             Phase::Error => {
                 c.glyph = Glyph::Bang;
+                // The headline says that it did not work: the text says why.
                 let text = first_upper(&m.error);
+                let text = match text.strip_prefix("I can't do that. ") {
+                    Some(why) if !why.trim().is_empty() => first_upper(why.trim()),
+                    _ => text,
+                }
+                .replace('\'', "’");
                 if text.chars().count() > ONE_LINE {
                     c.title = "That did not work".into();
                     c.body = shorten(&text, 400);
@@ -490,18 +662,19 @@ impl Content {
         self.phase.expanded() || self.card
     }
 
-    /// The headline is set in the heavier weight: what it does now, and what it asks.
+    /// The headline is set in the heavier weight: what it does now, what it asks, and the title
+    /// over the text of a card.
     pub fn bold_title(&self) -> bool {
-        matches!(self.phase, Phase::Working | Phase::Approval | Phase::PlanCheck)
+        self.card
+            || matches!(
+                self.phase,
+                Phase::Working | Phase::Approval | Phase::PlanCheck | Phase::Done | Phase::Error
+            )
     }
 
     /// How many lines the body may take.
     pub fn body_lines(&self) -> usize {
-        if self.card || self.phase == Phase::Approval {
-            6
-        } else {
-            3
-        }
+        if self.card || self.phase.expanded() { 6 } else { 1 }
     }
 }
 
@@ -651,11 +824,20 @@ pub fn layout(c: &Content, m: &mut dyn Measure) -> Layout {
     } else {
         l.key_w + KEY_GAP
     };
-    let meta_block = if c.meta.is_empty() { 0.0 } else { 12.0 + l.meta_w };
+    if c.meta_yields && l.detail_w > 0.0 {
+        let room = busy_width(&c.fit, m) - TEXT_X - (key_block + end_w + 6.0);
+        let need = l.title_w + l.detail_w - 1.0;
+        // Without the request the meta text has room again.
+        if need > room - 12.0 - l.meta_w && !(c.detail_yields && need > room) {
+            l.meta_w = 0.0;
+        }
+    }
+    let meta_block = if l.meta_w > 0.0 { 12.0 + l.meta_w } else { 0.0 };
     l.meta_right = end_w + 6.0 + key_block;
     let right = meta_block + key_block + end_w + 6.0;
     l.w = match c.phase {
-        Phase::Hidden | Phase::Opening | Phase::Dismissing => H,
+        Phase::Hidden | Phase::Dismissing => H,
+        Phase::Opening if c.title.is_empty() => H,
         Phase::Idle if c.title.is_empty() => IDLE_W,
         Phase::Idle => TEXT_X + l.title_w + right.max(14.0),
         Phase::Listening => 228.0,
@@ -671,7 +853,7 @@ pub fn layout(c: &Content, m: &mut dyn Measure) -> Layout {
         }
     } else if l.detail_w <= 0.0 || l.title_w + l.detail_w <= l.text_w + 1.0 {
         Row::Fits
-    } else if l.text_w - l.title_w >= DETAIL_WINDOW {
+    } else if !c.detail_yields && l.text_w - l.title_w >= DETAIL_WINDOW {
         Row::Detail {
             over: l.title_w + l.detail_w - l.text_w,
         }
@@ -836,8 +1018,9 @@ pub(crate) mod tests {
         assert_eq!(c.title, "Thinking…");
         assert_eq!(c.detail, "Open files");
         assert_eq!(c.meta, "");
-        // A wait of over a second counts up.
-        assert_eq!(Content::of(&m, 2.0).meta, "2 s");
+        // Only a wait of ten seconds counts up.
+        assert_eq!(Content::of(&m, 9.0).meta, "");
+        assert_eq!(Content::of(&m, 11.0).meta, "11 s");
         assert_eq!((c.end, c.keycap.as_str()), (End::Stop, "Esc"));
         assert_eq!(Content::of(&m, 9.0).title, "Still thinking…");
         // One width for the whole task, so Stop stays where it is.
@@ -854,8 +1037,13 @@ pub(crate) mod tests {
         ]);
         let c = Content::of(&m, 0.5);
         assert_eq!(c.title, "Opening the Files application window now");
-        assert_eq!(c.meta, "step 3");
-        assert_eq!(Content::of(&m, 3.2).meta, "step 3 · 3 s");
+        assert_eq!(c.meta, "Step 3");
+        assert!(c.meta_yields && !Content::of(&m, 12.0).meta_yields);
+        assert_eq!(Content::of(&m, 3.2).meta, "Step 3");
+        // Six clicks of one segment are six steps.
+        let mut busy = m.clone();
+        busy.actions = 5;
+        assert_eq!(Content::of(&busy, 0.5).meta, "Step 5");
         // What the agent is doing this moment leads, until the next step or the check.
         let mut waiting = m.clone();
         waiting.apply(
@@ -866,15 +1054,17 @@ pub(crate) mod tests {
         );
         assert_eq!(Content::of(&waiting, 0.5).title, "Waiting for Pictures…");
         // A stalled step shows for how long.
-        assert_eq!(Content::of(&m, 75.0).meta, "step 3 · 1:14");
+        assert_eq!(Content::of(&m, 75.0).meta, "1:14");
         // A long request: the pill grows to its limit, and what still does not fit scrolls.
         let l = layout(&c, &mut Mono);
         assert_eq!(l.w, MAX_BUSY_W);
         assert!(l.text_w < l.title_w + l.detail_w);
-        // Beside a long headline there is no room to read a scrolling request: it is left out.
+        // Beside the name of an action the request is left out, never cut; the step stays.
+        assert!(l.meta_w > 0.0);
         assert_eq!(l.row, Row::TitleOnly);
+        // While it checks, the long request is back and scrolls.
         let mut short = m.clone();
-        short.step_title = "open Files".into();
+        short.checking = true;
         let l2 = layout(&Content::of(&short, 2.0), &mut Mono);
         assert!(
             matches!(l2.row, Row::Detail { over } if over > 0.0),
@@ -902,8 +1092,9 @@ pub(crate) mod tests {
         m.apply(&UiEvent::Heard { text: heard.into() }, 0.0);
         see(&m, 0.1);
         m.apply(&UiEvent::Working { task: heard.into() }, 1.0);
-        m.tick(1.0, false);
-        let (c, _) = see(&m, 1.1);
+        // Seven words are read back for 1.14 s.
+        m.tick(1.2, false);
+        let (c, _) = see(&m, 1.3);
         assert_eq!((c.title.as_str(), c.end), ("Thinking…", End::Stop));
         for (i, step) in ["open the terminal", "type git status", "press Enter"]
             .iter()
@@ -941,6 +1132,57 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_normal_request_fits_beside_what_the_planner_does() {
+        let task = "Open the calculator and work out 12 times 12.";
+        let mut m = model(&[
+            UiEvent::Working { task: task.into() },
+            UiEvent::Step {
+                index: 1,
+                title: "Open calculator".into(),
+            },
+        ]);
+        m.apply(
+            &UiEvent::Doing {
+                text: "Planning the next step".into(),
+            },
+            0.0,
+        );
+        for t in [0.5, 2.5, 5.0] {
+            let c = Content::of(&m, t);
+            // The edge glows once it acts, and the glow never stands beside "Thinking".
+            assert_eq!((c.title.as_str(), m.aura()), ("Planning…", Aura::Work));
+            assert_eq!(layout(&c, &mut Mono).row, Row::Fits, "at {t} s");
+        }
+    }
+
+    #[test]
+    fn a_long_step_is_one_short_headline() {
+        assert_eq!(
+            doing("Bring the calculator to the front"),
+            "Switching to the calculator"
+        );
+        assert_eq!(
+            doing("Calculate 12 multiplied by 12"),
+            "Calculating 12 multiplied by 12"
+        );
+        assert_eq!(
+            doing("Verifying the arithmetic independently while leaving the calculator open"),
+            "Verifying the arithmetic independently"
+        );
+    }
+
+    #[test]
+    fn an_error_card_says_once_that_it_did_not_work() {
+        let why = "The calculator does not show its display to other apps, so I can't check it.";
+        let m = model(&[UiEvent::Error {
+            message: format!("I can't do that. {why}"),
+        }]);
+        let c = Content::of(&m, 0.5);
+        assert_eq!(c.title, "That did not work");
+        assert_eq!(c.body, why.replace('\'', "’"));
+    }
+
+    #[test]
     fn a_row_that_is_too_long_scrolls_there_and_back() {
         assert_eq!(marquee(0.0, 5.0), 0.0);
         let over = 96.0;
@@ -951,7 +1193,7 @@ pub(crate) mod tests {
         // One pass, then it rests at the start for good.
         assert_eq!(marquee(over, marquee_time(over) + 0.01), 0.0);
         assert_eq!(marquee(over, 60.0), 0.0);
-        // A headline that alone is too long scrolls, and the detail is left out.
+        // A headline that alone is too long is cut between two words, so it never has to scroll.
         let m = model(&[
             UiEvent::Working { task: "t".into() },
             UiEvent::Step {
@@ -959,12 +1201,17 @@ pub(crate) mod tests {
                 title: "type the whole of the first paragraph of the letter to the landlord again".into(),
             },
         ]);
-        let l = layout(&Content::of(&m, 1.0), &mut Mono);
+        let c = Content::of(&m, 1.0);
         assert!(
-            matches!(l.row, Row::Title { over } if over > 100.0),
-            "{:?}",
-            l.row
+            c.title.ends_with('…') && c.title.chars().count() <= HEADLINE_MAX + 1,
+            "{}",
+            c.title
         );
+        assert!(
+            "Typing the whole of the first paragraph of the letter"
+                .starts_with(c.title.trim_end_matches('…'))
+        );
+        assert_eq!(layout(&c, &mut Mono).row, Row::Fits);
     }
 
     #[test]
@@ -1013,6 +1260,15 @@ pub(crate) mod tests {
         assert_eq!(verb_of("run `rm -rf ~/old`"), "Run");
         assert_eq!(verb_of("press Enter in Slack (may send a message)"), "Send");
         assert_eq!(verb_of("permanent delete"), "Delete");
+        // Whole words of the control's own label, not letters inside another word or the app's name.
+        assert_eq!(verb_of("click \"Allow display access\""), "Allow");
+        assert_eq!(verb_of("click \"Call\" in Order Desk"), "Call");
+        assert_eq!(verb_of("click \"Sign out\""), "Sign out");
+        assert_eq!(action_line("run `rm -r ~/old`"), "rm -r ~/old");
+        assert_eq!(
+            action_line("click \"Empty Trash\" in Files"),
+            "Parachute will click “Empty Trash” in Files"
+        );
         assert_eq!(verb_of("click \"Buy now\""), "Pay");
         assert_eq!(verb_of("click \"Next\""), "Allow");
     }
@@ -1096,6 +1352,10 @@ pub(crate) mod tests {
         assert_eq!(doing("click \"Empty Trash\""), "Clicking \"Empty Trash\"");
         assert_eq!(doing("Sorting by price"), "Sorting by price");
         assert_eq!(doing("Reticulate splines"), "Reticulate splines");
+        assert_eq!(
+            doing("search for flights from Hanoi to Da Nang on Friday sorted by price"),
+            "Searching for flights"
+        );
         assert_eq!(doing("Go to Trash"), "Opening Trash");
         assert_eq!(doing("Go to the Documents folder."), "Opening Documents folder");
         assert_eq!(doing("Open GNOME Papers."), "Opening GNOME Papers");

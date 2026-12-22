@@ -37,8 +37,8 @@ pub fn accent_text(t: &Theme) -> Rgb {
     let mut c = t.accent;
     let target = if t.dark { Rgb(255, 255, 255) } else { Rgb(0, 0, 0) };
     let mut i = 0;
-    while (c.luma() - t.background.luma()).abs() < 0.35 && i < 8 {
-        c = c.mix(target, 0.15);
+    while contrast(c, t.background) < 4.6 && i < 24 {
+        c = c.mix(target, 0.05);
         i += 1;
     }
     c
@@ -177,7 +177,7 @@ window.parachute .sidebar-pane {{ background-color: {bg}; border-right: 1px soli
 /* Pages */
 .parachute .page-title {{ color: {title}; font-size: 1.45em; font-weight: 700; }}
 .parachute .page-help {{ color: {fg2}; font-size: 1.0em; }}
-.parachute .group-title {{ color: {accent_text}; font-size: 0.86em; font-weight: 700; letter-spacing: 0.1em; }}
+.parachute .group-title {{ color: {accent_text}; font-size: 1.0em; font-weight: 700; }}
 .parachute .also {{ color: {fg2}; font-size: 12px; }}
 .parachute list.flat {{ background: transparent; border: none; box-shadow: none; }}
 .parachute list.flat > row {{ background: transparent; border-bottom: 1px solid {hairline}; padding: 7px 0; margin: 0; outline: none; border-radius: 0; }}
@@ -193,6 +193,8 @@ window.parachute .sidebar-pane {{ background-color: {bg}; border-right: 1px soli
 .parachute entry, .parachute passwordentry, .parachute dropdown > button, .parachute button, .parachute spinbutton {{ border-radius: {control}px; box-shadow: none; outline: none; }}
 .parachute entry, .parachute passwordentry {{ background-color: {fill}; border: 1px solid {hairline}; min-height: 36px; padding: 0 12px; color: {fg}; }}
 .parachute entry:focus-within, .parachute passwordentry:focus-within {{ border-color: {accent}; background-color: {fill_hover}; }}
+.parachute entry.keys > text {{ caret-color: transparent; }}
+.parachute row .suffixes {{ margin-left: 10px; }}
 .parachute entry.error, .parachute entry.error:focus-within {{ border-color: {red}; color: {red}; }}
 .parachute entry > text > placeholder, .parachute passwordentry > text > placeholder {{ color: {hint}; opacity: 1; }}
 .parachute dropdown > button, .parachute button.flat-line {{ background-color: {fill}; border: 1px solid {hairline}; min-height: 36px; padding: 0 14px; color: {fg}; font-weight: 500; }}
@@ -203,11 +205,11 @@ window.parachute .sidebar-pane {{ background-color: {bg}; border-right: 1px soli
 .parachute button.primary:disabled {{ filter: saturate(0.5) opacity(0.7); }}
 .parachute button.icon {{ background: transparent; border: none; min-width: 36px; min-height: 36px; padding: 0; color: {fg2}; font-size: 14px; }}
 .parachute button.icon:hover {{ background-color: {fill_hover}; color: {red}; }}
-.parachute popover > contents {{ background-color: {raised}; color: {fg}; border: 1px solid {line_strong}; border-radius: {control}px; box-shadow: 0 8px 24px rgba(0,0,0,0.35); padding: 4px; }}
+.parachute popover > contents {{ {font} background-color: {raised}; color: {fg}; border: 1px solid {line_strong}; border-radius: {control}px; box-shadow: 0 8px 24px rgba(0,0,0,0.35); padding: 4px; }}
 .parachute popover > arrow {{ background-color: {raised}; border: 1px solid {line_strong}; }}
 .parachute popover listview > row, .parachute popover modelbutton {{ border-radius: {control}px; padding: 6px 10px; }}
 .parachute popover listview > row:hover, .parachute popover listview > row:selected {{ background-color: {fill_hover}; }}
-.parachute .segments button {{ min-width: 84px; min-height: 34px; padding: 0 12px; background-color: {fill}; border: 1px solid {hairline}; box-shadow: none; color: {fg2}; font-weight: 500; }}
+.parachute .segments button {{ min-width: 58px; min-height: 34px; padding: 0 10px; background-color: {fill}; border: 1px solid {hairline}; box-shadow: none; color: {fg2}; font-weight: 500; }}
 .parachute .segments button:hover {{ background-color: {fill_hover}; }}
 .parachute .segments button:checked {{ background-color: {accent}; color: {accent_fg}; border-color: {accent}; font-weight: 700; }}
 .parachute switch {{ border-radius: {switch}px; background-color: {fill}; border: 1px solid {switch_line}; min-width: 44px; min-height: 22px; padding: 2px; outline: none; }}
@@ -226,23 +228,26 @@ window.parachute .sidebar-pane {{ background-color: {bg}; border-right: 1px soli
 .parachute .check-skip {{ color: {fg3}; }}
 .parachute .check-name {{ color: {title}; font-weight: 700; font-size: 1.08em; }}
 .parachute .check-detail {{ color: {fg2}; font-size: 12px; }}
-.parachute .result-box {{ border: 1px solid {green}; color: {green}; padding: 9px 12px; border-radius: {control}px; font-weight: 600; }}
-.parachute .result-box.bad {{ border-color: {red}; color: {red}; }}
-.parachute .result-box.warn {{ border-color: {warn}; color: {warn}; }}
+.parachute .check-mark {{ font-size: 1.15em; font-weight: 700; }}
+.parachute list.checks > row {{ padding: 10px 0; }}
+.parachute .result-line {{ color: {title}; font-size: 1.15em; font-weight: 700; padding: 8px 0; }}
+.parachute .result-line.good {{ color: {green}; }}
+.parachute .result-line.warn {{ color: {warn}; }}
+.parachute .result-line.bad {{ color: {red}; }}
+.parachute .empty {{ color: {fg2}; border: 1px dashed {line_strong}; border-radius: {control}px; padding: 18px 16px; }}
+.parachute .unit {{ color: {hint}; font-size: 12px; }}
+.parachute .command {{ background-color: {keycap}; border: 1px solid {hairline}; border-radius: {control}px; padding: 4px 9px; font-size: 12px; font-family: monospace; color: {fg}; }}
+.parachute button.quiet {{ background: transparent; border: none; min-height: 32px; padding: 0 10px; color: {accent_text}; font-size: 12px; font-weight: 500; }}
+.parachute button.quiet:hover {{ background-color: {fill_hover}; }}
+.parachute button:focus-visible, .parachute switch:focus-visible {{ outline: 2px solid {accent}; outline-offset: 2px; }}
 .parachute .notice {{ border: 1px solid {warn}; border-radius: {control}px; padding: 8px 8px 8px 14px; }}
 .parachute .notice > label {{ color: {warn}; font-weight: 600; }}
-.parachute .button-flow, .parachute .button-flow > flowboxchild {{ padding: 0; margin: 0; background: transparent; border: none; outline: none; }}
-.parachute label.clash {{ color: {warn}; font-weight: 600; padding: 10px 14px; }}
+.parachute label.clash {{ border: 1px solid {warn}; border-radius: {control}px; color: {warn}; font-weight: 600; padding: 10px 14px; }}
 .parachute entry.has-default > text > placeholder {{ color: {fg}; opacity: 1; }}
 
-/* Key bindings: one row per action, the keys as keycaps. */
-.parachute .krow {{ border-bottom: 1px solid {hairline}; padding: 11px 0; }}
-.parachute .krow-title {{ color: {title}; font-weight: 700; font-size: 1.1em; }}
+/* Key bindings: the keys as keycaps. */
 .parachute .keycap {{ background-color: {keycap}; border: 1px solid {line_strong}; border-bottom-width: 2px; border-radius: {control}px; padding: 2px 9px; min-height: 22px; font-size: 12px; color: {fg}; }}
 .parachute .keycap.unset {{ border-style: dashed; color: {fg2}; }}
-.parachute .keycap.dim {{ opacity: 0.45; }}
-.parachute .warn-line {{ color: {warn}; font-size: 12px; }}
-.parachute .ok-line {{ color: {green}; font-size: 12px; }}
 .parachute toast {{ background-color: {raised}; color: {fg}; border: 1px solid {line_strong}; border-radius: {control}px; box-shadow: 0 6px 18px rgba(0,0,0,0.28); }}
 .parachute scrollbar {{ background: transparent; }}
 .parachute scrollbar slider {{ border-radius: {control}px; background-color: {fill_press}; min-width: 5px; }}
