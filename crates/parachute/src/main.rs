@@ -545,10 +545,10 @@ pub(crate) fn run_agent<P: parachute_core::agent::Platform + ?Sized>(
             None => None,
         },
     };
-    // One flag for every way to stop: the caller's own, the pill, `parachute stop`. The models
-    // look at it too, so no call outlasts the stop.
-    let cancel = extras.cancel.clone().unwrap_or_default();
-    let _pill_stop = ui::pass_stop_to(&cancel);
+    // The user can stop the work, by voice or in the pill: no call may outlast the stop.
+    let run_over = ui::Over::default();
+    let cancel = ui::cancel_flag(extras.cancel.clone(), &run_over.0);
+    // `parachute stop` finds a run without a pill too.
     let _outside_stop = runs::stoppable(cancel.clone());
     let stoppable = |m: Box<dyn Model + Send + Sync>| -> Box<dyn Model> {
         Box::new(stoppable::Stoppable::new(m, cancel.clone()))
@@ -619,6 +619,7 @@ pub(crate) fn run_agent<P: parachute_core::agent::Platform + ?Sized>(
             ui::progress(l);
         },
     );
+    drop(run_over);
     ui::emit(parachute_core::ui_event::UiEvent::Done {
         ok: out.ok,
         summary: out.summary.clone(),

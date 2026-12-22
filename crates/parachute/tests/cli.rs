@@ -181,3 +181,148 @@ fn a_negative_number_is_a_value_not_an_option() {
     let out = home.run(&["config", "get", "turn.sensitivity_db"]);
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "-50");
 }
+
+const HYPR: &str = ".config/hypr/hyprland.conf";
+
+#[test]
+fn bindings_are_loaded_from_where_the_settings_folder_is() {
+    let home = Home::new("xdg");
+    home.write("alt/hypr/hyprland.conf", "# mine\n");
+    let out = home
+        .command(&["setup", "bindings", "--yes"])
+        .env("XDG_CONFIG_HOME", home.0.join("alt"))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", printed(&out));
+    let loader = home.read("alt/hypr/hyprland.conf");
+    let source = loader.lines().find_map(|l| l.strip_prefix("source = ")).unwrap();
+    assert!(Path::new(source).is_file(), "{source} does not exist:\n{loader}");
+}
+
+#[test]
+fn bindings_go_into_the_file_hyprland_reads() {
+    let home = Home::new("unloaded");
+    home.write(".config/hypr/hyprland.lua", "-- require(\"bindings\") is off\n");
+    home.write(".config/hypr/bindings.lua", "-- old\n");
+    let out = home.run(&["setup", "bindings", "--yes"]);
+    assert!(out.status.success(), "{}", printed(&out));
+    assert_eq!(home.read(".config/hypr/bindings.lua"), "-- old\n");
+    assert!(home.read(".config/hypr/hyprland.lua").contains("parachute.lua"));
+    // Without Omarchy there is no `o`: the file brings what it needs.
+    assert!(home.read(".config/hypr/parachute.lua").contains("hl.bind("));
+}
+
+#[test]
+fn a_bindings_file_of_the_user_is_backed_up_first() {
+    let home = Home::new("own-file");
+    home.write(HYPR, "# mine\n");
+    home.write(
+        ".config/hypr/parachute.conf",
+        "bind = SUPER, Z, exec, MY_OWN_KEY\n",
+    );
+    let out = home.run(&["setup", "bindings", "--yes"]);
+    assert!(out.status.success(), "{}", printed(&out));
+    let kept = std::fs::read_dir(home.0.join(".config/hypr"))
+        .unwrap()
+        .flatten()
+        .any(|e| std::fs::read_to_string(e.path()).is_ok_and(|t| t.contains("MY_OWN_KEY")));
+    assert!(kept, "{}", printed(&out));
+}
+
+#[test]
+fn removing_everything_works_without_a_bar() {
+    let home = Home::new("barless");
+    home.write(HYPR, "# mine\n");
+    assert!(home.run(&["setup", "bindings", "--yes"]).status.success());
+    let out = home.run(&["setup", "all", "--remove", "--yes"]);
+    assert!(out.status.success(), "{}", printed(&out));
+    assert_eq!(home.read(HYPR), "# mine\n");
+}
+
+#[test]
+fn waybar_gets_the_file_it_reads_and_a_style_it_can_read() {
+    let home = Home::new("waybar");
+    let config = "{\n  \"modules-right\": [\"clock\"]\n}\n";
+    home.write(".config/waybar/config", config);
+    home.write(".config/waybar/config.jsonc", config);
+    let style = home.0.join(".config/waybar/style.css");
+    std::fs::write(&style, b"/* caf\xe9 */ window { color: red; }\n").unwrap();
+    let out = home.run(&["setup", "waybar", "--yes"]);
+    assert!(
+        !out.status.success(),
+        "a style sheet that cannot be read: {}",
+        printed(&out)
+    );
+    assert_eq!(
+        std::fs::read(&style).unwrap(),
+        b"/* caf\xe9 */ window { color: red; }\n"
+    );
+    assert_eq!(
+        home.read(".config/waybar/config"),
+        config,
+        "half of the setup stayed"
+    );
+    std::fs::write(&style, "window { color: red; }\n").unwrap();
+    let out = home.run(&["setup", "waybar", "--yes"]);
+    assert!(out.status.success(), "{}", printed(&out));
+    assert!(home.read(".config/waybar/config").contains("custom/parachute"));
+    assert_eq!(home.read(".config/waybar/config.jsonc"), config);
+}
+
+#[test]
+fn a_refused_value_writes_no_file() {
+    let home = Home::new("refused");
+    let out = home.run(&["config", "set", "model.max_turns", "banana"]);
+    assert!(!out.status.success());
+    let files = std::fs::read_dir(home.0.join(".config/parachute"))
+        .unwrap()
+        .count();
+    assert_eq!(files, 0);
+}
+
+#[test]
+fn unset_says_what_counts_now() {
+    let home = Home::new("unset");
+    home.write(".config/parachute/env", "PARACHUTE_MODEL=from-the-old-file\n");
+    assert!(home.run(&["config", "set", "model.name", "x"]).status.success());
+    let out = home.run(&["config", "unset", "model.name"]);
+    assert!(printed(&out).contains("from-the-old-file"), "{}", printed(&out));
+}
+
+#[test]
+fn a_second_retirement_keeps_the_first_archive() {
+    let home = Home::new("retire");
+    for text in ["PARACHUTE_MODEL=first\n", "PARACHUTE_MODEL=second\n"] {
+        home.write(".config/parachute/env", text);
+        let out = home.run(&["config", "migrate", "--retire"]);
+        assert!(out.status.success(), "{}", printed(&out));
+    }
+    assert_eq!(
+        home.read(".config/parachute/env.migrated"),
+        "PARACHUTE_MODEL=first\n"
+    );
+}
+
+/// The Settings window runs `parachute doctor` as its child, after it changed a setting.
+#[test]
+fn a_child_sees_what_changed_since_its_parent_started() {
+    let home = Home::new("nested");
+    home.write(".config/parachute/config.toml", "[model]\nname = \"old\"\n");
+    let exe = env!("CARGO_BIN_EXE_parachute");
+    home.write(
+        "editor",
+        &format!("#!/bin/sh\n'{exe}' config set model.name new > /dev/null 2>&1\n'{exe}' doctor --json > seen 2>&1\n"),
+    );
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(home.0.join("editor"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let out = home
+        .command(&["config", "edit"])
+        .env("EDITOR", home.0.join("editor"))
+        .env("PARACHUTE_API_KEY", "fixture")
+        .env("PARACHUTE_API", "openai")
+        .env("PARACHUTE_BASE_URL", "http://127.0.0.1:9")
+        .output()
+        .unwrap();
+    let seen = home.read("seen");
+    assert!(seen.contains("new,"), "{}\n{seen}", printed(&out));
+}

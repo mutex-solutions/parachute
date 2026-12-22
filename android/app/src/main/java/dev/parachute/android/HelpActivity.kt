@@ -13,41 +13,45 @@ class HelpActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val root = Kit.screen(this, "Help")
-        topic(root, R.drawable.ic_l_assist, "Open it",
-            "Long-press the power button or swipe up from a bottom corner (when Parachute is your digital assistant).",
-            "Or tap the Parachute tile in Quick Settings, the Talk shortcut on the app icon, or the big button in the app.",
-            "A pill appears at the top and stays over every app until you close it.")
-        topic(root, R.drawable.ic_l_mic, "Talk to it",
-            "Just say what you want: “Turn on dark theme”, “Open Maps and find coffee nearby”, “Set an alarm for 7”.",
-            "When it finishes, it listens again. No need to tap for the next request.",
-            "Start talking while it speaks and it stops to listen.")
-        topic(root, R.drawable.ic_l_stopc, "Stop it",
-            "Tap Stop on the pill, or Stop in the notification. It stops within one step.",
-            "The glowing edge of the screen means Parachute is in charge. When the glow is gone, the phone is yours.",
-            "Tap the pill's close button to dismiss Parachute; the microphone is then off.")
+        topic(root, R.drawable.ic_l_assist, "Open Parachute",
+            "Hold the power button, or tap the Parachute tile in Quick Settings.",
+            "In the app, tap the big button.",
+            "The pill at the top stays over your apps until you close it.")
+        topic(root, R.drawable.ic_l_mic, "Talk to Parachute",
+            "Say what you want: “Turn on dark theme”, “Set an alarm for 7”, “Open Maps and find coffee nearby”.",
+            "When it is done, it listens for the next request.",
+            "Start talking while it speaks, and it stops to listen.")
+        topic(root, R.drawable.ic_l_stopc, "Stop Parachute",
+            "Tap Stop on the pill or in the notification.",
+            "A glow around the screen means Parachute is working. No glow: the phone is yours.",
+            "Tap ✕ on the pill to close Parachute. The microphone is then off.")
         topic(root, R.drawable.ic_l_shield, "What it asks first",
-            "Sending, paying, deleting and similar steps wait for your answer on the pill. No answer means it is not done.",
-            "With “Check the plan with me first” on (Settings), it also shows its plan and waits for your “start”.")
+            "Parachute asks before risky steps, such as sending, paying, deleting or calling. No answer means no.",
+            "To see the steps of every request first, turn on “Show me the plan first” in Settings.")
         topic(root, R.drawable.ic_l_lock, "Your data",
-            "The screen text of the app it works in and your request go to the model you set up, with your key, straight from this phone.",
-            "Keys are stored encrypted with the Android Keystore. There is no Parachute account and no Parachute server.")
-        topic(root, R.drawable.ic_l_alert, "When something is off",
-            "Hold the canopy on the pill: a menu opens with Settings, the self-test, Help and Close.",
-            "Run the self-test: it checks the microphone, the voice and screen control without any AI.",
-            "“Turn on the accessibility service”: Android turns it off after an update or a crash. Turn it on again in Settings → Accessibility.",
-            "The AI does not answer: use “Save and test” in Settings → AI model and key. It says in plain words what is wrong.")
-        root.addView(Kit.tonalButton(this, "Run the self-test") { startActivity(Intent(this, SelfTestActivity::class.java)) }, Kit.lp(top = dp(this, 20)))
-        root.addView(Kit.textButton(this, "Documentation and source code") {
-            runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(DOCS))) }
-        }, Kit.lp(top = dp(this, 4)))
+            "Your request and the text on the screen go straight from this phone to the AI provider you chose. Parachute has no account and no server.",
+            "With an ElevenLabs key, your voice and the replies go there too. With a Jev key, the request and the screen text go to TypeSafe for the check.",
+            "Your keys are stored encrypted on this phone.")
+        topic(root, R.drawable.ic_l_alert, "When something is wrong",
+            "It cannot act: Android sometimes turns accessibility off after an update. Home says so; tap the big button to fix it.",
+            "The AI does not answer: test your key under Settings, “AI model and key”.",
+            "Anything else: run the self-test.")
+        root.addView(Kit.group(this) {
+            addView(Kit.navRow(context, R.drawable.ic_l_pulse, "Run the self-test", "Checks this phone, without AI") { startActivity(Intent(context, SelfTestActivity::class.java)) })
+            addView(Kit.navRow(context, R.drawable.ic_l_docs, "Read the docs", "github.com/mutex-solutions/parachute") { browse(DOCS) })
+            addView(Kit.navRow(context, R.drawable.ic_l_code, "Report a problem", "Opens the project’s issue page") { browse(ISSUES) })
+        }, Kit.lp(top = dp(this, 8)))
         Kit.enter(root)
     }
+
+    /** Opens a page in the browser. A phone without one: nothing happens, not a crash. */
+    private fun browse(url: String) { runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) } }
 
     private fun topic(root: LinearLayout, icon: Int, title: String, vararg lines: String) {
         root.addView(Kit.card(this, padDp = 16) {
             addView(Kit.row(context) {
                 addView(Kit.icon(context, icon, R.color.primary), Kit.lp(dp(context, 24), dp(context, 24), start = dp(context, 4)))
-                addView(Kit.text(context, title, 16f, medium = true), Kit.lp(0, Kit.WRAP, 1f, start = dp(context, 16)))
+                addView(Kit.text(context, title, 16f, medium = true).apply { isAccessibilityHeading = true }, Kit.lp(0, Kit.WRAP, 1f, start = dp(context, 16)))
             })
             for (line in lines) addView(Kit.soft(context, line), Kit.lp(top = dp(context, 8), start = dp(context, 44)))
         }, Kit.lp(bottom = dp(this, 8)))
@@ -55,5 +59,6 @@ class HelpActivity : Activity() {
 
     private companion object {
         const val DOCS = "https://github.com/mutex-solutions/parachute"
+        const val ISSUES = "$DOCS/issues"
     }
 }

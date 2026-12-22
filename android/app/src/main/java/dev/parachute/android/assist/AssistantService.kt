@@ -69,12 +69,12 @@ class AssistantService : Service(), TaskRunner.Listener {
 
     /** The notification mirrors the pill: headline = what happens now, second line = the task and its step. */
     private val states = UiBus.StateListener { state ->
-        val mic = "The microphone is on until you close Parachute"
+        val mic = "The microphone is on until you close it"
         val (title, text) = when (state) {
             is UiState.Listening -> "Listening" to mic
             is UiState.Heard -> "On it" to state.text
             is UiState.Plan -> "Shall I start?" to state.summary
-            is UiState.Approval -> question(state) to "Waiting for your answer · no answer means no"
+            is UiState.Approval -> question(state) to "Answer on the pill. No answer means no."
             is UiState.Working -> (if (state.step.isBlank()) "Thinking" else "Working · ${state.step}") to (state.title + when (state.stepsDone) { 0 -> ""; 1 -> " · 1 step done"; else -> " · ${state.stepsDone} steps done" })
             is UiState.Done -> when {
                 state.ok -> "Done" to state.result
@@ -83,16 +83,18 @@ class AssistantService : Service(), TaskRunner.Listener {
                 else -> "Not done" to state.result.removePrefix("Not done.").trim()
             }
             is UiState.Error -> dev.parachute.android.app.Problems.split(state.message)
-            else -> "Parachute is open" to "Tap the pill, or just talk"
+            else -> "Parachute is open" to "Tap the pill to talk"
         }
+        // A result does not close the microphone: the title says so, next to the system's green chip.
+        val still = if (state is UiState.Done && !TaskRunner.running && granted() && SettingsStore(this).load().keepListening) " · still listening" else ""
         val approval = (state as? UiState.Approval)?.id
-        val key = "$title\n$text"
+        val key = "$title$still\n$text"
         if (key != shownTitle && live === this && state !is UiState.Hidden && state !is UiState.ActingAt) {
             shownTitle = key
             // The refusal is named after the control ("Don't call"), as on the pill.
             val control = (state as? UiState.Approval)?.action?.let { Regex("[\"“]([^\"”]{1,18})[\"”]").find(it)?.groupValues?.get(1) }
             val refuse = if (control != null) "Don't ${control.lowercase()}" else "Don't do it"
-            val n = notification(this, title.take(60), text.take(120), TaskRunner.running, approval, refuse, state is UiState.Plan)
+            val n = notification(this, title.take(60) + still, text.take(120), TaskRunner.running, approval, refuse, state is UiState.Plan)
             shownNotification = n
             runCatching { getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, n) }
             ParachuteTile.refresh(this)
@@ -156,7 +158,7 @@ class AssistantService : Service(), TaskRunner.Listener {
                 granted() -> ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
                 else -> ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
             }
-            val n = notification(this, "Parachute is open", "Tap the pill, or just talk", TaskRunner.running, null)
+            val n = notification(this, "Parachute is open", "Tap the pill to talk", TaskRunner.running, null)
             shownNotification = n
             startForeground(NOTIFICATION_ID, n, type)
         } catch (e: Exception) {
@@ -202,6 +204,8 @@ class AssistantService : Service(), TaskRunner.Listener {
         val settings = SettingsStore(this).load()
         bargeInOn = settings.bargeIn
         voice.start(settings, audio)
+        // Under a result the pill does not change when the microphone opens: tell the tile and Home.
+        notifyChanged(this)
     }
 
     /** A task is acting: the microphone stays closed, except for the yes or no to a plan. */
@@ -483,6 +487,9 @@ class AssistantService : Service(), TaskRunner.Listener {
             private set
         val isOpen: Boolean get() = live != null
 
+        /** True while the open session has the microphone on. An open session also rests: then a tap wakes it. */
+        val hears: Boolean get() = live?.let { it::voice.isInitialized && it.voice.listening } == true
+
         /** A WAV file used in place of the microphone for the next listen. Set only by the debug build's receiver. */
         @Volatile var testAudio: File? = null
 
@@ -535,7 +542,12 @@ class AssistantService : Service(), TaskRunner.Listener {
             )
             val b = Notification.Builder(c, CHANNEL).setSmallIcon(R.drawable.ic_parachute_small)
                 .setContentTitle(title).setContentText(text)
+                // A plan or an answer is longer than one line: pulled open, all of it can be read.
+                .setStyle(Notification.BigTextStyle().bigText(text))
+                .setColor(c.getColor(R.color.primary)).setShowWhen(false).setCategory(Notification.CATEGORY_SERVICE)
                 .setOngoing(true).setOnlyAlertOnce(true).setContentIntent(open)
+            // Shown at once, not after the ten seconds Android otherwise waits: Stop has to be there from the start.
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) b.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
             fun action(label: String, intent: PendingIntent) = b.addAction(Notification.Action.Builder(null, label, intent).build())
             when {
                 // A risky step is never allowed from the shade: Show brings the question, or it is refused here.

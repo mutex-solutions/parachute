@@ -106,23 +106,24 @@ fn bar_status(ev: &UiEvent) -> Option<crate::shell::state::Status> {
     })
 }
 
-/// Passes the pill's Stop button and Esc on to a run's own cancel flag, until it is dropped.
-pub struct PillStop(std::sync::Arc<AtomicBool>);
-
-impl Drop for PillStop {
-    fn drop(&mut self) {
-        self.0.store(true, Ordering::SeqCst);
-    }
-}
-
-/// With an overlay on screen, its Stop sets `cancel` too. `None`: there is no overlay.
-pub fn pass_stop_to(cancel: &std::sync::Arc<AtomicBool>) -> Option<PillStop> {
-    let c = client()?;
+/// The run's cancel flag. There always is one, so that every model call can be stopped (and
+/// watched, see `stoppable`). With an overlay on screen its Stop button and Esc cancel the run;
+/// when the caller has a flag of its own (the voice session's "stop"), the pill's Stop sets
+/// that one too, until `over` is set.
+pub fn cancel_flag(
+    own: Option<std::sync::Arc<AtomicBool>>,
+    over: &std::sync::Arc<AtomicBool>,
+) -> std::sync::Arc<AtomicBool> {
+    let Some(c) = client() else {
+        return own.unwrap_or_default();
+    };
     c.cancel.store(false, Ordering::SeqCst);
-    let over = std::sync::Arc::new(AtomicBool::new(false));
-    let (pill, to, done) = (c.cancel.clone(), cancel.clone(), over.clone());
+    let Some(own) = own else {
+        return c.cancel.clone();
+    };
+    let (pill, to, over) = (c.cancel.clone(), own.clone(), over.clone());
     std::thread::spawn(move || {
-        while !done.load(Ordering::SeqCst) {
+        while !over.load(Ordering::SeqCst) {
             if pill.load(Ordering::SeqCst) {
                 to.store(true, Ordering::SeqCst);
                 break;
@@ -130,7 +131,17 @@ pub fn pass_stop_to(cancel: &std::sync::Arc<AtomicBool>) -> Option<PillStop> {
             std::thread::sleep(Duration::from_millis(30));
         }
     });
-    Some(PillStop(over))
+    own
+}
+
+/// Sets its flag when dropped: a run is over however it ends.
+#[derive(Default)]
+pub struct Over(pub std::sync::Arc<AtomicBool>);
+
+impl Drop for Over {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
 }
 
 /// The session listens for a request: the pill says so at first; between two requests it
@@ -405,5 +416,16 @@ mod tests {
             Some(State::Idle)
         );
         assert_eq!(state(UiEvent::Level { level: 0.5 }), None);
+    }
+
+    #[test]
+    fn a_run_without_a_pill_can_be_stopped_too() {
+        let over = Over::default();
+        let flag = over.0.clone();
+        // No overlay is asked for in tests, and nobody gave a flag of their own.
+        let cancel = cancel_flag(None, &over.0);
+        assert!(!cancel.load(Ordering::SeqCst));
+        drop(over);
+        assert!(flag.load(Ordering::SeqCst));
     }
 }
