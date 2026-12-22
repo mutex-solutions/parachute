@@ -214,7 +214,8 @@ impl Model {
         }
         self.hold_until = now
             + match phase {
-                Phase::Heard => HOLD_HEARD,
+                // A long request takes longer to read back.
+                Phase::Heard => HOLD_HEARD + (0.02 * self.heard.chars().count() as f64 - 1.0).clamp(0.0, 1.4),
                 // Long enough to read: 4 s and 40 ms a character, at most 10 s.
                 Phase::Done => (HOLD_DONE + 0.04 * self.result.chars().count() as f64).min(10.0),
                 Phase::Error => HOLD_ERROR,

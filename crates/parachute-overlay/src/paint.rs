@@ -712,7 +712,8 @@ impl Painter {
         if c.expanded() && (said || d.h > H + 16.0) {
             // Fade the body in as the pill opens.
             let open = if said {
-                1.0
+                // The lines are set for the full width: they come in as the pill reaches it.
+                ((d.w / l.w.max(1.0) - 0.8) / 0.2).clamp(0.0, 1.0)
             } else {
                 ((d.h - H) / (l.h - H).max(1.0)).clamp(0.0, 1.0)
             };
