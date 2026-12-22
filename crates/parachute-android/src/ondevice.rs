@@ -542,7 +542,9 @@ mod tests {
         // The app is handed "Done.", not the planner's note for its segment.
         assert_eq!(out["user_text"], "Done.", "{out}");
         assert_eq!(out["spoken_text"], "Done.", "{out}");
-        assert_eq!(out["outcome"]["model_calls_ms"], json!([7]));
+        // One call of 7 ms, less what its streamed steps took to run (more on a busy machine).
+        let calls_ms: Vec<u64> = serde_json::from_value(out["outcome"]["model_calls_ms"].clone()).unwrap();
+        assert!(matches!(calls_ms[..], [0..=7]), "{calls_ms:?}");
         assert_eq!(
             out["outcome"]["turns"][0]["actions"].as_array().map(Vec::len),
             Some(1)
