@@ -216,7 +216,7 @@ internal class Aura(private val context: Context, private val host: Host) {
             s.setFloatUniform("u_alpha", alpha)
             s.setFloatUniform("u_boost", boost)
             s.setFloatUniform("u_sat", if (palette.dark) 1f else 1.24f)
-            s.setFloatUniform("u_poolMin", if (palette.dark) 0.50f else 0.38f)
+            s.setFloatUniform("u_poolMin", if (palette.dark) 0.50f else 0.50f)
             s.setFloatUniform("u_wide", if (palette.dark) 0.15f else 0.10f)
             s.setFloatUniform("u_p0", pal[0], pal[1], pal[2])
             s.setFloatUniform("u_p1", pal[3], pal[4], pal[5])

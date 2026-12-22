@@ -335,7 +335,7 @@ internal class PillView(context: Context) : ViewGroup(context) {
                 val secs = ((SystemClock.uptimeMillis() - stepSince) / 1000).coerceAtLeast(0)
                 val sub = when {
                     phase == 1 -> "Still on it · %d:%02d".format(secs / 60, secs % 60)
-                    state.stepsDone > 0 && task.isNotEmpty() -> "$task · $steps"
+                    state.stepsDone > 0 && task.isNotEmpty() -> fitTask(task, " · $steps", busy - TEXT_X_DP * dp - (8 + CONTROL_DP + PAD_DP) * dp)
                     state.stepsDone > 0 -> steps
                     else -> task
                 }
@@ -392,6 +392,13 @@ internal class PillView(context: Context) : ViewGroup(context) {
             }
             else -> null
         }
+    }
+
+    /** [task] + [tail] on one line: when it is too long the task is shortened, the count after it stays whole. */
+    private fun fitTask(task: String, tail: String, w: Float): String {
+        if (Layout.getDesiredWidth(task + tail, subPaint) <= w) return task + tail
+        val room = w - Layout.getDesiredWidth(tail, subPaint) - 1f
+        return TextUtils.ellipsize(task, subPaint, max(room, 0f), TextUtils.TruncateAt.END).toString() + tail
     }
 
     private fun lay(text: CharSequence, p: TextPaint, w: Float, lines: Int, at: TextUtils.TruncateAt = TextUtils.TruncateAt.END): StaticLayout =
@@ -599,10 +606,13 @@ internal class PillView(context: Context) : ViewGroup(context) {
             val into = ((t - (if (reduce) 0f else 60f)) / 160f).coerceIn(0f, 1f)
             // The control is not part of the swap when both sides have the same one: Stop never fades or moves.
             val shared = prev.control == s.control
-            if (out > 0f) drawScene(canvas, prev, out * visInk, if (reduce) 0f else -3 * dp * (1f - out), now, !shared)
+            if (out > 0f) drawScene(canvas, prev, out * visInk, if (reduce) 0f else -3 * dp * (1f - out), now, false)
             // The new content comes in from a quarter visible, never from nothing: no blank frame.
-            drawScene(canvas, s, (0.25f + 0.75f * into) * visInk, if (reduce) 0f else 4 * dp * (1f - into), now, !shared)
-            if (shared) drawControl(canvas, s.control, rect.right - PAD_DP * dp - CONTROL_DP * dp / 2f, rect.top + min(s.headerH, ROW_DP * dp) / 2f, opacity)
+            drawScene(canvas, s, (0.25f + 0.75f * into) * visInk, if (reduce) 0f else 4 * dp * (1f - into), now, false)
+            // The control changes with the content, in the same frame: the old one is gone at once and the new one
+            // fades in at its final place (Stop never shows over Close or the other way round).
+            val ca = if (shared) 1f else (t / 120f).coerceIn(0f, 1f)
+            drawControl(canvas, s.control, rect.right - PAD_DP * dp - CONTROL_DP * dp / 2f, rect.top + min(s.headerH, ROW_DP * dp) / 2f, opacity * ca)
             if (into >= 1f) previous = null
         } else {
             drawScene(canvas, s, visInk, 0f, now, false)

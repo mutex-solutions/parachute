@@ -76,7 +76,7 @@ class Palette(context: Context) {
         glow = if (dark) intArrayOf(
             raw[0], sys(android.R.color.system_accent1_200, raw[3]), sys(android.R.color.system_accent2_200, raw[2]), raw[3],
         ) else intArrayOf(
-            raw[0], sys(android.R.color.system_accent1_400, raw[0]), sys(android.R.color.system_accent2_500, raw[2]), sys(android.R.color.system_accent1_300, raw[0]),
+            sys(android.R.color.system_accent1_500, raw[0]), sys(android.R.color.system_accent1_400, raw[0]), sys(android.R.color.system_accent1_600, raw[0]), sys(android.R.color.system_accent2_500, raw[2]),
         )
         okSmoke = status(ok)
         warnSmoke = status(warn)

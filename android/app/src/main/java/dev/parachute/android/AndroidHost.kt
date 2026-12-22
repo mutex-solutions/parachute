@@ -100,6 +100,33 @@ class AndroidHost : Host {
 
     private fun done(ok: Boolean) = JSONObject().put("done", ok)
 
+    /**
+     * The step that [method] with [argsJson] is about to run, in the words of the core's progress lines
+     * (`click "Dark theme"`, `open Clock`, `key back`), so the pill can name it before the screen reacts. Null for
+     * calls that change nothing, and when the handle is stale.
+     */
+    fun describe(method: String, argsJson: String): String? = runCatching {
+        val a = JSONObject(argsJson.ifEmpty { "{}" })
+        fun name(): String {
+            val n = synchronized(this) { nodes.getOrNull(a.optInt("id", -1)) }
+            val label = (n?.text?.takeIf { it.isNotBlank() } ?: n?.contentDescription?.takeIf { it.isNotBlank() } ?: n?.hint)?.lineSequence()?.firstOrNull()?.trim()
+            return if (label.isNullOrEmpty()) "" else " \"$label\""
+        }
+        when (method) {
+            "click" -> "click" + name()
+            "set_text" -> "set_value" + name()
+            "focus" -> "focus" + name()
+            "scroll" -> "key page" + a.optString("direction")
+            "global" -> "key " + a.optString("action")
+            "launch" -> {
+                val pm = PhoneUseAccessibilityService.instance?.packageManager
+                val label = pm?.let { m -> runCatching { m.getApplicationLabel(m.getApplicationInfo(a.getString("package"), 0)).toString() }.getOrNull() }
+                "open " + (label ?: "")
+            }
+            else -> null
+        }
+    }.getOrNull()
+
     /** Tells the overlay where the agent is about to act, for the tap mark. */
     private fun actingAt(node: UiNode) {
         val b = node.uncovered ?: node.bounds

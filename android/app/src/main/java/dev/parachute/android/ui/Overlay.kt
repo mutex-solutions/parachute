@@ -230,15 +230,17 @@ object Overlay : UiBus.StateListener, OverlayHooks, Aura.Host {
                     move(v, stop)
                 } else {
                     // The tap is under Stop itself: Stop is never given up, it moves to the bottom for this gesture.
-                    setTouchable(false)
-                    if (stop != null) { pill?.stopAway = true; spareStop(starts) }
+                    // The pill's own Stop is switched off only once the spare one is up. If it cannot be shown the pill
+                    // stays as it is and the agent's tap lands on Stop, which stops the task: the safe side.
+                    if (stop == null) setTouchable(false)
+                    else if (spareStop(starts)) { setTouchable(false); pill?.stopAway = true }
                 }
             }
             hit
         }
         if (!under) return block()
-        delay(60)
         try {
+            delay(60)
             return block()
         } finally {
             withContext(NonCancellable + Dispatchers.Main.immediate) {
@@ -252,8 +254,8 @@ object Overlay : UiBus.StateListener, OverlayHooks, Aura.Host {
     }
 
     /** A Stop button 16 dp above the bottom inset (or at the top when the gesture also touches that place). */
-    private fun spareStop(starts: List<Pair<Int, Int>>) {
-        val s = service ?: return
+    private fun spareStop(starts: List<Pair<Int, Int>>): Boolean {
+        val s = service ?: return false
         val d = s.resources.displayMetrics.density
         val size = (56 * d).toInt()
         val m = wm(s).currentWindowMetrics
@@ -263,15 +265,17 @@ object Overlay : UiBus.StateListener, OverlayHooks, Aura.Host {
         var b = Rect(left, sc.bottom - inset.bottom - (16 * d).toInt() - size, left + size, sc.bottom - inset.bottom - (16 * d).toInt())
         if (starts.any { (x, y) -> b.contains(x, y) }) b = Rect(left, sc.centerY() - size / 2, left + size, sc.centerY() + size / 2)
         val v = SpareStop(s)
-        if (window(v, b, "Parachute stop", touchable = true)) spare = v
+        if (!window(v, b, "Parachute stop", touchable = true)) return false
+        spare = v
+        return true
     }
 
     /** Screenshots taken for the agent do not show the overlay. */
     override suspend fun <T> hiddenForCapture(block: suspend () -> T): T {
         val shown = withContext(Dispatchers.Main.immediate) { pill != null && setShown(false) }
         if (!shown) return block()
-        delay(50)
         try {
+            delay(50)
             return block()
         } finally {
             withContext(NonCancellable + Dispatchers.Main.immediate) { setShown(true) }
@@ -283,6 +287,7 @@ object Overlay : UiBus.StateListener, OverlayHooks, Aura.Host {
         val a = if (on) 1f else 0f
         pill?.alpha = a
         marks?.alpha = a
+        spare?.alpha = a
         aura?.setAlpha(a)
         return true
     }
@@ -317,7 +322,7 @@ object Overlay : UiBus.StateListener, OverlayHooks, Aura.Host {
                     downY = e.y
                     swiped = false
                     val at = pill.hitAt(e.x + offX, e.y + offY)
-                    onBody = at == null && offX == 0 && offY == 0
+                    onBody = (at == null || at.action is UiAction.TapToTalk) && offX == 0 && offY == 0
                     down = at?.takeIf { pill.accepts(it) }
                     pill.setPressed(down?.id ?: -1)
                     removeCallbacks(longPress)

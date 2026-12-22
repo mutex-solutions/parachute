@@ -125,7 +125,7 @@ object TaskRunner {
         val named = Regex("\"([^\"]+)\"").find(rest)?.groupValues?.get(1)?.trim()
         fun on(word: String) = if (named.isNullOrEmpty()) word else "$word “$named”"
         val text = when (verb) {
-            "open", "switch" -> if (rest.isEmpty()) "Opening an app" else "Opening $rest"
+            "open", "switch" -> if (rest.isEmpty()) "Opening the app" else "Opening $rest"
             "click" -> on("Tapping")
             "longclick" -> on("Holding")
             "set_value", "type" -> if (named.isNullOrEmpty()) "Typing" else "Typing in “$named”"
@@ -134,6 +134,10 @@ object TaskRunner {
             "key" -> when (rest.lowercase()) {
                 "pagedown" -> "Scrolling down"
                 "pageup" -> "Scrolling up"
+                "pageleft", "pageright" -> "Scrolling sideways"
+                "enter" -> "Confirming"
+                "recents" -> "Looking at open apps"
+                "notifications" -> "Opening notifications"
                 "back", "escape" -> "Going back"
                 "home" -> "Going to the home screen"
                 else -> "Pressing $rest"
@@ -364,6 +368,10 @@ object TaskRunner {
             }
             else -> {
                 if (firstActionAt == 0L && method in ACTIONS) firstActionAt = SystemClock.uptimeMillis()
+                // The pill names the step before the input goes out, so the words never trail the screen.
+                if (method in ACTIONS) AndroidHost.shared.describe(method, argsJson)?.let { phrase(it.trim()) }?.let {
+                    if (it != step) { step = it; publishWorking() }
+                }
                 AndroidHost.shared.call(method, argsJson)
             }
         }
