@@ -328,11 +328,13 @@ object Kit {
      * A run's result as a person would say it: the agent's own summary as a sentence, and plain reasons instead of
      * the log's words for the ways a run ends without doing the task.
      */
-    fun humanResult(ok: Boolean, stopped: Boolean, summary: String): String {
+    fun humanResult(ok: Boolean, stopped: Boolean, summary: String, task: String = ""): String {
         val s = summary.trim().removePrefix("nothing was done:").trim()
         val low = s.lowercase()
         return when {
             stopped -> "Stopped"
+            // A result that only repeats the request says nothing new: "Done" is enough.
+            ok && task.isNotBlank() && bare(s) == bare(task) -> "Done"
             "plan was not approved" in low || low.startsWith("cancelled") -> "Not done · you cancelled the plan"
             "did not approve" in low -> "Not done · you said no to " + s.substringAfterLast(": ", "a risky step").replace("click ", "tapping ")
             "failed segments" in low -> "Not done · it tried three ways and could not do it"
@@ -341,6 +343,10 @@ object Kit {
             else -> "Not done · " + s.replaceFirstChar { it.lowercase() }
         }
     }
+
+    /** The words of a sentence without case, punctuation and "the": to see that two lines say the same thing. */
+    private fun bare(text: String): String =
+        text.lowercase().split(Regex("[^a-z0-9]+")).filter { it.isNotEmpty() && it != "the" }.joinToString(" ")
 
     /** When a run happened, in a few words: "just now", "5 min ago", "14:05", "Mon 14:05". Null without a time. */
     fun ago(at: Long, now: Long = System.currentTimeMillis()): String? {

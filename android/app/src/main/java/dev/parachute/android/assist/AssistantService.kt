@@ -70,7 +70,7 @@ class AssistantService : Service(), TaskRunner.Listener {
             is UiState.Working -> (if (state.step.isBlank()) "Thinking" else "Working · ${state.step}") to (state.title + when (state.stepsDone) { 0 -> ""; 1 -> " · 1 step done"; else -> " · ${state.stepsDone} steps done" })
             is UiState.Done -> when {
                 state.ok -> "Done" to state.result
-                state.result.startsWith("Stopped") -> "Stopped" to "Nothing more was done"
+                state.result.startsWith("Stopped") -> "Stopped" to "Ready for another request"
                 state.result.startsWith("Cancelled") -> "Cancelled" to "Nothing was changed"
                 else -> "Not done" to state.result
             }

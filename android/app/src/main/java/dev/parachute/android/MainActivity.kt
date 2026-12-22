@@ -311,9 +311,10 @@ class MainActivity : Activity(), TaskRunner.Listener {
         lastRun.visibility = if (lines.isEmpty()) View.GONE else View.VISIBLE
         // "DONE: …" is the log's wording; here it is a sentence.
         val last = end ?: lines.firstOrNull().orEmpty()
+        val task = lines.firstOrNull { it.startsWith("task: ") }?.removePrefix("task: ").orEmpty()
         lastSummary.text = when {
             last.startsWith("NOT DONE") -> Kit.humanResult(false, false, last.substringAfter(":"))
-            last.startsWith("DONE") -> Kit.humanResult(true, false, last.substringAfter(":"))
+            last.startsWith("DONE") -> Kit.humanResult(true, false, last.substringAfter(":"), task)
             last.startsWith("STOPPED") -> "Stopped"
             else -> last
         }
@@ -331,7 +332,7 @@ class MainActivity : Activity(), TaskRunner.Listener {
                 val stopped = run.optBoolean("stopped")
                 val task = run.optString("task")
                 val icon = if (ok) R.drawable.ic_l_ok else if (stopped) R.drawable.ic_l_minus else R.drawable.ic_l_alert
-                val what = Kit.humanResult(ok, stopped, run.optString("summary"))
+                val what = Kit.humanResult(ok, stopped, run.optString("summary"), task)
                 val detail = listOfNotNull(Kit.ago(run.optLong("at")), what).joinToString(" · ")
                 addView(Kit.line(context, icon, task.replaceFirstChar { it.uppercase() }, detail, Kit.icon(context, R.drawable.ic_l_replay, R.color.on_surface_variant, 20),
                     iconTint = if (ok) R.color.ok else if (stopped) R.color.on_surface_variant else R.color.warn) { AssistantService.task(context, task) }.apply {
