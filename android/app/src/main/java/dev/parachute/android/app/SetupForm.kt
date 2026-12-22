@@ -42,6 +42,14 @@ class SetupForm(private val a: Activity, private val store: SettingsStore, priva
     private var testSeq = 0
     private var listSeq = 0
     private var listedFor = ""
+    private var listing = false
+    /**
+     * The key was typed for another provider: it is sent nowhere until it changes or "Save and test" is tapped.
+     * Kept in the store, so leaving to copy the right key and coming back does not send it either.
+     */
+    private var foreignKey: Boolean by store::foreignKey
+    /** "Save and test" was tapped before the model list was there: test once it is. */
+    private var testWhenListed = false
     private val refresh = Runnable { loadModels() }
 
     private lateinit var providerBox: Picker
@@ -87,7 +95,7 @@ class SetupForm(private val a: Activity, private val store: SettingsStore, priva
 
         for (e in listOf(elevenKey, speechUrl, jevKey)) onEdit(e) { edited() }
         for (e in listOf(address, key)) {
-            onEdit(e) { edited(); if (e === key) guessProvider(); listSoon() }
+            onEdit(e) { edited(); if (e === key) { foreignKey = false; guessProvider() }; listSoon() }
             val outline = e.onFocusChangeListener
             e.setOnFocusChangeListener { v, focused -> outline.onFocusChange(v, focused); if (!focused) loadModels() }
         }
@@ -211,10 +219,11 @@ class SetupForm(private val a: Activity, private val store: SettingsStore, priva
 
     private fun addressHint() = if (provider == "other") "e.g. http://localhost:11434/v1" else "e.g. ${SetupCheck.ANTHROPIC_URL}"
 
-    private fun pickProvider(id: String) {
+    private fun pickProvider(id: String, sameKey: Boolean = false) {
         if (id == provider) return
         val typed = address.text.toString().trim().trimEnd('/')
         provider = id
+        foreignKey = !sameKey && key.text.isNotBlank()
         providerBox.show(id)
         fill(address, if (typed.isEmpty() || typed == SetupCheck.ANTHROPIC_URL || typed == SetupCheck.OPENAI_URL) SetupCheck.defaultAddress(id) else typed)
         address.hint = addressHint()
@@ -228,7 +237,7 @@ class SetupForm(private val a: Activity, private val store: SettingsStore, priva
     private fun guessProvider() {
         val found = Problems.providerOf(key.text.toString()) ?: return
         val own = address.text.toString().trim().trimEnd('/')
-        if (found != provider && own == SetupCheck.defaultAddress(provider) && provider != "other") pickProvider(found)
+        if (found != provider && own == SetupCheck.defaultAddress(provider) && provider != "other") pickProvider(found, sameKey = true)
     }
 
     private fun listSoon() { view.removeCallbacks(refresh); view.postDelayed(refresh, 700) }
@@ -236,6 +245,15 @@ class SetupForm(private val a: Activity, private val store: SettingsStore, priva
     private fun loadModels() {
         view.removeCallbacks(refresh)
         if (disposed) return
+        if (foreignKey) {
+            // Drop a list call that is still under way and forget the last one.
+            listSeq++
+            listing = false
+            listedFor = ""
+            models = emptyList()
+            help(SetupCheck.OTHER_KEY, wrong = true)
+            return
+        }
         val where = address.text.toString().trim()
         val secret = key.text.toString().trim()
         val wanted = "$provider\n$where\n$secret"
@@ -243,19 +261,23 @@ class SetupForm(private val a: Activity, private val store: SettingsStore, priva
         listedFor = wanted
         val mine = ++listSeq
         models = emptyList()
+        listing = false
         if (provider == "other" && where.isEmpty()) { help("Enter the address to see the models"); return }
         if (provider != "other" && secret.isEmpty()) { help(NEED_KEY); return }
         help("Looking for models…")
+        listing = true
         val asked = provider
         thread(name = "parachute-models") {
             val got = SetupCheck.fetchModels(asked, where, secret)
             a.runOnUiThread {
                 if (disposed || mine != listSeq) return@runOnUiThread
-                models = got.ids
+                models = SetupCheck.chatModels(got.ids)
+                listing = false
                 // A failed call may be tried again by leaving the field.
                 if (got.fix != null) listedFor = ""
-                if (got.fix == null && !modelChosen) fill(model, SetupCheck.pickDefault("", got.ids))
+                if (got.fix == null && !modelChosen) fill(model, SetupCheck.pickDefault("", models))
                 help(got.fix ?: found(), wrong = got.fix != null)
+                if (testWhenListed) { testWhenListed = false; test() }
             }
         }
     }
@@ -281,7 +303,11 @@ class SetupForm(private val a: Activity, private val store: SettingsStore, priva
 
     private fun test() {
         a.getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(view.windowToken, 0)
+        // Pressing the button is a clear order: now the key may go to this provider.
+        foreignKey = false
         view.clearFocus()
+        loadModels()
+        if (listing && model.text.isBlank()) { testWhenListed = true; summary.working("Looking for models…"); return }
         val s = save()
         val chosen = provider
         val mine = ++testSeq
@@ -318,6 +344,7 @@ class SetupForm(private val a: Activity, private val store: SettingsStore, priva
     /** Any edit makes the last test stale. */
     private fun edited() {
         testSeq++
+        testWhenListed = false
         marks.forEach { it.hide() }
         summary.hide()
         Kit.enable(button, true)

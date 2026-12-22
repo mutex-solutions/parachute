@@ -57,6 +57,8 @@ from Settings → Ways to open it → Setup.
 "Save and test" saves the form, then shows a result on each card: "Works · claude-sonnet-5-6
 answered in 800 ms", or what is wrong and how to fix it. The model test asks one tiny
 question, so it uses a few tokens. A Jev key is only saved, not tested.
+If you switch the provider while a key is filled in, Parachute does not send that key to
+the new provider until you paste another one or tap "Save and test".
 
 **The accessibility switch is greyed out?** Android does that for apps installed from a
 file. Open the phone's Settings → Apps → Parachute, tap ⋮ at the top right, then "Allow

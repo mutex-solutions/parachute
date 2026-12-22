@@ -62,10 +62,15 @@ object SetupCheck {
     const val FIX_NO_KEY = "Paste your key first."
     const val FIX_NO_ADDRESS = "Enter the address first."
     const val FIX_HTTP = "http:// works only on your own network. Use https:// for this address."
+    const val FIX_SCHEME = "Start the address with https:// (or http:// on your own network)."
+    const val OTHER_KEY = "Paste the key for this provider. To use the key above, press Save and test."
     private const val PUBLIC_HTTP = -1
 
     private val NOT_CHAT = listOf("embed", "tts", "whisper", "audio", "image", "moderation", "realtime", "transcribe")
     private val PREFERRED = listOf("claude-sonnet", "claude-opus", "claude-haiku", "gpt-6.1-terra", "gpt-6", "gpt-5", "gpt-4.1", "gpt-4o")
+
+    /** The models that can plan a task (no speech, image or embedding models), in the server's order. */
+    fun chatModels(ids: List<String>): List<String> = ids.filter { id -> NOT_CHAT.none { it in id.lowercase() } }
 
     /**
      * The model to select from a list: the current one when the list has it; else the first id that contains, in
@@ -74,7 +79,7 @@ object SetupCheck {
      */
     fun pickDefault(current: String, ids: List<String>): String {
         if (current.isNotBlank() && current in ids) return current
-        val chat = ids.filter { id -> NOT_CHAT.none { it in id.lowercase() } }
+        val chat = chatModels(ids)
         for (want in PREFERRED) chat.firstOrNull { want in it.lowercase() }?.let { return it }
         return chat.firstOrNull() ?: ""
     }
@@ -94,7 +99,10 @@ object SetupCheck {
         else -> FIX_ADDRESS
     }
 
+    fun hasScheme(address: String): Boolean = address.trim().lowercase().let { it.startsWith("https://") || it.startsWith("http://") }
+
     fun fetchModels(provider: String, address: String, key: String): Models {
+        if (address.isNotBlank() && !hasScheme(address)) return Models(emptyList(), FIX_SCHEME)
         if (provider == "other" && address.isBlank()) return Models(emptyList(), FIX_NO_ADDRESS)
         val headers = when {
             provider == "anthropic" -> mapOf("x-api-key" to key, "anthropic-version" to "2023-06-01")
@@ -138,6 +146,7 @@ object SetupCheck {
     fun model(c: Context, s: AppSettings, provider: String): Result {
         if (s.key.isBlank() && provider != "other") return Result(false, FIX_NO_KEY)
         if (provider == "other" && s.baseUrl.isBlank()) return Result(false, FIX_NO_ADDRESS)
+        if (s.baseUrl.isNotBlank() && !hasScheme(s.baseUrl)) return Result(false, FIX_SCHEME)
         if (s.model.isBlank()) return Result(false, "Pick a model first.")
         if (!Problems.online(c)) return Result(false, Problems.noNetwork.line)
         val request = JSONObject().put("op", "test_model").put("settings", s.forCore())
@@ -187,6 +196,7 @@ object SetupCheck {
 
     private fun server(address: String): Result {
         if (address.isBlank()) return Result(false, FIX_NO_ADDRESS)
+        if (!hasScheme(address)) return Result(false, FIX_SCHEME)
         val started = SystemClock.uptimeMillis()
         val status = get(SpeechServer.url(address, "models"), emptyMap()).first
         if (status == PUBLIC_HTTP) return Result(false, FIX_HTTP)

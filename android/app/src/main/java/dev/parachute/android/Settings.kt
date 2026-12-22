@@ -144,6 +144,11 @@ class SettingsStore(context: Context, private val box: SecretBox = KeystoreSecre
         get() = prefs.getBoolean("model_tested", false)
         set(v) = prefs.edit().putBoolean("model_tested", v).apply()
 
+    /** True while the saved key belongs to the provider chosen before this one (see SetupForm). */
+    var foreignKey: Boolean
+        get() = prefs.getBoolean("foreign_key", false)
+        set(v) = prefs.edit().putBoolean("foreign_key", v).apply()
+
     fun save(s: AppSettings) {
         val old = load()
         val sameModel = old.api == (if (s.api == "openai") "openai" else "anthropic") && old.key == s.key.trim() && old.model == s.model.trim() && old.baseUrl == s.baseUrl.trim()
