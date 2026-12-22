@@ -583,7 +583,7 @@ The model saying "done" is not proof. An independent checker decides (`core/agen
 
 | Checker | How it decides |
 |---|---|
-| **Jev** (TypeSafe; needs `TYPESAFE_API_KEY`) | One typed question, "Does the screen show clear evidence that the task is complete?", answered with a probability. 0.8 or more: Confirmed. 0.2 or less: Contradicted. Between: Uncertain. Model `jev-latest`, or `PARACHUTE_JEV_MODEL`. |
+| **Jev** (TypeSafe; needs `TYPESAFE_API_KEY`) | One typed question, "Does the screen show clear evidence that the task is complete?", answered with a probability. 0.8 or more: Confirmed. 0.2 or less: Contradicted. Between: Uncertain. Model `jev-latest`, or `PARACHUTE_JEV_MODEL`. `checker.jev = false` (`PARACHUTE_JEV=0`) turns it off, whatever keys are set. |
 | **Model checker** | A chat model gets `VERIFY_SYSTEM` (`core/agent/prompt.rs`), the task, the steps that ran and the view. It answers `{"verdict":"confirmed"\|"contradicted"\|"uncertain","why":"..."}`. Anything else is Uncertain. |
 | **Offline** | Always Uncertain. Used in tests. |
 
@@ -682,7 +682,7 @@ Other numbers from the same report:
 | The log (stderr; logcat tag `Parachute` on Android) | Per segment: `segment 1: <note> (2098 ms model, first text at 1531 ms)`, the effects, `(3 steps ran while the reply streamed, 2097 ms)`, `-> ok: … (2104 ms)`. Per check: `check (chain): Confirmed, jev: jev p(done)=1.00 (253 ms)`. |
 | `parachute run --json` | The `Outcome`: `ms`, `model_calls`, `model_calls_ms`, `model_first_text_ms`, token counts, `turns` (note, result, `model_ms`, `run_ms`, actions), and `timing`. |
 | `timing` | `observe_ms`, `model_ms`, `run_ms`, `check_ms`, `first_action_ms` (start of the run to the first effect; 0 if none) and `harness_ms` (the total minus model and checker time). |
-| `~/.local/state/parachute/runs.jsonl` | One line per task on Linux: `{"task": ..., "outcome": ...}` (`log_outcome` in `crates/parachute/src/main.rs`). |
+| `~/.local/state/parachute/runs.jsonl` | One line per task on Linux, readable only by you: `{"task": ..., "outcome": ...}` (`log_outcome` in `crates/parachute/src/main.rs`). |
 | `files/runs.jsonl` in the Android app's data | One line per run: task, ok, stopped, summary, text (what was shown), model, timing, outcome. |
 | The Android `timing {…}` log line | With voice it adds `speech_end_to_transcript_ms`, `speech_end_to_first_action_ms`, `speech_end_to_task_done_ms` and `speech_end_to_result_spoken_ms` (`TaskRunner.kt`). |
 | `parachute listen` | A `timing:` line per request, or `--json` (see [omarchy.md](omarchy.md)). |

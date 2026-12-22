@@ -6,7 +6,6 @@ use std::time::Instant;
 
 mod demo;
 mod doctor;
-mod envfile;
 mod listen;
 mod mcp;
 mod report;
@@ -201,10 +200,9 @@ enum Cmd {
 }
 
 fn main() -> Result<()> {
-    // The settings files become environment variables first: everything below reads those.
+    // The settings files (the older env file too) become environment variables first:
+    // everything below reads those.
     shell::apply_config_env();
-    // Older setups: ~/.config/parachute/env fills in whatever is still unset.
-    envfile::load();
     let cli = Cli::parse();
     let cli = match cli.cmd {
         Cmd::Shell(cmd) => return shell::run(cmd),
@@ -768,22 +766,28 @@ impl parachute_core::agent::plan::PlanApprover for RefusePlans {
     }
 }
 
-/// Append one JSON line per task to ~/.local/state/parachute/runs.jsonl.
+/// Append one JSON line per task to ~/.local/state/parachute/runs.jsonl, a file only the user
+/// can read: it holds what was asked and what came back.
 fn log_outcome(task: &str, out: &parachute_core::agent::Outcome) {
     let Some(home) = std::env::var_os("HOME") else {
         return;
     };
-    let dir = std::path::PathBuf::from(home).join(".local/state/parachute");
-    if std::fs::create_dir_all(&dir).is_err() {
+    let line = serde_json::json!({"task": task, "outcome": out, "user_text": out.user_text()}).to_string();
+    append_history(
+        &std::path::PathBuf::from(home).join(".local/state/parachute"),
+        &line,
+    );
+}
+
+/// Failing to write is not an error: the task itself is done.
+fn append_history(dir: &std::path::Path, line: &str) {
+    if shell::state::private_dir(dir).is_err() {
         return;
     }
-    let line = serde_json::json!({"task": task, "outcome": out, "user_text": out.user_text()}).to_string();
     use std::io::Write;
-    if let Ok(mut f) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(dir.join("runs.jsonl"))
-    {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.append(true);
+    if let Ok(mut f) = shell::state::open_private(&mut opts, &dir.join("runs.jsonl")) {
         let _ = writeln!(f, "{line}");
     }
 }
@@ -810,5 +814,30 @@ mod question_tests {
             assert!(q.contains("rm -rf ~/Documents #\\u{1b}[2K\\r"), "{q}");
         }
         assert!(plan_question("1. open\n2. type").contains("1. open\n2. type\n"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_task_history_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+        // Under target/, not the system temp directory.
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/test-tmp")
+            .join(format!("history-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("runs.jsonl");
+        // As an older version left them.
+        std::fs::write(&file, "{}\n").unwrap();
+        let set = |p: &std::path::Path, m| std::fs::set_permissions(p, std::fs::Permissions::from_mode(m));
+        set(&file, 0o644).unwrap();
+        set(&dir, 0o755).unwrap();
+        super::append_history(&dir, "a private request");
+        let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!((mode(&dir), mode(&file)), (0o700, 0o600));
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.starts_with("{}\n") && text.contains("a private request"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -73,7 +73,7 @@ and open it on the phone. The app walks you through the rest;
 ```sh
 parachute config set model.provider openai        # or anthropic
 parachute config set model.name gpt-6.1-terra
-parachute config set secrets.api_key sk-...
+parachute config set secrets.api_key              # asks for the key; it is not shown
 parachute run --ui "Open the Files app and go to the Downloads folder."
 parachute setup bindings                          # SUPER + ALT + P opens the assistant
 ```
