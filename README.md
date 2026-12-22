@@ -37,7 +37,7 @@ Parachute is not affiliated with OpenAI. Skydive is OpenAI's product; the compar
 
 ## Install
 
-**Omarchy and other Linux desktops** (x86_64 or arm64, glibc 2.35 or newer):
+**Omarchy and other Linux desktops** (x86_64 or arm64, glibc 2.39 or newer):
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/mutex-solutions/parachute/main/install.sh | sh
@@ -168,7 +168,11 @@ adb install -r android/app/build/outputs/apk/debug/app-debug.apk
 ./android/build.sh release               # the release variant; signing: docs/releasing.md
 ```
 
-On the phone, open Parachute and follow the numbered steps it shows: turn on its accessibility service, enter the model settings (API kind, base URL, key, model; optionally a checker model, a TypeSafe Jev key and an ElevenLabs key), and allow the microphone. Keys are sealed with a key in the Android Keystore. Then type a task and press Run, or press Speak and say it.
+On the phone, open Parachute and follow the welcome steps: turn on its accessibility service, enter the model settings (API kind, key, model, optionally a base URL), allow the microphone, and make Parachute the phone's digital assistant. A checker model, a TypeSafe Jev key, an ElevenLabs key, turn detection (Patient, Normal, Fast), plan-check and the look are in Settings. Keys are sealed with a key in the Android Keystore.
+
+Open the assistant with a long press on the power button or a swipe from a bottom corner (as the digital assistant), with the Parachute tile in Quick Settings, the Talk shortcut on the app icon, or the button in the app. A pill stays on top of every app until you close it: say what you want, and when the task is done it listens for the next one. Talking while it speaks stops the speech. You can also type a task in the app.
+
+Self-test (in the app, no model or key needed) checks the core, the accessibility service, the microphone, speaking, hearing, and a fixed program that opens Settings and goes Home.
 
 - Speech uses the phone's own recognizer (on-device when available) and text-to-speech. With an ElevenLabs key it uses Scribe and Flash instead.
 - While a task runs, a red Stop chip sits over the status bar and the notification has a Stop action. Stop ends the run within one step.
@@ -220,6 +224,20 @@ parachute assistant toggle        # bind this to one key: open the assistant, pr
 
 It follows your Omarchy theme, lets clicks through everywhere but the pill, and the agent
 never reads it as a window. Details: [docs/overlay.md](docs/overlay.md).
+
+## Settings and the desktop
+
+Settings live in `~/.config/parachute/config.toml` and `secrets.toml` (API keys, mode 0600); environment variables override them.
+
+```sh
+parachute config set model.name gpt-6.1-terra   # checked, comments kept
+parachute config show                           # the values in use and where they come from
+parachute settings                              # the Settings window
+parachute setup bar                             # the top-bar item (Omarchy shell plugin or Waybar)
+parachute setup bindings                        # the Hyprland keys from [keys]
+```
+
+Each `setup` command shows a diff, asks, keeps a backup and has `--remove`. To let a coding agent do it, tell it "set up Parachute for me" and point it at [docs/configure-with-an-agent.md](docs/configure-with-an-agent.md) (or [llms.txt](llms.txt)): the full config schema, written for agents.
 
 ## Use from other agents
 

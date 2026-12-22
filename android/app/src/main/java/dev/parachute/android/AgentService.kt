@@ -19,15 +19,23 @@ import android.util.Log
 class AgentService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
+    /** True when this run holds the session's notification instead of its own. */
+    private var shared = false
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
+            dev.parachute.android.assist.PlanCheck.answer(false) // A waiting plan is refused by Stop too.
             TaskRunner.stop()
             return START_NOT_STICKY
         }
         // Every start must reach startForeground, also one that is about to stop.
         try {
             val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0
-            startForeground(RUNNING_ID, running(this, "Starting…"), type)
+            // With the assistant session open there is one notification: the session's, which mirrors the pill.
+            val session = dev.parachute.android.assist.AssistantService.sharedNotification()
+            shared = session != null
+            if (session != null) startForeground(session.first, session.second, type)
+            else startForeground(RUNNING_ID, running(this, "Starting…"), type)
         } catch (e: Exception) {
             Log.w(TAG, "foreground refused: ${e.javaClass.simpleName}")
         }
@@ -38,7 +46,7 @@ class AgentService : Service() {
 
     private fun end() {
         live = null
-        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopForeground(if (shared) STOP_FOREGROUND_DETACH else STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
 
@@ -71,12 +79,16 @@ class AgentService : Service() {
         /** The latest progress line, shown in the notification. */
         fun update(line: String) {
             val s = live ?: return
+            // With the assistant session open, its own notification mirrors the pill; this one stays still.
+            if (dev.parachute.android.assist.AssistantService.isOpen) return
             runCatching { manager(s).notify(RUNNING_ID, running(s, line)) }
         }
 
         /** Ends the service and leaves the result as a normal notification. */
         fun finish(context: Context, result: String) {
             live?.end()
+            // The open session's notification already shows the result (one notification, not a log of them).
+            if (dev.parachute.android.assist.AssistantService.isOpen) return
             runCatching {
                 manager(context).notify(
                     RESULT_ID,

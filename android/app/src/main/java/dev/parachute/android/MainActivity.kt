@@ -7,107 +7,210 @@ import android.content.pm.PackageManager
 import android.graphics.Typeface
 import android.os.Build
 import android.os.Bundle
-import android.provider.Settings
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
-import android.widget.Button
 import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.ScrollView
 import android.widget.TextView
 import com.phoneuse.service.PhoneUseAccessibilityService
-import dev.parachute.android.voice.VoiceInput
+import dev.parachute.android.app.Aurora
+import dev.parachute.android.app.Kit
+import dev.parachute.android.app.Kit.dp
+import dev.parachute.android.assist.AssistService
+import dev.parachute.android.assist.AssistantService
+import dev.parachute.android.ui.UiBus
+import dev.parachute.android.ui.UiState
 import org.json.JSONObject
-import java.io.File
 
 /**
- * The one screen: what is still to set up, the task box with the mic and Run, Stop, and the live log.
- * A spoken task starts as soon as its text is ready; a typed one on Run.
+ * Home. The hero opens the assistant (the pill then stays on top of every app until it is closed) and mirrors what
+ * the assistant is doing; under it, a box for a typed task, what is still to set up, the way to the self-test, the
+ * settings and the help, and the last run with its log.
  */
 class MainActivity : Activity(), TaskRunner.Listener {
-    private lateinit var setup: LinearLayout
+    private lateinit var aurora: Aurora
+    private lateinit var heroButton: ImageView
+    private lateinit var heroTitle: TextView
+    private lateinit var heroSub: TextView
+    private lateinit var statusLine: TextView
+    private lateinit var statusIcon: ImageView
+    private lateinit var heroOrb: View
+    /** What stands in the top bar. The pill lands exactly there, so the bar is cleared while the pill is shown. */
+    private val barViews = ArrayList<View>()
+    private var allSet = false
+    private lateinit var recent: LinearLayout
     private lateinit var task: EditText
-    private lateinit var mic: Button
-    private lateinit var run: Button
-    private lateinit var stop: Button
-    private lateinit var heard: TextView
+    private lateinit var setup: LinearLayout
+    private lateinit var lastRun: LinearLayout
+    private lateinit var lastSummary: TextView
     private lateinit var log: TextView
-    private lateinit var scroll: ScrollView
-    private lateinit var voice: VoiceInput
 
-    /** A WAV file to use in place of the microphone for the next listen. Set only by the debug build's receiver. */
-    private var testAudio: File? = null
+    private val states = UiBus.StateListener { showState(it) }
+    private val sessionChanged = { runOnUiThread { showState(UiBus.current) } }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val pad = dp(16)
-        setup = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        task = EditText(this).apply {
-            hint = "What should I do?"
-            minLines = 2
-            imeOptions = EditorInfo.IME_ACTION_GO
-            setOnEditorActionListener { _, action, _ -> if (action == EditorInfo.IME_ACTION_GO) { runTyped(); true } else false }
+        // The keyboard comes only when the text box is tapped, not each time the app returns.
+        window.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN or android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+        val store = SettingsStore(this)
+        Kit.applyTheme(this, store.load().theme)
+        if (!store.welcomed && savedInstanceState == null) startActivity(Intent(this, OnboardingActivity::class.java))
+
+        // The bar: the wordmark on the left (its middle is where the pill lands), Help on the right.
+        // (The column takes the focus first, so the text box does not open the keyboard by itself.)
+        val root = Kit.screen(this, null, back = false, leading = {
+            addView(Kit.icon(context, R.drawable.ic_parachute, R.color.on_surface, 24).also { barViews.add(it) }, Kit.lp(dp(context, 24), dp(context, 24), start = dp(context, 20)))
+            addView(Kit.text(context, "Parachute", 20f).also { barViews.add(it) }, Kit.lp(Kit.WRAP, Kit.WRAP, start = dp(context, 12)))
+        }, actions = {
+            addView(Kit.iconButton(context, R.drawable.ic_l_info, "Help") { open(HelpActivity::class.java) }.also { barViews.add(it) })
+        })
+        statusIcon = Kit.icon(this, R.drawable.ic_l_ok, R.color.ok, 20)
+        statusLine = Kit.text(this, "", 14f, R.color.ok)
+        root.addView(Kit.row(this) {
+            minimumHeight = dp(context, 48)
+            addView(statusIcon, Kit.lp(dp(context, 20), dp(context, 20), start = dp(context, 12), end = dp(context, 10)))
+            addView(statusLine, Kit.lp(0, Kit.WRAP, 1f, end = dp(context, 12)))
+            setOnClickListener { if (!allSet) open(OnboardingActivity::class.java) }
+        })
+        root.addView(hero(), Kit.lp(top = dp(this, 12)))
+        root.addView(taskBox(), Kit.lp(top = dp(this, 20)))
+        setup = Kit.column(this)
+        root.addView(setup)
+        recent = Kit.column(this)
+        root.addView(recent)
+        root.addView(Kit.group(this) {
+            addView(Kit.navRow(context, R.drawable.ic_l_model, "Settings", "Model, voice, safety, look") { open(SettingsActivity::class.java) })
+            addView(Kit.navRow(context, R.drawable.ic_l_pulse, "Self-test", "Checks everything without AI") { open(SelfTestActivity::class.java) })
+        }, Kit.lp(top = dp(this, 16)))
+        lastSummary = Kit.text(this, "", 14f)
+        log = Kit.text(this, "", 12f, R.color.on_surface_variant).apply { typeface = Typeface.MONOSPACE; setTextIsSelectable(true); visibility = View.GONE }
+        lastRun = Kit.card(this) {
+            addView(Kit.label(context, "Last run"))
+            addView(lastSummary, Kit.lp(top = dp(context, 8)))
+            addView(Kit.textButton(context, "Details") { log.visibility = if (log.visibility == View.GONE) View.VISIBLE else View.GONE }.apply { setPadding(0, 0, 0, 0); minHeight = dp(context, 40) }, Kit.lp(Kit.WRAP, Kit.WRAP))
+            addView(log)
+            visibility = View.GONE
         }
-        mic = Button(this).apply { text = "🎤  Speak"; isAllCaps = false; setOnClickListener { toggleMic() } }
-        run = Button(this).apply { text = "Run"; isAllCaps = false; setOnClickListener { runTyped() } }
-        stop = Button(this).apply { text = "■  Stop"; isAllCaps = false; isEnabled = false; setOnClickListener { TaskRunner.stop() } }
-        heard = TextView(this).apply { textSize = 15f; setPadding(0, dp(6), 0, dp(6)) }
-        log = TextView(this).apply { textSize = 12f; typeface = Typeface.MONOSPACE; setTextIsSelectable(true) }
-        scroll = ScrollView(this).apply { addView(log) }
-        val buttons = LinearLayout(this).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            for (b in listOf(mic, run, stop)) addView(b, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        }
-        val header = LinearLayout(this).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            addView(TextView(this@MainActivity).apply { text = "Parachute"; textSize = 22f; typeface = Typeface.DEFAULT_BOLD },
-                LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-            addView(Button(this@MainActivity).apply {
-                text = "Settings"; isAllCaps = false
-                setOnClickListener { startActivity(Intent(this@MainActivity, SettingsActivity::class.java)) }
-            })
-        }
-        actionBar?.hide()
-        val content = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(pad, pad, pad, pad)
-            addView(header); addView(setup); addView(task); addView(buttons); addView(heard)
-            addView(scroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
-        }
-        // Android 15+ draws apps edge to edge; the outer frame keeps the content out from under the bars
-        // (it replaces its own padding with the insets, so the margin lives on the inner layout).
-        setContentView(android.widget.FrameLayout(this).apply { fitsSystemWindows = true; addView(content) })
-        voice = VoiceInput(this, ::onVoiceState) { text, timing ->
-            task.setText(text)
-            startTask(text, timing)
-        }
+        root.addView(lastRun, Kit.lp(top = dp(this, 12)))
+        root.isFocusableInTouchMode = true
+        root.defaultFocusHighlightEnabled = false
+        Kit.enter(root)
         Speaker.warm(this)
-        log.text = TaskRunner.lines().joinToString("\n")
-        if (Build.VERSION.SDK_INT >= 33 && !granted(Manifest.permission.POST_NOTIFICATIONS) && savedInstanceState == null) {
+        if (Build.VERSION.SDK_INT >= 33 && !granted(Manifest.permission.POST_NOTIFICATIONS) && savedInstanceState == null && store.welcomed) {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIFY)
         }
         current = this
     }
 
+    /** Looks at the setup state again every two seconds while the screen is in front. */
+    private val recheck = object : Runnable {
+        override fun run() {
+            if (isDestroyed) return
+            showSetup()
+            setup.postDelayed(this, 2000)
+        }
+    }
+
+    override fun onPause() {
+        setup.removeCallbacks(recheck)
+        super.onPause()
+    }
+
+    private fun open(what: Class<out Activity>) = startActivity(Intent(this, what))
+
+    /** The brand moment: a full-width card of live Drift with the 56 dp talk button in its calm middle. The whole card talks. */
+    private fun hero(): View {
+        aurora = Aurora(this).apply { intensity = 0.95f }
+        heroButton = ImageView(this).apply {
+            setImageResource(R.drawable.ic_parachute)
+            // The same in both themes: a 56 dp circle in the primary colour, the canopy in on-primary.
+            imageTintList = android.content.res.ColorStateList.valueOf(Kit.col(context, R.color.on_primary))
+            background = Kit.round(Kit.col(context, R.color.primary), dp(context, 28).toFloat())
+        }
+        val orb = FrameLayout(this).apply {
+            background = Kit.round(Kit.col(context, R.color.surface), dp(context, 28).toFloat())
+            clipToOutline = true
+            addView(aurora, FrameLayout.LayoutParams(Kit.MATCH, Kit.MATCH))
+            addView(heroButton, FrameLayout.LayoutParams(dp(context, 56), dp(context, 56), Gravity.CENTER))
+            foreground = Kit.pressable(context, 0, 28)
+            contentDescription = "Talk to Parachute"
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { toggleAssistant() }
+        }
+        heroOrb = orb
+        heroTitle = Kit.text(this, "", 16f).apply { gravity = Gravity.CENTER; maxLines = 2; ellipsize = TextUtils.TruncateAt.END }
+        heroSub = Kit.soft(this, "").apply { gravity = Gravity.CENTER; maxLines = 2; ellipsize = TextUtils.TruncateAt.END }
+        return Kit.column(this) {
+            gravity = Gravity.CENTER_HORIZONTAL
+            addView(orb, LinearLayout.LayoutParams(Kit.MATCH, dp(context, 180)))
+            addView(heroTitle, Kit.lp(top = dp(context, 14), start = dp(context, 24), end = dp(context, 24)))
+            addView(heroSub, Kit.lp(top = dp(context, 2), start = dp(context, 24), end = dp(context, 24)))
+        }
+    }
+
+    /** "Or type it": a pill-shaped box with a send button. */
+    private fun taskBox(): View {
+        task = EditText(this).apply {
+            hint = "Or type what you need…"
+            textSize = 16f
+            background = null
+            maxLines = 4
+            setTextColor(Kit.col(context, R.color.on_surface))
+            setHintTextColor(Kit.alpha(Kit.col(context, R.color.on_surface), 0.6f))
+            imeOptions = EditorInfo.IME_ACTION_GO
+            setRawInputType(android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES)
+            // The keyboard's Go, and Enter on a hardware keyboard, both run the task.
+            setOnEditorActionListener { _, action, _ -> if (action == EditorInfo.IME_ACTION_GO) { runTyped(); true } else false }
+            setOnKeyListener { _, code, event ->
+                if (code == android.view.KeyEvent.KEYCODE_ENTER) { if (event.action == android.view.KeyEvent.ACTION_UP) runTyped(); true } else false
+            }
+        }
+        val send = ImageView(this).apply {
+            setImageResource(R.drawable.ic_send)
+            imageTintList = android.content.res.ColorStateList.valueOf(Kit.col(context, R.color.on_primary))
+            val p = dp(context, 10)
+            setPadding(p, p, p, p)
+            background = Kit.pressable(context, Kit.col(context, R.color.primary), 22, Kit.col(context, R.color.on_primary))
+            contentDescription = "Run"
+            setOnClickListener { runTyped() }
+        }
+        return Kit.row(this) {
+            background = Kit.round(Kit.col(context, R.color.surface), dp(context, 28).toFloat())
+            setPadding(dp(context, 20), dp(context, 4), dp(context, 6), dp(context, 4))
+            minimumHeight = dp(context, 56)
+            addView(task, Kit.lp(0, Kit.WRAP, 1f))
+            addView(send, LinearLayout.LayoutParams(dp(context, 44), dp(context, 44)))
+        }
+    }
+
     override fun onStart() {
         super.onStart()
         TaskRunner.addListener(this)
-        onRunning(TaskRunner.running)
-        log.text = TaskRunner.lines().joinToString("\n")
+        UiBus.addStateListener(states)
+        AssistantService.onChanged.add(sessionChanged)
+        showLast()
+        showRecent()
     }
 
     override fun onResume() {
         super.onResume()
+        task.clearFocus()
         showSetup()
-        // The system binds the accessibility service a moment after the app starts; look again.
-        setup.postDelayed({ if (!isDestroyed) showSetup() }, 1500)
+        // The system binds the accessibility service a moment after the app starts, and may rebind it: keep looking.
+        setup.removeCallbacks(recheck)
+        setup.postDelayed(recheck, 1500)
     }
 
     override fun onStop() {
         TaskRunner.removeListener(this)
-        voice.cancel()
+        UiBus.removeStateListener(states)
+        AssistantService.onChanged.remove(sessionChanged)
         super.onStop()
     }
 
@@ -116,88 +219,141 @@ class MainActivity : Activity(), TaskRunner.Listener {
         super.onDestroy()
     }
 
-    /** The steps still open, each with the button that does it. Empty when everything is ready. */
+    /** The hero mirrors the assistant: what the pill says over other apps, it says here. */
+    private fun showState(state: UiState) {
+        // One Parachute mark and one Stop at the top: while the pill is shown, the bar underneath it is empty.
+        val pillShown = state !is UiState.Hidden
+        for (v in barViews) { v.visibility = if (pillShown) View.INVISIBLE else View.VISIBLE }
+        val open = AssistantService.isOpen
+        var title = if (open) "Listening for you" else "Tap to talk, or hold the power button"
+        var sub = if (open) "The pill stays on top of your apps until you close it." else ""
+        var icon = R.drawable.ic_parachute
+        var level = 0f
+        var speed = 0.25f
+        var intensity = if (open) 1f else 0.9f
+        when (state) {
+            is UiState.Listening -> { title = state.partial.ifBlank { "Say what you need" }; sub = "Tap when you are done, or just stop talking."; level = state.level; intensity = 1f; speed = 0.5f }
+            is UiState.Heard -> { title = "“${state.text}”"; sub = "On it."; speed = 0.9f; intensity = 1f }
+            is UiState.Plan -> { title = "Here's the plan"; sub = state.summary }
+            is UiState.Working -> { title = state.title.ifBlank { "Working…" }; sub = state.step; icon = R.drawable.ic_stop; speed = 1.1f; intensity = 1f }
+            is UiState.Approval -> { title = "Waiting for you"; sub = state.action; icon = R.drawable.ic_stop }
+            is UiState.Done -> { title = if (state.ok) "Done" else "Not done"; sub = state.result }
+            is UiState.Error -> { title = "Something is missing"; sub = state.message }
+            else -> Unit
+        }
+        if (TaskRunner.running) { icon = R.drawable.ic_stop; speed = 1.1f; if (state !is UiState.Working && state !is UiState.Approval) { title = "Working…"; sub = TaskRunner.lines().lastOrNull().orEmpty() } }
+        heroTitle.text = title
+        heroSub.text = sub
+        heroSub.visibility = if (sub.isEmpty()) View.GONE else View.VISIBLE
+        heroButton.setImageResource(icon)
+        val p = dp(this, if (icon == R.drawable.ic_stop) 16 else 12)
+        heroButton.setPadding(p, p, p, p)
+        heroOrb.contentDescription = if (icon == R.drawable.ic_stop) "Stop" else "Talk to Parachute"
+        aurora.level = level
+        aurora.speed = speed
+        aurora.intensity = intensity
+    }
+
+    /** The status line says "Ready" or the one step that is missing (a tap leads to it); a hint offers the assistant role. */
     private fun showSetup() {
         setup.removeAllViews()
-        fun step(label: String, action: () -> Unit) = setup.addView(Button(this).apply {
-            text = label; isAllCaps = false; setOnClickListener { action() }
-        })
-        if (PhoneUseAccessibilityService.instance == null) {
-            step("1. Turn on Parachute in Accessibility settings") { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+        val missing = ArrayList<String>()
+        if (!granted(Manifest.permission.RECORD_AUDIO)) missing.add("The microphone is not allowed")
+        if (PhoneUseAccessibilityService.instance == null) missing.add("Accessibility is off")
+        if (!SettingsStore(this).load().ready) missing.add("No model is set")
+        allSet = missing.isEmpty()
+        if (allSet && !AssistService.held(this)) {
+            setup.addView(Kit.group(this) {
+                addView(Kit.navRow(context, R.drawable.ic_l_assist, "Make Parachute your assistant", "Then holding the power button opens it anywhere") { startActivity(AssistService.settingsIntent()) })
+            }, Kit.lp(top = dp(this, 16)))
         }
-        if (!SettingsStore(this).load().ready) {
-            step("2. Enter the model's API key and name") { startActivity(Intent(this, SettingsActivity::class.java)) }
-        }
-        if (!granted(Manifest.permission.RECORD_AUDIO)) {
-            step("3. Allow the microphone, to talk to Parachute") { requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_MIC_ONLY) }
-        }
+        val tone = if (allSet) R.color.ok else R.color.warn
+        statusLine.text = if (allSet) "Ready · microphone, accessibility and model are set"
+        else missing.first() + (if (missing.size > 1) " · ${missing.size - 1} more" else "") + ". Tap to fix."
+        // Green only on the mark; the words stay in the text colour (a warning keeps its colour, it is a call to act).
+        statusLine.setTextColor(Kit.col(this, if (allSet) R.color.on_surface else tone))
+        statusIcon.setImageResource(if (allSet) R.drawable.ic_l_ok else R.drawable.ic_l_alert)
+        statusIcon.imageTintList = android.content.res.ColorStateList.valueOf(Kit.col(this, tone))
+        showState(UiBus.current)
     }
 
     private fun granted(permission: String) = checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
 
-    private fun toggleMic() {
-        if (voice.listening) {
-            voice.stop()
-            return
+    /** The hero button: stops a running task, else opens the assistant or, when it listens, ends the turn. */
+    private fun toggleAssistant() {
+        when {
+            TaskRunner.running -> { dev.parachute.android.assist.PlanCheck.answer(false); TaskRunner.stop() }
+            AssistantService.testAudio == null && !granted(Manifest.permission.RECORD_AUDIO) -> requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_MIC)
+            AssistantService.isOpen -> UiBus.act(dev.parachute.android.ui.UiAction.TapToTalk)
+            else -> AssistantService.open(this, "app")
         }
-        if (TaskRunner.running) return
-        // A test file needs no microphone.
-        if (testAudio == null && !granted(Manifest.permission.RECORD_AUDIO)) {
-            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_MIC)
-            return
-        }
-        Speaker.stop()
-        TaskRunner.prewarm(this)
-        voice.start(SettingsStore(this).load(), testAudio)
-        testAudio = null
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         showSetup()
-        if (requestCode == REQ_MIC && grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) toggleMic()
+        if (requestCode == REQ_MIC && grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) toggleAssistant()
     }
 
-    private fun onVoiceState(state: VoiceInput.State, text: String) {
-        mic.text = if (state == VoiceInput.State.LISTENING) "■  Done talking" else "🎤  Speak"
-        heard.text = when (state) {
-            VoiceInput.State.LISTENING, VoiceInput.State.TRANSCRIBING -> "🎤 $text"
-            VoiceInput.State.ERROR -> text
-            VoiceInput.State.IDLE -> ""
-        }
-    }
-
-    private fun runTyped() = startTask(task.text.toString().trim(), null)
-
-    private fun startTask(text: String, timing: VoiceTiming?) {
+    private fun runTyped() {
+        val text = task.text.toString().trim()
+        if (text.isEmpty()) return
         getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(task.windowToken, 0)
-        log.text = ""
-        if (TaskRunner.start(this, text, timing)) {
-            // Hand the screen back to the app the task is about; progress stays in the notification and the chip.
-            moveTaskToBack(true)
+        task.setText("")
+        // Through the session, so the pill, the result and the follow-up listening are the same as for a spoken task.
+        AssistantService.task(this, text)
+    }
+
+    private fun showLast() {
+        val lines = TaskRunner.lines()
+        log.text = lines.joinToString("\n")
+        val end = lines.lastOrNull { it.startsWith("DONE") || it.startsWith("NOT DONE") || it.startsWith("STOPPED") }
+        lastRun.visibility = if (lines.isEmpty()) View.GONE else View.VISIBLE
+        // "DONE: …" is the log's wording; here it is a sentence.
+        val last = end ?: lines.firstOrNull().orEmpty()
+        val task = lines.firstOrNull { it.startsWith("task: ") }?.removePrefix("task: ").orEmpty()
+        lastSummary.text = when {
+            last.startsWith("NOT DONE") -> Kit.humanResult(false, false, last.substringAfter(":"))
+            last.startsWith("DONE") -> Kit.humanResult(true, false, last.substringAfter(":"), task)
+            last.startsWith("STOPPED") -> "Stopped"
+            else -> last
         }
     }
 
-    override fun onLine(line: String) {
-        log.append(if (log.text.isEmpty()) line else "\n$line")
-        scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
+    /** The last runs (files/runs.jsonl, written by TaskRunner) as cards: result and request; a tap runs it again. */
+    private fun showRecent() {
+        recent.removeAllViews()
+        val runs = runCatching { java.io.File(filesDir, "runs.jsonl").readLines().takeLast(3).reversed().map { JSONObject(it) } }.getOrDefault(emptyList())
+        if (runs.isEmpty()) return
+        recent.addView(Kit.label(this, "Recent"), Kit.lp(top = dp(this, 20), start = dp(this, 16), bottom = dp(this, 8)))
+        recent.addView(Kit.group(this) {
+            for (run in runs) {
+                val ok = run.optBoolean("ok")
+                val stopped = run.optBoolean("stopped")
+                val task = run.optString("task")
+                val icon = if (ok) R.drawable.ic_l_ok else if (stopped) R.drawable.ic_l_minus else R.drawable.ic_l_alert
+                val what = Kit.humanResult(ok, stopped, run.optString("summary"), task)
+                val detail = listOfNotNull(Kit.ago(run.optLong("at")), what).joinToString(" · ")
+                addView(Kit.line(context, icon, task.replaceFirstChar { it.uppercase() }, detail, Kit.icon(context, R.drawable.ic_l_replay, R.color.on_surface_variant, 20),
+                    iconTint = if (ok) R.color.ok else if (stopped) R.color.on_surface_variant else R.color.warn) { AssistantService.task(context, task) }.apply {
+                    contentDescription = "Run again: $task"
+                    (findViewWithTag<TextView>("title"))?.apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
+                    // At large text sizes one line holds too little of the result: allow two.
+                    (findViewWithTag<TextView>("sub"))?.apply { maxLines = if (resources.configuration.fontScale > 1.3f) 2 else 1; ellipsize = TextUtils.TruncateAt.END }
+                })
+            }
+        })
     }
+
+    override fun onLine(line: String) = showLast()
 
     override fun onRunning(running: Boolean) {
-        stop.isEnabled = running
-        run.isEnabled = !running
-        mic.isEnabled = !running
+        showState(UiBus.current)
+        // Hand the screen back to the app the task is about; progress stays on the pill and in the notification.
+        if (running) moveTaskToBack(true)
     }
 
-    override fun onResult(result: JSONObject) {
-        heard.text = (if (result.optBoolean("ok")) "✓ " else "✗ ") + result.optString("summary")
-    }
-
-    /** Test hook: listen now, with [wav] in place of the microphone (null = the real microphone). */
-    fun listenForTest(wav: File?) {
-        testAudio = wav
-        if (!voice.listening) toggleMic()
-    }
+    override fun onResult(result: JSONObject) { showLast(); showRecent() }
 
     /** Test hook: type [text] and press Run. */
     fun runForTest(text: String) {
@@ -205,11 +361,8 @@ class MainActivity : Activity(), TaskRunner.Listener {
         runTyped()
     }
 
-    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
-
     companion object {
         private const val REQ_MIC = 1
-        private const val REQ_MIC_ONLY = 2
         private const val REQ_NOTIFY = 3
 
         /** The activity on screen, for the debug build's receiver. */

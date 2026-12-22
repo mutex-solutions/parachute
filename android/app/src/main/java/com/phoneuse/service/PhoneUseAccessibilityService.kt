@@ -24,6 +24,8 @@ class PhoneUseAccessibilityService : AccessibilityService() {
         refreshIgnoredWindows()
         hostSocket?.stop()
         hostSocket = dev.parachute.android.HostSocket(dev.parachute.android.AndroidHost.shared).also { it.start() }
+        // Parachute's pill, edge glow and tap marks are windows of this service.
+        dev.parachute.android.ui.Overlay.attach(this)
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -38,6 +40,7 @@ class PhoneUseAccessibilityService : AccessibilityService() {
     /** Keyboard, overlays and small system bars never count as "the screen changed". */
     private fun refreshIgnoredWindows() {
         val ws = try { windows } catch (_: RuntimeException) { return }
+        dev.parachute.android.ui.Overlay.onWindows(this, ws)
         val m = resources.displayMetrics
         val screenArea = m.widthPixels.toLong() * m.heightPixels
         val r = Rect()
@@ -64,6 +67,7 @@ class PhoneUseAccessibilityService : AccessibilityService() {
     private fun stopHostSocket() {
         hostSocket?.stop()
         hostSocket = null
+        dev.parachute.android.ui.Overlay.detach(this)
     }
 
     override fun onUnbind(intent: Intent?): Boolean {

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Themed-icon layer: the small canopy (spec §1.1). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <group android:translateX="27" android:translateY="26" android:scaleX="2.25" android:scaleY="2.25">
+        <path android:fillColor="#FFFFFFFF" android:fillAlpha="0.28" android:strokeColor="#FFFFFFFF" android:strokeWidth="2" android:strokeLineJoin="round"
+            android:pathData="M3.6,11.4C3.6,6.4 7.4,3 12,3C16.6,3 20.4,6.4 20.4,11.4Q17.6,9.3 14.8,11.4Q12,9.3 9.2,11.4Q6.4,9.3 3.6,11.4z" />
+        <path android:strokeColor="#FFFFFFFF" android:strokeWidth="2" android:strokeLineCap="round" android:pathData="M3.6,11.4L12,20M20.4,11.4L12,20" />
+        <path android:fillColor="#FFFFFFFF" android:pathData="M12,20.6m-1.9,0a1.9,1.9 0 1,0 3.8,0a1.9,1.9 0 1,0 -3.8,0" />
+    </group>
+</vector>

@@ -29,6 +29,7 @@ pub fn run(json: bool) -> i32 {
 /// Every check, in the order it is printed.
 pub fn checks() -> Vec<Line> {
     let mut lines = vec![settings_file(), desktop()];
+    lines.splice(0..0, config_files());
     let backend = LinuxBackend::new(None);
     lines.push(accessibility(&backend));
     lines.push(keyboard(backend.ok()));
@@ -43,6 +44,25 @@ pub fn checks() -> Vec<Line> {
 
 fn env(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|v| !v.trim().is_empty())
+}
+
+/// The settings files of `parachute config` (config.toml and secrets.toml), when present.
+fn config_files() -> Option<Line> {
+    let config = parachute_config::Config::load().ok()?;
+    if !config.paths.config.exists() && !config.paths.secrets.exists() {
+        return None;
+    }
+    let shown = config.paths.config.display();
+    let problems = config.problems();
+    Some(if problems.is_empty() {
+        Line::ok("config", format!("{shown}: no problems"))
+    } else {
+        Line::warn(
+            "config",
+            format!("{shown}: {}", problems.join("; ")),
+            "see them with: parachute config check",
+        )
+    })
 }
 
 fn settings_file() -> Line {

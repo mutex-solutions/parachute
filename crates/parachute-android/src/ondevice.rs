@@ -7,6 +7,7 @@
 use crate::{AndroidPlatform, CallError, Transport};
 use parachute_core::agent::decider::{Chain, Decider, Jev, ModelDecider};
 use parachute_core::agent::model::{Api, Fallback, HttpModel, Model, Msg, Reply, default_check_model};
+use parachute_core::agent::plan::{self, PlanApprover, PlanDecision, PlanRequest};
 use parachute_core::agent::policy::Approver;
 use parachute_core::agent::{self, Options};
 use serde_json::{Value, json};
@@ -158,6 +159,34 @@ impl<T: Transport> Approver for AskUser<T> {
     }
 }
 
+/// Puts the plan to the user in the app (host method `plan`). The app answers
+/// `{"answer":"approve"}`, `{"answer":"reject"}` or `{"said":"the user's words"}`;
+/// no answer, a lost call or a stopped run all mean no.
+struct AskPlan<T> {
+    transport: Shared<T>,
+    cancel: Arc<AtomicBool>,
+}
+
+impl<T: Transport> PlanApprover for AskPlan<T> {
+    fn review(&mut self, request: &PlanRequest) -> PlanDecision {
+        if self.cancel.load(Ordering::Relaxed) {
+            return PlanDecision::Reject;
+        }
+        let args = json!({"summary": request.plan, "question": plan::QUESTION, "round": request.round});
+        let Ok(reply) = self.transport.call("plan", args) else {
+            return PlanDecision::Reject;
+        };
+        if self.cancel.load(Ordering::Relaxed) {
+            return PlanDecision::Reject;
+        }
+        match (reply["answer"].as_str(), reply["said"].as_str()) {
+            (Some("approve"), _) => PlanDecision::Approve,
+            (None, Some(said)) => plan::interpret(said),
+            _ => PlanDecision::Reject,
+        }
+    }
+}
+
 /// A model whose call returns as soon as the run is stopped. The HTTP request itself cannot be
 /// interrupted, so it finishes on its own thread and its answer is dropped.
 pub struct Interruptible {
@@ -262,13 +291,15 @@ impl Model for Interruptible {
 }
 
 /// Runs the shared agent loop on the phone with the given model and checker.
-/// Returns `{"ok":true,"outcome":{...}}`, or `{"ok":false,"error":"..."}` when the run could not start.
+/// With `plan_always`, and for a request that says "plan first", the plan is put to the
+/// user before anything is done. Returns `{"ok":true,"outcome":{...}}`, or `{"ok":false,"error":"..."}` when the run could not start.
 pub fn run<T: Transport>(
     transport: T,
     task: &str,
     model: &dyn Model,
     decider: &mut dyn Decider,
     opts: &Options,
+    plan_always: bool,
 ) -> Value {
     let shared = Shared::new(transport);
     let mut platform = AndroidPlatform::new(shared.clone());
@@ -279,12 +310,21 @@ pub fn run<T: Transport>(
         transport: shared.clone(),
         cancel: opts.cancel.clone().unwrap_or_default(),
     };
+    let mut ask_plan = AskPlan {
+        transport: shared.clone(),
+        cancel: opts.cancel.clone().unwrap_or_default(),
+    };
     let mut progress = shared;
-    let outcome = agent::run_task(
+    let (mut outcome, report) = plan::run_task_checked(
         &mut platform,
         model,
         decider,
         &mut approver,
+        Some(plan::PlanCheck {
+            approver: &mut ask_plan,
+            always: plan_always,
+            model: None,
+        }),
         task,
         opts,
         &mut |line| {
@@ -292,8 +332,15 @@ pub fn run<T: Transport>(
             let _ = progress.call("progress", json!({"line": line}));
         },
     );
+    // A plan the user turned down is not a failure to report in the log's words.
+    if report.is_some_and(|r| !r.approved && r.why.as_deref() == Some("the plan was not approved")) {
+        outcome.summary = CANCELLED.into();
+    }
     json!({"ok": true, "outcome": outcome})
 }
+
+/// What a run says when the user said no to its plan.
+pub const CANCELLED: &str = "Cancelled. Nothing was changed.";
 
 fn http(s: &Settings, model: &str, cancel: &Arc<AtomicBool>) -> Interruptible {
     Interruptible {
@@ -348,7 +395,8 @@ pub fn run_task<T: Transport>(transport: T, request: &Value, cancel: Arc<AtomicB
         stream: request["stream"].as_bool().unwrap_or(true),
         ..Options::default()
     };
-    run(transport, &task, &model, &mut chain, &opts)
+    let plan_always = request["settings"]["plan_check"].as_bool() == Some(true);
+    run(transport, &task, &model, &mut chain, &opts, plan_always)
 }
 
 /// `{"op":"prewarm","settings":{...}}`: opens the connections the next task will use (model,
@@ -376,6 +424,23 @@ pub fn prewarm(request: &Value) -> Value {
         let _ = t.join();
     }
     json!({"ok": true, "ms": start.elapsed().as_millis() as u64})
+}
+
+/// `{"op":"turn","text":"open the calculator and compute","preset":"normal"}`: is this spoken request
+/// finished? Answers `{"ok":true,"sense":"complete"|"incomplete"|"unknown","silence_ms":..,"max_silence_ms":..}`
+/// with the same word rules and presets as the desktop, so the phone's session can wait for the rest
+/// of an unfinished sentence (for at most `max_silence_ms`) instead of running half of it.
+pub fn turn(request: &Value) -> Value {
+    use parachute_voice::semantic::{Sense, completeness};
+    use parachute_voice::turn::{Preset, TurnConfig};
+    let preset = Preset::parse(request["preset"].as_str().unwrap_or("")).unwrap_or(Preset::Normal);
+    let config = TurnConfig::preset(preset);
+    let sense = match completeness(request["text"].as_str().unwrap_or("")) {
+        Sense::Complete => "complete",
+        Sense::Incomplete => "incomplete",
+        Sense::Unknown => "unknown",
+    };
+    json!({"ok": true, "sense": sense, "preset": preset.name(), "silence_ms": config.silence_ms, "max_silence_ms": config.max_silence_ms})
 }
 
 /// `{"op":"test_model","settings":{...}}`: one tiny model call, for the settings screen's Test button.
@@ -447,6 +512,7 @@ mod tests {
             &model,
             &mut Offline,
             &Options::default(),
+            false,
         );
         assert_eq!(out["ok"], true, "{out}");
         assert_eq!(out["outcome"]["ok"], true, "{out}");
@@ -460,13 +526,88 @@ mod tests {
         assert_eq!(calls(&phone, "approve"), 0);
     }
 
+    const PLAN: &str = "I will open Display settings and switch Dark theme on.";
+
+    fn planned(answer: Value, always: bool, task: &str) -> (Fake, Value) {
+        let phone = Fake::default();
+        phone.0.borrow_mut().plan = Some(answer);
+        let model = Scripted(Mutex::new(vec![PLAN, DARK]));
+        let out = run(
+            phone.clone(),
+            task,
+            &model,
+            &mut Offline,
+            &Options::default(),
+            always,
+        );
+        (phone, out)
+    }
+
+    #[test]
+    fn with_the_plan_check_nothing_is_done_before_a_yes() {
+        let (phone, out) = planned(json!({"answer": "reject"}), true, "Turn on Dark theme");
+        assert_eq!(calls(&phone, "plan"), 1);
+        assert_eq!(out["outcome"]["ok"], false, "{out}");
+        assert_eq!(out["outcome"]["summary"], CANCELLED);
+        assert!(!phone.0.borrow().dark);
+        // No answer at all (the app timed out or was closed) is a no too.
+        let (phone, _) = planned(json!({}), true, "Turn on Dark theme");
+        assert!(!phone.0.borrow().dark);
+    }
+
+    #[test]
+    fn a_tapped_or_spoken_yes_starts_the_planned_task() {
+        let (phone, out) = planned(json!({"answer": "approve"}), true, "Turn on Dark theme");
+        assert_eq!(out["outcome"]["ok"], true, "{out}");
+        assert!(phone.0.borrow().dark);
+        let (phone, _) = planned(json!({"said": "yes, go ahead"}), true, "Turn on Dark theme");
+        assert!(phone.0.borrow().dark);
+        let shown = phone
+            .0
+            .borrow()
+            .calls
+            .iter()
+            .find(|c| c.starts_with("plan"))
+            .cloned();
+        assert!(shown.is_some_and(|c| c.contains(PLAN)));
+    }
+
+    #[test]
+    fn plan_first_in_the_request_asks_even_when_the_setting_is_off() {
+        let (phone, _) = planned(
+            json!({"answer": "reject"}),
+            false,
+            "Plan first: turn on Dark theme",
+        );
+        assert_eq!(calls(&phone, "plan"), 1);
+        assert!(!phone.0.borrow().dark);
+    }
+
+    #[test]
+    fn an_unfinished_request_is_told_from_a_finished_one() {
+        let judge = |text: &str| turn(&json!({"text": text, "preset": "normal"}));
+        let half = judge("open the calculator and");
+        assert_eq!(half["sense"], "incomplete", "{half}");
+        assert_eq!(half["max_silence_ms"], 1600);
+        assert_ne!(judge("turn on dark theme")["sense"], "incomplete");
+        // An unknown preset name is the normal one, not an error.
+        assert_eq!(turn(&json!({"text": "hi", "preset": "?"}))["preset"], "normal");
+    }
+
     #[test]
     fn a_risky_tap_asks_the_user_and_is_not_made_without_a_yes() {
         for approved in [false, true] {
             let phone = Fake::default();
             phone.0.borrow_mut().approve = approved;
             let model = Scripted(Mutex::new(vec![CALL]));
-            let out = run(phone.clone(), "Call", &model, &mut Offline, &Options::default());
+            let out = run(
+                phone.clone(),
+                "Call",
+                &model,
+                &mut Offline,
+                &Options::default(),
+                false,
+            );
             assert_eq!(calls(&phone, "approve"), 1);
             assert_eq!(calls(&phone, "click"), usize::from(approved));
             assert_eq!(out["outcome"]["ok"], approved, "{out}");
@@ -482,7 +623,14 @@ mod tests {
             cancel: Some(cancel),
             ..Options::default()
         };
-        let out = run(phone.clone(), "Turn on Dark theme", &model, &mut Offline, &opts);
+        let out = run(
+            phone.clone(),
+            "Turn on Dark theme",
+            &model,
+            &mut Offline,
+            &opts,
+            false,
+        );
         assert_eq!(out["outcome"]["summary"], agent::STOPPED);
         assert_eq!(out["outcome"]["ok"], false);
         assert_eq!(calls(&phone, "click"), 0);

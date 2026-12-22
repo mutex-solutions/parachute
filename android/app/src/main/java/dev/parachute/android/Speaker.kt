@@ -26,8 +26,26 @@ object Speaker {
     private val started = ConcurrentHashMap<String, (Long) -> Unit>()
     private val utterance = AtomicInteger()
 
+    /** The id of the newest system utterance; an older one ending must not clear [speaking]. */
+    @Volatile private var current: String? = null
+
     /** Bumped by every [say] and [stop]; a stream that sees another number stops playing. */
     private val turn = AtomicInteger()
+
+    /** The line being spoken now, or null. The assistant session uses it for barge-in and to ignore its own echo. */
+    @Volatile var speaking: String? = null
+        private set
+
+    /** The last line spoken and when it ended (uptime ms), for the echo check just after it. */
+    @Volatile var lastSaid: String = ""
+        private set
+    @Volatile var lastSaidEndedAt: Long = 0
+        private set
+
+    private fun ended(text: String) {
+        if (speaking == text) speaking = null
+        lastSaidEndedAt = SystemClock.uptimeMillis()
+    }
 
     /** Starts the phone's speech engine ahead of the first line, so that line does not wait for it. */
     @Synchronized
@@ -39,6 +57,8 @@ object Speaker {
     fun say(context: Context, text: String, settings: AppSettings, onFirstAudio: (Long) -> Unit = {}) {
         val mine = turn.incrementAndGet()
         synchronized(this) { tts?.stop() }
+        speaking = text
+        lastSaid = text
         if (settings.elevenKey.isBlank()) {
             system(context, text, onFirstAudio)
             return
@@ -46,6 +66,7 @@ object Speaker {
         thread(name = "parachute-speak") {
             try {
                 stream(settings, text, mine, onFirstAudio)
+                if (turn.get() == mine) ended(text)
             } catch (e: Exception) {
                 Log.w(TAG, "ElevenLabs speech failed (${e.javaClass.simpleName}); using the phone's voice")
                 if (turn.get() == mine) system(context, text, onFirstAudio)
@@ -55,6 +76,7 @@ object Speaker {
 
     fun stop() {
         turn.incrementAndGet()
+        speaking?.let { ended(it) }
         synchronized(this) {
             pending = null
             tts?.stop()
@@ -111,6 +133,7 @@ object Speaker {
         }
         val id = "parachute-${utterance.incrementAndGet()}"
         started[id] = onFirstAudio
+        current = id
         engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, id)
     }
 
@@ -122,6 +145,7 @@ object Speaker {
             engine.shutdown()
             tts = null
             pending = null
+            speaking = null
             return
         }
         ready = true
@@ -129,14 +153,15 @@ object Speaker {
             override fun onStart(utteranceId: String?) {
                 started.remove(utteranceId)?.invoke(SystemClock.uptimeMillis())
             }
-            override fun onDone(utteranceId: String?) { started.remove(utteranceId) }
+            override fun onDone(utteranceId: String?) { started.remove(utteranceId); if (utteranceId == current) speaking?.let { ended(it) } }
             @Deprecated("Deprecated in Java")
-            override fun onError(utteranceId: String?) { started.remove(utteranceId) }
+            override fun onError(utteranceId: String?) { started.remove(utteranceId); if (utteranceId == current) speaking?.let { ended(it) } }
         })
         pending?.let { (text, cb) ->
             pending = null
             val id = "parachute-${utterance.incrementAndGet()}"
             started[id] = cb
+            current = id
             engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, id)
         }
     }

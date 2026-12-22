@@ -83,7 +83,7 @@ class FileSource(file: File) : PcmSource {
 class Utterance(val wav: ByteArray, val lastVoiceAt: Long, val endpointAt: Long)
 
 /** Records one utterance and finds its end by loudness. Blocking; run it on a worker thread. */
-class Capture(private val source: PcmSource) {
+class Capture(private val source: PcmSource, private val endSilenceMs: Int = END_SILENCE_MS) {
     @Volatile private var active = true
 
     /** Ends the recording now; what was heard so far is the utterance. */
@@ -135,7 +135,7 @@ class Capture(private val source: PcmSource) {
                 preRoll.addLast(bytes)
                 if (preRoll.size > PREROLL_MS / FRAME_MS) preRoll.removeFirst()
             }
-            if ((speechStarted && silenceMs >= END_SILENCE_MS) || elapsedMs >= MAX_MS || (!speechStarted && elapsedMs >= NO_SPEECH_MS)) break
+            if ((speechStarted && silenceMs >= endSilenceMs) || elapsedMs >= MAX_MS || (!speechStarted && elapsedMs >= NO_SPEECH_MS)) break
         }
         // Too little real speech is noise; a transcriber invents words for it.
         if (!speechStarted || loudFrames < MIN_SPEECH_MS / FRAME_MS) return null

@@ -10,6 +10,7 @@ mod envfile;
 mod listen;
 mod mcp;
 mod report;
+mod shell;
 mod stoppable;
 mod ui;
 
@@ -62,7 +63,7 @@ enum Cmd {
         /// Approve risky actions (buy, send, delete...) without asking
         #[arg(long)]
         yes: bool,
-        #[arg(long, default_value_t = 12)]
+        #[arg(long, env = "PARACHUTE_MAX_TURNS", default_value_t = 12)]
         max_turns: u32,
         /// Print the view the model sees each turn
         #[arg(short, long)]
@@ -130,7 +131,7 @@ enum Cmd {
         /// Approve risky actions (buy, send, delete...) without asking
         #[arg(long)]
         yes: bool,
-        #[arg(long, default_value_t = 12)]
+        #[arg(long, env = "PARACHUTE_MAX_TURNS", default_value_t = 12)]
         max_turns: u32,
         /// Print the view the model sees each turn
         #[arg(short, long)]
@@ -170,6 +171,9 @@ enum Cmd {
         #[arg(long)]
         key: bool,
     },
+    /// Settings, the bar item, its menu and desktop setup
+    #[command(flatten)]
+    Shell(shell::ShellCmd),
     /// Check this desktop: accessibility, keyboard, tmux, browser, microphone, model and
     /// speech settings. Calls no model. Exits non-zero when a check fails
     Doctor {
@@ -197,9 +201,15 @@ enum Cmd {
 }
 
 fn main() -> Result<()> {
-    // Settings from ~/.config/parachute/env, unless the environment already has them.
+    // The settings files become environment variables first: everything below reads those.
+    shell::apply_config_env();
+    // Older setups: ~/.config/parachute/env fills in whatever is still unset.
     envfile::load();
     let cli = Cli::parse();
+    let cli = match cli.cmd {
+        Cmd::Shell(cmd) => return shell::run(cmd),
+        _ => cli,
+    };
     match &cli.cmd {
         Cmd::Overlay {
             demo,
@@ -359,7 +369,8 @@ fn main() -> Result<()> {
         | Cmd::Assistant { .. }
         | Cmd::Stop { .. }
         | Cmd::Doctor { .. }
-        | Cmd::Demo { .. } => {
+        | Cmd::Demo { .. }
+        | Cmd::Shell(_) => {
             unreachable!("handled above")
         }
     }
@@ -669,7 +680,8 @@ fn android(cmd: Cmd, serial: Option<&str>) -> Result<()> {
         | Cmd::Assistant { .. }
         | Cmd::Stop { .. }
         | Cmd::Doctor { .. }
-        | Cmd::Demo { .. } => {
+        | Cmd::Demo { .. }
+        | Cmd::Shell(_) => {
             unreachable!("handled in main")
         }
     }

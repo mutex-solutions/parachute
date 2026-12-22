@@ -22,8 +22,15 @@ sealed class UiState {
     data class Plan(val summary: String) : UiState()
     /** The agent is in charge: [title] of the task, current [step], steps done, start time (uptime ms). Glow on. */
     data class Working(val title: String, val step: String, val stepsDone: Int, val startedAt: Long) : UiState()
-    /** A risky step waits for approval; no answer by [deadlineAt] (uptime ms) means no. */
-    data class Approval(val id: Long, val action: String, val deadlineAt: Long) : UiState()
+    /**
+     * A risky step waits for approval; no answer by [deadlineAt] (uptime ms) means no. When known: [subject] is the
+     * thing the step acts on ("1m Timer"), [detail] more about it, [app] the app's name, and [target] the control on
+     * screen (pixels: left, top, right, bottom) for the outline.
+     */
+    data class Approval(
+        val id: Long, val action: String, val deadlineAt: Long,
+        val subject: String = "", val detail: String = "", val app: String = "", val target: List<Int>? = null,
+    ) : UiState()
     /** The agent is about to act at this screen rectangle (pixels), for the tap mark. Transient. */
     data class ActingAt(val left: Int, val top: Int, val right: Int, val bottom: Int) : UiState()
     /** The run ended: [ok], the [result] to show (also spoken). */

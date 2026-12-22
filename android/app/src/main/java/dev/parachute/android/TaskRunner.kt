@@ -7,7 +7,12 @@ import android.os.SystemClock
 import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
+import dev.parachute.android.ui.UiAction
+import dev.parachute.android.ui.UiBus
+import dev.parachute.android.ui.UiState
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.CopyOnWriteArraySet
 import kotlin.concurrent.thread
 
@@ -23,7 +28,8 @@ data class VoiceTiming(
 
 /**
  * Runs one task at a time through the Rust core on a worker thread, and tells the UI, the notification and the
- * overlay what happens. It lives as long as the process, so a run survives the activity going to the back.
+ * pill (through [UiBus]: Working, Approval, Done, Error) what happens. The pill's Stop and its approval answers
+ * come back the same way. It lives as long as the process, so a run survives the activity going to the back.
  */
 object TaskRunner {
     interface Listener {
@@ -44,6 +50,111 @@ object TaskRunner {
 
     @Volatile private var runningId = 0L
     @Volatile private var stopped = false
+
+    /** What the pill says after the user's Stop (the pill draws this one without a warning sign). */
+    private const val STOPPED = "Stopped."
+
+    /** How long a risky step waits for the user's answer on the pill. No answer means no. */
+    private const val APPROVAL_MS = 20_000L
+    private const val MAX_STEP = 30
+
+    /** "Delete" -> "deleted", for saying what did not happen to the thing when a risky step is refused. */
+    private val PAST = mapOf(
+        "delete" to "deleted", "remove" to "removed", "send" to "sent", "erase" to "erased", "clear" to "cleared",
+        "reset" to "reset", "uninstall" to "uninstalled", "pay" to "paid", "buy" to "bought", "order" to "ordered",
+        "post" to "posted", "publish" to "published", "submit" to "submitted", "share" to "shared", "call" to "called",
+        "book" to "booked", "install" to "installed", "discard" to "discarded", "archive" to "archived",
+        "block" to "blocked", "cancel" to "cancelled", "sign out" to "signed out", "log out" to "logged out",
+    )
+
+    private fun same(a: String, b: String) = a.trim().trimEnd('.').equals(b.trim().trimEnd('.'), ignoreCase = true)
+
+    /** What the pill shows while the task runs. */
+    @Volatile private var title = ""
+    @Volatile private var step = ""
+    /** The model's own sentence for the segment it is on (not shown; a result that only repeats it is not a result). */
+    @Volatile private var lastPlan = ""
+    @Volatile private var stepsDone = 0
+    @Volatile private var startedAt = 0L
+
+    /** The question the pill is showing; [Pending.answer] is called once, by the tap, Stop or the time-out. */
+    private class Pending(val id: Long) {
+        val latch = CountDownLatch(1)
+        @Volatile var allowed = false
+        fun answer(yes: Boolean) { if (latch.count > 0) { allowed = yes; latch.countDown() } }
+    }
+    @Volatile private var pending: Pending? = null
+    /** Why the last risky step of this task did not happen, in the pill's words; null when none was refused. */
+    @Volatile private var refusal: String? = null
+    private var nextApproval = 1L
+    @Volatile private var wired = false
+
+    /**
+     * Listens to the pill's buttons: Stop stops the task, an approval answer goes to the waiting step. Dismiss
+     * also stops a running task and hides the pill (the assistant session may do more with it). Idempotent.
+     */
+    @Synchronized
+    fun wireUi() {
+        if (wired) return
+        wired = true
+        UiBus.addActionListener { action ->
+            when (action) {
+                is UiAction.Stop -> stop()
+                is UiAction.Answer -> pending?.takeIf { it.id == action.approvalId }?.answer(action.allow)
+                is UiAction.Dismiss -> { stop(); UiBus.publish(UiState.Hidden) }
+                else -> Unit
+            }
+        }
+    }
+
+    private fun publishWorking() {
+        if (running && !stopped) UiBus.publish(UiState.Working(title, step, stepsDone, startedAt))
+    }
+
+    /**
+     * Turns a progress line of the core into what the pill shows: what the agent is doing now, as a short "-ing"
+     * phrase built from the step it ran (never from the model's own sentence), and how many steps are done.
+     */
+    private fun follow(line: String) {
+        val t = line.trim()
+        when {
+            t.startsWith("segment ") -> { lastPlan = t.substringAfter(": ", t).replace(Regex("\\s*\\(\\d+ ms model[^)]*\\)$"), ""); return }
+            t.startsWith("-> ") -> if (t.contains("FAILED")) step = "Trying another way" else return
+            t.startsWith("check") -> step = "Checking the result"
+            line.startsWith("  ") && t.contains(" ok") -> { stepsDone += 1; phrase(t.substringBefore(" ok"))?.let { step = it } }
+            else -> return
+        }
+        publishWorking()
+    }
+
+    /** "click #35 text \"Display & touch\"" -> Tapping “Display & touch”. Null for steps with nothing to say. */
+    private fun phrase(did: String): String? {
+        val verb = did.substringBefore(' ')
+        val rest = did.substringAfter(' ', "").trim()
+        val named = Regex("\"([^\"]+)\"").find(rest)?.groupValues?.get(1)?.trim()
+        fun on(word: String) = if (named.isNullOrEmpty()) word else "$word “$named”"
+        val text = when (verb) {
+            "open", "switch" -> if (rest.isEmpty()) "Opening the app" else "Opening $rest"
+            "click" -> on("Tapping")
+            "longclick" -> on("Holding")
+            "set_value", "type" -> if (named.isNullOrEmpty()) "Typing" else "Typing in “$named”"
+            "focus" -> on("Selecting")
+            "scroll", "scrollforward", "scrollbackward" -> "Scrolling"
+            "key" -> when (rest.lowercase()) {
+                "pagedown" -> "Scrolling down"
+                "pageup" -> "Scrolling up"
+                "pageleft", "pageright" -> "Scrolling sideways"
+                "enter" -> "Confirming"
+                "recents" -> "Looking at open apps"
+                "notifications" -> "Opening notifications"
+                "back", "escape" -> "Going back"
+                "home" -> "Going to the home screen"
+                else -> "Pressing $rest"
+            }
+            else -> return null
+        }
+        return if (text.length <= MAX_STEP) text else text.take(MAX_STEP - 1).trimEnd() + "…" + (if (text.endsWith("”")) "”" else "")
+    }
 
     val running: Boolean get() = runningId != 0L
 
@@ -90,8 +201,10 @@ object TaskRunner {
                 "Turn on Parachute's accessibility service first."
             else -> null
         }
+        wireUi()
         if (problem != null) {
             line(problem)
+            if (UiBus.current !is UiState.Hidden) UiBus.publish(UiState.Error(problem))
             return false
         }
         val id = nextId++
@@ -101,7 +214,13 @@ object TaskRunner {
         line("task: $task")
         each { it.onRunning(true) }
         AgentService.start(app)
-        main.post { Overlay.showStop { stop() } }
+        title = task.trim().replaceFirstChar { it.uppercase() }.take(80)
+        step = ""
+        lastPlan = ""
+        stepsDone = 0
+        refusal = null
+        startedAt = startAt
+        publishWorking()
         var ackAt = 0L
         if (settings.speak) Speaker.say(app, ACK, settings) { ackAt = it }
         thread(name = "parachute-task") {
@@ -126,7 +245,7 @@ object TaskRunner {
         line("stopping…")
         Core.nativeCancel(id)
         Speaker.stop()
-        main.post { Overlay.cancelAsk() }
+        pending?.answer(false)
     }
 
     private fun finish(
@@ -143,14 +262,35 @@ object TaskRunner {
             else -> "I could not finish. ${summary.take(160)}"
         }
         line(if (ok) "DONE: $summary" else if (stopped) "STOPPED" else "NOT DONE: $summary")
-        main.post { Overlay.hide() }
         AgentService.finish(app, spoken)
         runningId = 0L
+        // The pill: unless the user closed it meanwhile, it stays up with the result (Stop goes back to waiting).
+        if (UiBus.current !is UiState.Hidden) {
+            UiBus.publish(
+                when {
+                    stopped -> UiState.Done(false, STOPPED)
+                    outcome == null -> UiState.Error(summary.take(200))
+                    !ok && refusal != null && summary.contains("did not approve") -> UiState.Done(false, "Not done. $refusal")
+                    // The core's summary is often just the last plan sentence again; then the result is "Done" and the task.
+                    ok && same(summary, lastPlan) -> UiState.Done(true, "Done. ${title.take(120)}")
+                    else -> UiState.Done(ok, summary.take(240))
+                }.also { shown ->
+                    // A good result stays long enough to read, then the pill goes back to waiting; a failure stays
+                    // until the user closes it or asks for something else.
+                    val stay = when {
+                        stopped -> 2_500L
+                        shown is UiState.Done && ok -> (4_000L + 40L * summary.take(240).length).coerceAtMost(10_000L)
+                        else -> 0L
+                    }
+                    if (stay > 0) main.postDelayed({ if (UiBus.current === shown) UiBus.publish(UiState.Idle) }, stay)
+                },
+            )
+        }
         each { it.onRunning(false) }
 
         val timing = timing(outcome, voice, startAt, endAt, firstActionAt)
         val result = JSONObject().put("task", task).put("ok", ok).put("stopped", stopped).put("summary", summary)
-            .put("model", settings.model).put("timing", timing)
+            .put("model", settings.model).put("timing", timing).put("at", System.currentTimeMillis())
         outcome?.let { result.put("outcome", it) }
         var reported = false
         fun report(resultAudioAt: Long) {
@@ -223,21 +363,67 @@ object TaskRunner {
 
         override fun call(method: String, argsJson: String): String = when (method) {
             "progress" -> {
-                line(JSONObject(argsJson).optString("line"))
+                val text = JSONObject(argsJson).optString("line")
+                line(text)
+                follow(text)
                 OK
             }
             "approve" -> {
                 val what = JSONObject(argsJson).optString("what")
                 line("asking you: $what")
-                val yes = Overlay.askBlocking(what)
+                val yes = ask(what)
                 line(if (yes) "you allowed: $what" else "you did not allow: $what")
                 JSONObject().put("ok", true).put("result", JSONObject().put("approved", yes)).toString()
             }
+            // Plan-check mode: the plan goes on the pill and waits for yes or no (assist/PlanCheck.kt).
+            "plan" -> dev.parachute.android.assist.PlanCheck.host(argsJson)
             else -> {
                 if (firstActionAt == 0L && method in ACTIONS) firstActionAt = SystemClock.uptimeMillis()
+                // The pill names the step before the input goes out, so the words never trail the screen.
+                if (method in ACTIONS) AndroidHost.shared.describe(method, argsJson)?.let { phrase(it.trim()) }?.let {
+                    if (it != step) { step = it; publishWorking() }
+                }
                 AndroidHost.shared.call(method, argsJson)
             }
         }
+
+        /**
+         * Shows the question on the pill and waits for the tap. No overlay to show it on, no answer within
+         * [APPROVAL_MS], or Stop all mean no: a risky step is never approved by default.
+         */
+        private fun ask(what: String): Boolean {
+            if (com.phoneuse.service.PhoneUseAccessibilityService.instance == null || stopped) return false
+            val p = Pending(synchronized(TaskRunner) { nextApproval++ })
+            pending = p
+            // The question names the thing, not only the button: what the control belongs to on the screen just read.
+            val label = control(what)
+            val about = label?.let { AndroidHost.shared.subject(it) }
+            UiBus.publish(
+                UiState.Approval(
+                    p.id, what, SystemClock.uptimeMillis() + APPROVAL_MS, about?.name.orEmpty(), about?.detail.orEmpty(), about?.app.orEmpty(),
+                    about?.bounds?.takeIf { !it.isEmpty }?.let { listOf(it.left, it.top, it.right, it.bottom) },
+                ),
+            )
+            val answered = p.latch.await(APPROVAL_MS, TimeUnit.MILLISECONDS)
+            p.answer(false)
+            if (!p.allowed && !stopped) {
+                val why = if (answered) "You said no" else "No answer"
+                val done = label?.let { PAST[it.lowercase()] }
+                refusal = when {
+                    done != null && !about?.name.isNullOrEmpty() -> "$why, so “${about?.name?.take(24)}” was not $done."
+                    label != null -> "$why, so I didn’t tap “$label”."
+                    else -> "$why, so I left it alone."
+                }
+            }
+
+            pending = null
+            publishWorking()
+            return p.allowed
+        }
+
+        /** The control's name in the core's question (`click "Delete"`), or null for any other question. */
+        private fun control(what: String): String? =
+            Regex("^click \"(.{1,24})\"$").find(what.trim())?.groupValues?.get(1)
 
         private companion object {
             const val OK = """{"ok":true,"result":{}}"""

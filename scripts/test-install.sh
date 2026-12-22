@@ -33,7 +33,15 @@ run "$BIN/parachute" --version | grep -q "^parachute $("$ROOT/scripts/version.sh
 [ "$(stat -c %a "$ENV")" = 600 ] || fail "settings file is not 0600"
 [ "$(stat -c %a "$BIN/parachute-listen")" = 700 ] || fail "wrapper is not 0700"
 grep -q 'parachute doctor' "$WORK/log1" || fail "doctor did not run"
-pass "fresh install"
+# The Settings window comes along when the tarball carries it.
+if tar -tzf "$WORK"/release/parachute-*-linux.tar.gz | grep -q '/parachute-settings$'; then
+  [ -x "$BIN/parachute-settings" ] || fail "the tarball has parachute-settings, the install does not"
+  HAS_SETTINGS=1
+else
+  [ ! -e "$BIN/parachute-settings" ] || fail "parachute-settings came from nowhere"
+  HAS_SETTINGS=0
+fi
+pass "fresh install (Settings window in the tarball: $HAS_SETTINGS)"
 
 # 2. The settings file is read, and the environment wins over it.
 printf 'PARACHUTE_API=openai\nPARACHUTE_API_KEY=from-file\nPARACHUTE_MODEL=file-model\nPARACHUTE_BASE_URL=http://127.0.0.1:9\n' >> "$ENV"
@@ -81,6 +89,7 @@ grep -q '^o.bind("SUPER + X", "x", "true")$' "$L" || fail "uninstall damaged the
 cmp -s "$WORK/bindings.before" "$L" || { diff "$WORK/bindings.before" "$L"; fail "bindings.lua is not byte-for-byte what it was"; }
 [ ! -e "$L.bak.parachute" ] || fail "the backup file was left behind"
 [ -f "$ENV" ] || fail "uninstall removed the settings without --purge"
+[ ! -e "$BIN/parachute-settings" ] || fail "uninstall left parachute-settings behind"
 pass "uninstall"
 
 # 7. Plain Hyprland (hyprlang), then uninstall --purge.
