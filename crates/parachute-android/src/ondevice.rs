@@ -333,7 +333,7 @@ pub fn run<T: Transport>(
         },
     );
     // A plan the user turned down is not a failure to report in the log's words.
-    if report.is_some_and(|r| !r.approved && r.why.is_none()) {
+    if report.is_some_and(|r| !r.approved && r.why.as_deref() == Some("the plan was not approved")) {
         outcome.summary = CANCELLED.into();
     }
     json!({"ok": true, "outcome": outcome})
