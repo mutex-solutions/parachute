@@ -502,9 +502,13 @@ pub fn bindings_lua(toggle: &str, hold: &str, exe: &str) -> String {
             q(hold.trim())
         ));
     }
+    // Omarchy writes one rule per effect (default/hypr/apps/system.lua).
     out.push_str(
         "-- Parachute's Settings window floats, centred.\n\
-         if o.window then\n  pcall(o.window, \"dev.parachute.Settings\", { float = true, center = true, size = \"920 680\" })\nend\n",
+         if o.window then\n  \
+         o.window(\"^dev\\\\.parachute\\\\.Settings$\", { float = true })\n  \
+         o.window(\"^dev\\\\.parachute\\\\.Settings$\", { center = true })\n  \
+         o.window(\"^dev\\\\.parachute\\\\.Settings$\", { size = { 940, 690 } })\nend\n",
     );
     out
 }
@@ -533,7 +537,9 @@ pub fn bindings_conf(toggle: &str, hold: &str, exe: &str) -> String {
              bindrd = {mods}, {key}, Parachute: run what was said, exec, {exe} listen --stop\n"
         ));
     }
-    out.push_str("windowrule = float on, center on, size 920 680, match:class dev.parachute.Settings\n");
+    out.push_str(
+        "windowrule = float on, center on, size 940 690, match:class ^dev\\.parachute\\.Settings$\n",
+    );
     out
 }
 

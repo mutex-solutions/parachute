@@ -145,7 +145,7 @@ mod tests {
         let v: serde_json::Value = serde_json::from_str(&line(&s, Format::Json, None)).unwrap();
         assert_eq!(v["text"], GLYPH);
         assert!(v["color"].as_str().unwrap().starts_with('#'));
-        assert_eq!(v["smoke"].as_array().unwrap().len(), 3);
+        assert_eq!(v["smoke"].as_array().unwrap().len(), 4);
         assert_eq!(line(&s, Format::Plain, None), "error");
     }
 }

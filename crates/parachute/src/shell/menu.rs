@@ -48,15 +48,24 @@ fn me() -> Command {
 
 /// Show the menu and return the chosen action. `None`: dismissed.
 fn pick() -> Result<Option<Action>> {
-    let by_label = |label: &str| {
-        let label = label.trim();
-        ROWS.iter().find(|r| label.ends_with(r.1)).map(|r| r.2)
+    let by_label = |label: &str| ROWS.iter().find(|r| label.contains(r.1)).map(|r| r.2);
+    // The keys, as a hint beside the rows they belong to.
+    let toggle = parachute_config::Config::load()
+        .map(|c| c.get("keys.toggle"))
+        .unwrap_or_default();
+    let hint = |a: Action| match a {
+        Action::Talk => toggle.as_str(),
+        Action::Stop => "Esc",
+        _ => "",
     };
     if on_path("omarchy-menu-select") {
         let mut cmd = Command::new("omarchy-menu-select");
         cmd.arg("Parachute");
-        for (glyph, label, _) in ROWS {
-            cmd.arg(format!("{glyph}\t{label}"));
+        for (glyph, label, action) in ROWS {
+            match hint(*action) {
+                "" => cmd.arg(format!("{glyph}\t{label}")),
+                h => cmd.arg(format!("{glyph}\t{label}\t{h}")),
+            };
         }
         let out = cmd
             .args(["--", "--width", "300"])

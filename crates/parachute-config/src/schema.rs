@@ -314,15 +314,6 @@ pub const KEYS: &[Key] = &[
         "Say and show what Parachute is about to do and wait for your yes before it acts.",
         "true",
     ),
-    k(
-        "assistant.launch",
-        Kind::Text,
-        "",
-        Some("PARACHUTE_LAUNCH_OVERRIDES"),
-        "Launch overrides",
-        "Which app to open for a name, as `name=desktop-id` pairs separated by commas. The name is what you say (\"browser\"), the id is a desktop entry.",
-        "browser=chromium,editor=org.gnome.TextEditor",
-    ),
     // --- voice
     k(
         "voice.stt",
@@ -520,6 +511,15 @@ pub const KEYS: &[Key] = &[
         "Reduce motion",
         "`on`: still gradients and no screen glow animation. `auto`: follow the desktop's setting.",
         "on",
+    ),
+    k(
+        "look.shape",
+        Kind::Choice(&["pill", "theme"]),
+        "pill",
+        Some("PARACHUTE_SHAPE"),
+        "Shape",
+        "`pill`: fully round ends. `theme`: the corner rounding of your Hyprland windows.",
+        "theme",
     ),
     // --- keys
     k(

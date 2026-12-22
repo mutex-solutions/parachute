@@ -19,6 +19,8 @@ pub struct Paths {
     pub secrets: PathBuf,
     /// The env file of the older setup: `KEY=value` lines a wrapper script sourced.
     pub legacy_env: PathBuf,
+    /// Launch overrides: which command opens an app (see [`crate::launch`]).
+    pub launch: PathBuf,
 }
 
 impl Paths {
@@ -29,6 +31,7 @@ impl Paths {
             config: dir.join("config.toml"),
             secrets: dir.join("secrets.toml"),
             legacy_env: dir.join("env"),
+            launch: dir.join("launch.json"),
             dir,
         }
     }

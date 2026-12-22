@@ -8,8 +8,10 @@
 //! - [`schema`]: every key, its type, default, valid values and environment variable.
 //! - [`store`]: load, validate, edit (keeping comments) and save; the environment the
 //!   files stand for.
+//! - [`launch`]: `launch.json`, the launch overrides.
 //! - [`theme`]: the current Omarchy theme, for a native look.
 
+pub mod launch;
 pub mod legacy;
 pub mod schema;
 pub mod store;
