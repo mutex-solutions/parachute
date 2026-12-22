@@ -118,6 +118,7 @@ pub fn pages() -> Vec<Page> {
                 "",
                 &[
                     "assistant.plan_check",
+                    "model.plan_model",
                     "model.max_turns",
                     "model.stream",
                     "model.prewarm",

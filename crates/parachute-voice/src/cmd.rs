@@ -18,6 +18,7 @@ use std::io::{Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 /// Quote `s` for `sh`: wrapped in single quotes, with every `'` written as `'\''`.
@@ -162,7 +163,10 @@ impl Stt for CommandStt {
             .mode(0o700)
             .create(&dir)
             .with_context(|| format!("cannot create {}", dir.display()))?;
-        let file = dir.join(format!("say-{}-{}.wav", std::process::id(), samples.len()));
+        // Several recordings can be with the tool at once.
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let file = dir.join(format!("say-{}-{n}.wav", std::process::id()));
         std::fs::OpenOptions::new()
             .write(true)
             .create(true)

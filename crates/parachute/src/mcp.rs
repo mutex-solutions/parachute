@@ -11,10 +11,12 @@ use parachute_core::{Program, Session, view};
 use parachute_linux::LinuxBackend;
 use rmcp::handler::server::{router::tool::ToolRouter, wrapper::Parameters};
 use rmcp::model::{CallToolResult, ContentBlock, ServerCapabilities, ServerConfig};
-use rmcp::{ServerHandler, ServiceExt, tool, tool_handler, tool_router};
+use rmcp::service::RequestContext;
+use rmcp::{RoleServer, ServerHandler, ServiceExt, tool, tool_handler, tool_router};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Run the server on stdin/stdout until the client hangs up.
 pub fn serve(platform: Target, serial: Option<String>, yes: bool) -> Result<()> {
@@ -61,7 +63,7 @@ pub struct RunProgramArgs {
 pub struct RunTaskArgs {
     /// The task in plain words, e.g. "Open the Files app and go to Downloads".
     pub task: String,
-    /// Maximum model turns (default 12).
+    /// Maximum model turns (default: model.max_turns of the settings, else 12).
     pub max_turns: Option<u32>,
     /// "linux" or "android". Default: the server's --platform.
     pub platform: Option<PlatformArg>,
@@ -97,18 +99,28 @@ impl Server {
     /// Read the screen: the active window (or one app's window) as Parachute's model sees it,
     /// with node ids, followed by the other open windows.
     #[tool]
-    async fn observe(&self, Parameters(a): Parameters<ObserveArgs>) -> CallToolResult {
+    async fn observe(
+        &self,
+        Parameters(a): Parameters<ObserveArgs>,
+        cx: RequestContext<RoleServer>,
+    ) -> CallToolResult {
         let (target, serial) = self.target(a.platform);
         let limit = a.limit.unwrap_or(400);
-        self.blocking(move || observe(target, serial.as_deref(), a.app, limit))
-            .await
+        self.blocking(cx.ct.cancelled(), move |_| {
+            observe(target, serial.as_deref(), a.app, limit)
+        })
+        .await
     }
 
     /// List the open windows (Linux) or the launchable apps (Android).
     #[tool]
-    async fn windows(&self, Parameters(a): Parameters<WindowsArgs>) -> CallToolResult {
+    async fn windows(
+        &self,
+        Parameters(a): Parameters<WindowsArgs>,
+        cx: RequestContext<RoleServer>,
+    ) -> CallToolResult {
         let (target, serial) = self.target(a.platform);
-        self.blocking(move || match target {
+        self.blocking(cx.ct.cancelled(), move |_| match target {
             Target::Linux => linux_windows().map(Report::from),
             Target::Android => Ok(android_apps(&android(serial.as_deref())?).into()),
         })
@@ -120,18 +132,23 @@ impl Server {
     /// report with the effects delivered. Risky steps (buy, send, delete...) are refused
     /// unless the server was started with --yes.
     #[tool]
-    async fn run_program(&self, Parameters(a): Parameters<RunProgramArgs>) -> CallToolResult {
+    async fn run_program(
+        &self,
+        Parameters(a): Parameters<RunProgramArgs>,
+        cx: RequestContext<RoleServer>,
+    ) -> CallToolResult {
         let (target, serial) = self.target(a.platform);
         let yes = self.yes;
         let src = match a.program {
             serde_json::Value::String(s) => s,
             other => other.to_string(),
         };
-        self.blocking(move || {
+        self.blocking(cx.ct.cancelled(), move |cancel| {
+            let _outside_stop = crate::runs::stoppable(cancel.clone());
             let program = Program::parse(&src).map_err(|e| anyhow::anyhow!("invalid program: {e}"))?;
             match target {
-                Target::Linux => run_program(&mut LinuxBackend::new(None)?, &program, yes),
-                Target::Android => run_program(&mut android(serial.as_deref())?, &program, yes),
+                Target::Linux => run_program(&mut LinuxBackend::new(None)?, &program, yes, &cancel),
+                Target::Android => run_program(&mut android(serial.as_deref())?, &program, yes, &cancel),
             }
         })
         .await
@@ -141,13 +158,21 @@ impl Server {
     /// using the model set by PARACHUTE_* environment variables. Risky actions are refused
     /// unless the server was started with --yes.
     #[tool]
-    async fn run_task(&self, Parameters(a): Parameters<RunTaskArgs>) -> CallToolResult {
+    async fn run_task(
+        &self,
+        Parameters(a): Parameters<RunTaskArgs>,
+        cx: RequestContext<RoleServer>,
+    ) -> CallToolResult {
         let (target, serial) = self.target(a.platform);
         let yes = self.yes;
-        let max_turns = a.max_turns.unwrap_or(12);
-        self.blocking(move || match target {
-            Target::Linux => run_task(&mut LinuxBackend::new(None)?, &a.task, max_turns, yes),
-            Target::Android => run_task(&mut android(serial.as_deref())?, &a.task, max_turns, yes),
+        self.blocking(cx.ct.cancelled(), move |cancel| {
+            let max_turns = crate::turns(a.max_turns)?;
+            match target {
+                Target::Linux => run_task(&mut LinuxBackend::new(None)?, &a.task, max_turns, yes, cancel),
+                Target::Android => {
+                    run_task(&mut android(serial.as_deref())?, &a.task, max_turns, yes, cancel)
+                }
+            }
         })
         .await
     }
@@ -179,26 +204,45 @@ impl Server {
         (t, self.serial.clone())
     }
 
-    /// Run blocking platform work on its own thread, one call at a time.
-    async fn blocking<F>(&self, work: F) -> CallToolResult
+    /// Run blocking platform work on its own thread, one call at a time. When the client
+    /// cancels the request (`cancelled` ends), the flag `work` gets is set.
+    async fn blocking<F>(&self, cancelled: impl Future<Output = ()>, work: F) -> CallToolResult
     where
-        F: FnOnce() -> Result<Report> + Send + 'static,
+        F: FnOnce(Arc<AtomicBool>) -> Result<Report> + Send + 'static,
     {
-        let _turn = self.busy.lock().await;
-        let (tx, rx) = tokio::sync::oneshot::channel();
+        tokio::pin!(cancelled);
+        let _turn = tokio::select! {
+            turn = self.busy.lock() => turn,
+            () = &mut cancelled => {
+                return CallToolResult::error(vec![ContentBlock::text("cancelled before it started")]);
+            }
+        };
+        let cancel = Arc::new(AtomicBool::new(false));
+        let flag = cancel.clone();
+        let (tx, mut rx) = tokio::sync::oneshot::channel();
         let spawned = std::thread::Builder::new()
             .name("parachute-tool".into())
             .spawn(move || {
-                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work));
+                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(flag)));
                 let _ = tx.send(r);
             });
         let result = match spawned {
             Err(e) => Err(format!("cannot start a worker thread: {e}")),
-            Ok(_) => match rx.await {
-                Ok(Ok(Ok(report))) => Ok(report),
-                Ok(Ok(Err(e))) => Err(format!("{e:#}")),
-                Ok(Err(_)) | Err(_) => Err("the tool crashed (see the server's stderr)".into()),
-            },
+            Ok(_) => {
+                // The screen is free again only when the work has really ended.
+                let done = tokio::select! {
+                    r = &mut rx => r,
+                    () = &mut cancelled => {
+                        cancel.store(true, Ordering::SeqCst);
+                        rx.await
+                    }
+                };
+                match done {
+                    Ok(Ok(Ok(report))) => Ok(report),
+                    Ok(Ok(Err(e))) => Err(format!("{e:#}")),
+                    Ok(Err(_)) | Err(_) => Err("the tool crashed (see the server's stderr)".into()),
+                }
+            }
         };
         match result {
             Ok(Report { text, ok: true }) => CallToolResult::success(vec![ContentBlock::text(text)]),
@@ -276,7 +320,12 @@ pub(crate) fn android_apps<T: parachute_android::Transport>(b: &AndroidPlatform<
 }
 
 /// Run a program behind the risk policy, as `parachute do` does, and report what happened.
-fn run_program<P: Platform + ?Sized>(p: &mut P, program: &Program, yes: bool) -> Result<Report> {
+fn run_program<P: Platform + ?Sized>(
+    p: &mut P,
+    program: &Program,
+    yes: bool,
+    cancel: &AtomicBool,
+) -> Result<Report> {
     p.watch_files(program.files());
     let mut allow = policy::AllowAll;
     let mut deny = policy::DenyRisky;
@@ -285,7 +334,7 @@ fn run_program<P: Platform + ?Sized>(p: &mut P, program: &Program, yes: bool) ->
         inner: p,
         approver,
         refused: Vec::new(),
-        cancel: None,
+        cancel: Some(cancel),
     };
     let t = std::time::Instant::now();
     let mut session = Session::new(program, guarded);
@@ -325,19 +374,28 @@ fn run_program<P: Platform + ?Sized>(p: &mut P, program: &Program, yes: bool) ->
 }
 
 /// Run Parachute's agent loop and report the outcome as JSON, as `parachute run --json` does.
-fn run_task<P: Platform + ?Sized>(p: &mut P, task: &str, max_turns: u32, yes: bool) -> Result<Report> {
+fn run_task<P: Platform + ?Sized>(
+    p: &mut P,
+    task: &str,
+    max_turns: u32,
+    yes: bool,
+    cancel: Arc<AtomicBool>,
+) -> Result<Report> {
     let mut allow = policy::AllowAll;
     let mut deny = policy::DenyRisky;
     let approver: &mut dyn policy::Approver = if yes { &mut allow } else { &mut deny };
     let (out, _) = crate::run_agent(
         p,
         task,
-        "segments",
+        parachute_core::agent::Mode::Segments,
         None,
         approver,
         max_turns,
         false,
-        crate::Extras::default(),
+        crate::Extras {
+            cancel: Some(cancel),
+            ..crate::Extras::default()
+        },
     )?;
     let mut text = serde_json::to_string_pretty(&out)?;
     if !yes {
@@ -434,7 +492,7 @@ mod tests {
     fn run_program_refuses_risky_steps_without_yes() {
         let program = Program::parse(BUY).unwrap();
         let mut p = shop();
-        let r = run_program(&mut p, &program, false).unwrap();
+        let r = run_program(&mut p, &program, false, &AtomicBool::new(false)).unwrap();
         assert!(!r.ok, "{}", r.text);
         assert!(r.text.contains("REFUSED"), "{}", r.text);
         assert!(r.text.contains("Buy It Now"), "{}", r.text);
@@ -445,8 +503,37 @@ mod tests {
     fn run_program_lets_risky_steps_through_with_yes() {
         let program = Program::parse(BUY).unwrap();
         let mut p = shop();
-        let r = run_program(&mut p, &program, true).unwrap();
+        let r = run_program(&mut p, &program, true, &AtomicBool::new(false)).unwrap();
         assert!(!r.text.contains("REFUSED"), "{}", r.text);
         assert_eq!(p.0.log.len(), 1, "{}", r.text);
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_request_stops_its_work_and_frees_the_screen() {
+        let server = Server::new(Target::Linux, None, false);
+        let wait = |cancel: Arc<AtomicBool>| {
+            let t = std::time::Instant::now();
+            while !cancel.load(Ordering::SeqCst) {
+                if t.elapsed().as_secs() > 20 {
+                    bail!("never cancelled");
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            Ok(Report::from("stopped".to_string()))
+        };
+        let soon = tokio::time::sleep(std::time::Duration::from_millis(50));
+        let r = server.blocking(soon, wait).await;
+        assert_eq!(r.is_error, Some(false), "{r:?}");
+        // One that waits for its turn is dropped at once.
+        let turn = server.busy.lock().await;
+        let r = server
+            .blocking(std::future::ready(()), |_| Ok(Report::from(String::new())))
+            .await;
+        assert_eq!(r.is_error, Some(true), "{r:?}");
+        drop(turn);
+        let r = server
+            .blocking(std::future::pending(), |_| Ok(Report::from("next".to_string())))
+            .await;
+        assert_eq!(r.is_error, Some(false), "{r:?}");
     }
 }

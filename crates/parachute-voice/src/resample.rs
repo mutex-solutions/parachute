@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copied from peteonrails/voxtype 2b5eca0, src/audio/resampler.rs,
-// Copyright (c) 2025 Peter Jackson. Changed: tracing macros -> eprintln!.
+// Copyright (c) 2025 Peter Jackson. Changed: tracing macros -> eprintln!;
+// the filter's start-up delay is dropped, so the end of the audio is kept.
 // See NOTICE at the repository root.
 
 //! Band-limited sample-rate conversion.
@@ -47,6 +48,16 @@ pub struct StreamResampler {
     /// rather than guessing from the pending buffer alone.
     frames_in: u64,
     frames_out: u64,
+    /// Output frames still to drop: the filter's start-up delay, which is not audio.
+    /// Without this the same amount would be missing at the end.
+    skip: usize,
+}
+
+/// Drop the start-up delay from the front of `out`.
+fn drop_delay(skip: &mut usize, out: &mut Vec<f32>) {
+    let n = (*skip).min(out.len());
+    out.drain(..n);
+    *skip -= n;
 }
 
 impl StreamResampler {
@@ -67,6 +78,7 @@ impl StreamResampler {
         };
 
         Ok(Self {
+            skip: inner.as_ref().map_or(0, Resampler::output_delay),
             inner,
             pending: Vec::with_capacity(CHUNK * 2),
             from_rate,
@@ -103,6 +115,7 @@ impl StreamResampler {
                 }
             }
         }
+        drop_delay(&mut self.skip, &mut out);
         self.frames_out += out.len() as u64;
         out
     }
@@ -128,18 +141,19 @@ impl StreamResampler {
         }
 
         // Pad the partial chunk, then feed silence until the delay line has
-        // given back everything owed. The bound is a safety stop: two extra
-        // chunks is far more than the one chunk of latency this resampler has.
+        // given back everything owed. The bound is a safety stop: the delay is
+        // at most a chunk or two.
         let mut out = Vec::with_capacity(owed);
         let mut pending = std::mem::take(&mut self.pending);
-        for _ in 0..3 {
+        for _ in 0..8 {
             if out.len() >= owed {
                 break;
             }
             pending.resize(CHUNK, 0.0);
             match inner.process(&[std::mem::take(&mut pending)], None) {
                 Ok(mut converted) => {
-                    if let Some(channel) = converted.pop() {
+                    if let Some(mut channel) = converted.pop() {
+                        drop_delay(&mut self.skip, &mut channel);
                         out.extend(channel);
                     }
                 }
