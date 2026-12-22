@@ -185,6 +185,9 @@ pub trait Backend {
     /// Advance to the next notification or `until`, whichever is earlier.
     /// For a future deadline, must make progress without overshooting it.
     fn advance(&mut self, until: u64);
+    /// `effect` is about to be put to the user as a question, so a backend that draws the question knows
+    /// which element it is about. The default does nothing.
+    fn asking(&mut self, _effect: &Effect) {}
     fn dispatch(&mut self, effect: Effect) -> Result<(), DispatchError>;
 }
 
@@ -201,6 +204,9 @@ impl<B: Backend + ?Sized> Backend for &mut B {
     }
     fn advance(&mut self, until: u64) {
         (**self).advance(until)
+    }
+    fn asking(&mut self, effect: &Effect) {
+        (**self).asking(effect)
     }
     fn dispatch(&mut self, effect: Effect) -> Result<(), DispatchError> {
         (**self).dispatch(effect)
