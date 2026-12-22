@@ -112,6 +112,11 @@ struct Repair {
 #[derive(Debug)]
 pub struct Patch(Repair);
 
+/// The longest text a step may type, set or run, in characters. The planner is told 8000.
+const MAX_TEXT: usize = 8192;
+/// The longest name, window title, path or other string, in bytes.
+const MAX_NAME: usize = 1024;
+
 // Serde structs also accept positional arrays. Reject these and explicit nulls
 // before typed decoding; decode the original text so duplicate fields still fail.
 fn shape(v: &Value, key: &str, depth: usize) -> Result<(), String> {
@@ -130,8 +135,21 @@ fn shape(v: &Value, key: &str, depth: usize) -> Result<(), String> {
             }
         }
         Value::Array(_) | Value::Null => return Err(format!("unexpected array or null at {key}")),
-        Value::String(s) if s.len() > 1024 || s.contains('\0') => {
-            return Err("invalid string length or NUL".into());
+        Value::String(s) if s.contains('\0') => return Err("a text contains a NUL character".into()),
+        // A text the agent writes; `type` names the text of a type step `text`.
+        Value::String(s) if matches!(key, "text" | "set_value" | "shell") => {
+            let n = s.chars().count();
+            if n > MAX_TEXT {
+                return Err(format!(
+                    "a text of {n} characters is too long (at most {MAX_TEXT}); split it into more than one type step"
+                ));
+            }
+        }
+        Value::String(s) if s.len() > MAX_NAME => {
+            return Err(format!(
+                "a name of {} bytes is too long (at most {MAX_NAME})",
+                s.len()
+            ));
         }
         _ => {}
     }
