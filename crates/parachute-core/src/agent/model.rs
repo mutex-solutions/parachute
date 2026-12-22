@@ -94,55 +94,100 @@ pub struct HttpModel {
     pub max_tokens: u32,
 }
 
-fn env(names: &[&str]) -> Option<String> {
-    names
-        .iter()
-        .find_map(|n| std::env::var(n).ok().filter(|v| !v.trim().is_empty()))
+/// The API style when none is chosen. A generic key with no endpoint could be anyone's: unless
+/// the key itself says whose it is, this is an error rather than a guess that hands the key to
+/// the wrong vendor.
+fn guess_api(get: &impl Fn(&[&str]) -> Option<String>) -> Result<Api> {
+    let base = get(&["PARACHUTE_BASE_URL"]);
+    if let Some(api) = base.as_deref().and_then(vendor_of) {
+        return Ok(api);
+    }
+    let Some(key) = get(&["PARACHUTE_API_KEY"]) else {
+        let anthropic = get(&["ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY"]).is_some();
+        return Ok(if anthropic { Api::Anthropic } else { Api::OpenAi });
+    };
+    if base.is_some() {
+        // The user named the server, so the key goes there in either style.
+        return Ok(Api::Anthropic);
+    }
+    let key = key.trim();
+    if key.starts_with("sk-ant-") {
+        return Ok(Api::Anthropic);
+    }
+    if key.starts_with("sk-proj-") || key.starts_with("sk-svcacct-") {
+        return Ok(Api::OpenAi);
+    }
+    match (get(&["ANTHROPIC_BASE_URL"]), get(&["OPENAI_BASE_URL"])) {
+        (Some(_), None) => Ok(Api::Anthropic),
+        (None, Some(_)) => Ok(Api::OpenAi),
+        _ => bail!(
+            "cannot tell whose key this is: choose the API style (parachute config set model.provider openai, or anthropic; or PARACHUTE_API)"
+        ),
+    }
+}
+
+/// The vendor whose own host `url` names.
+fn vendor_of(url: &str) -> Option<Api> {
+    let rest = url.trim().split_once("://").map_or(url.trim(), |(_, r)| r);
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let host = authority
+        .rsplit('@')
+        .next()?
+        .split(':')
+        .next()?
+        .to_ascii_lowercase();
+    let of = |domain: &str| host == domain || host.ends_with(&format!(".{domain}"));
+    if of("anthropic.com") {
+        Some(Api::Anthropic)
+    } else if of("openai.com") {
+        Some(Api::OpenAi)
+    } else {
+        None
+    }
 }
 
 impl HttpModel {
-    /// Configuration, first match wins:
+    /// [`HttpModel::resolve`] over the process environment.
+    pub fn from_env(model_override: Option<&str>) -> Result<Self> {
+        Self::resolve(|n| std::env::var(n).ok(), model_override)
+    }
+
+    /// Which API, endpoint, key and model the settings mean. Runs, the check model, prewarming,
+    /// `parachute doctor` and the Settings window all ask here, so a key is only ever sent to
+    /// the vendor a run would send it to. `var` looks up a variable; first match wins:
     /// PARACHUTE_BASE_URL / PARACHUTE_API_KEY / PARACHUTE_MODEL / PARACHUTE_API (anthropic|openai),
     /// then ANTHROPIC_BASE_URL + ANTHROPIC_AUTH_TOKEN or ANTHROPIC_API_KEY,
     /// then OPENAI_BASE_URL + OPENAI_API_KEY.
-    pub fn from_env(model_override: Option<&str>) -> Result<Self> {
-        let api = match env(&["PARACHUTE_API"]).as_deref() {
-            Some("openai") => Some(Api::OpenAi),
-            Some("anthropic") => Some(Api::Anthropic),
+    pub fn resolve(var: impl Fn(&str) -> Option<String>, model_override: Option<&str>) -> Result<Self> {
+        let get = |names: &[&str]| names.iter().find_map(|n| var(n).filter(|v| !v.trim().is_empty()));
+        let api = match get(&["PARACHUTE_API"]).as_deref().map(str::trim) {
+            Some("openai") => Api::OpenAi,
+            Some("anthropic") => Api::Anthropic,
+            None | Some("auto") => guess_api(&get)?,
             Some(other) => bail!("PARACHUTE_API must be anthropic or openai, not {other:?}"),
-            None => None,
         };
-        let anthropic_key = env(&["PARACHUTE_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY"]);
-        let openai_key = env(&["PARACHUTE_API_KEY", "OPENAI_API_KEY"]);
-        let api = api.unwrap_or(
-            if env(&["PARACHUTE_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY"]).is_some() {
-                Api::Anthropic
-            } else {
-                Api::OpenAi
-            },
-        );
         let (base, key, default_model) = match api {
             Api::Anthropic => (
-                env(&["PARACHUTE_BASE_URL", "ANTHROPIC_BASE_URL"])
+                get(&["PARACHUTE_BASE_URL", "ANTHROPIC_BASE_URL"])
                     .unwrap_or_else(|| "https://api.anthropic.com".into()),
-                anthropic_key,
+                get(&["PARACHUTE_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY"]),
                 "claude-sonnet-5-5",
             ),
             Api::OpenAi => (
-                env(&["PARACHUTE_BASE_URL", "OPENAI_BASE_URL"])
+                get(&["PARACHUTE_BASE_URL", "OPENAI_BASE_URL"])
                     .unwrap_or_else(|| "https://api.openai.com".into()),
-                openai_key,
+                get(&["PARACHUTE_API_KEY", "OPENAI_API_KEY"]),
                 "gpt-6.3-astra",
             ),
         };
         // A server of one's own (Ollama, llama.cpp) often wants no key.
-        let own_server = api == Api::OpenAi && env(&["PARACHUTE_BASE_URL", "OPENAI_BASE_URL"]).is_some();
+        let own_server = api == Api::OpenAi && get(&["PARACHUTE_BASE_URL", "OPENAI_BASE_URL"]).is_some();
         let key = key.or_else(|| own_server.then(String::new)).context(
             "no model key: set PARACHUTE_API_KEY (and PARACHUTE_BASE_URL, PARACHUTE_MODEL), or ANTHROPIC_API_KEY, or OPENAI_API_KEY",
         )?;
         let model = model_override
             .map(String::from)
-            .or_else(|| env(&["PARACHUTE_MODEL", "ANTHROPIC_MODEL"]))
+            .or_else(|| get(&["PARACHUTE_MODEL", "ANTHROPIC_MODEL"]))
             .unwrap_or_else(|| default_model.into());
         Ok(Self::new(api, &base, &key, &model))
     }
@@ -165,27 +210,34 @@ impl HttpModel {
     }
 
     fn warm_fn(&self) -> impl FnOnce() -> u64 + Send + 'static {
-        let url = format!("{}/v1/models", self.base_url.trim_end_matches("/v1"));
-        let headers = match self.api {
-            Api::Anthropic => vec![
-                ("x-api-key", self.key.clone()),
-                ("anthropic-version", "2023-06-01".to_string()),
-            ],
-            Api::OpenAi if self.key.is_empty() => vec![],
-            Api::OpenAi => vec![("authorization", format!("Bearer {}", self.key))],
-        };
+        let (url, headers) = self.models_request();
         move || warm(&url, &headers)
     }
 
-    fn auth(&self, req: ureq::Request) -> ureq::Request {
+    /// The URL and headers of `GET /v1/models`: it proves the endpoint and the key, and spends
+    /// no tokens.
+    pub fn models_request(&self) -> (String, Vec<(&'static str, String)>) {
+        let url = format!("{}/v1/models", self.base_url.trim_end_matches("/v1"));
+        (url, self.auth_headers())
+    }
+
+    fn auth_headers(&self) -> Vec<(&'static str, String)> {
+        let bearer = ("authorization", format!("Bearer {}", self.key));
         match self.api {
-            Api::Anthropic => req
-                .set("x-api-key", &self.key)
-                .set("authorization", &format!("Bearer {}", self.key))
-                .set("anthropic-version", "2023-06-01"),
-            Api::OpenAi if self.key.is_empty() => req,
-            Api::OpenAi => req.set("authorization", &format!("Bearer {}", self.key)),
+            Api::Anthropic => vec![
+                ("x-api-key", self.key.clone()),
+                bearer,
+                ("anthropic-version", "2023-06-01".to_string()),
+            ],
+            Api::OpenAi if self.key.is_empty() => vec![],
+            Api::OpenAi => vec![bearer],
         }
+    }
+
+    fn auth(&self, req: ureq::Request) -> ureq::Request {
+        self.auth_headers()
+            .iter()
+            .fold(req, |req, (name, value)| req.set(name, value))
     }
 
     /// The URL and JSON body of one call.
@@ -206,7 +258,10 @@ impl HttpModel {
                 if stream {
                     body["stream"] = json!(true);
                 }
-                (format!("{}/v1/messages", self.base_url), body)
+                (
+                    format!("{}/v1/messages", self.base_url.trim_end_matches("/v1")),
+                    body,
+                )
             }
             Api::OpenAi => {
                 let mut all = vec![json!({"role": "system", "content": system})];
@@ -457,6 +512,41 @@ pub fn extract_json(text: &str) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn resolved(vars: &[(&str, &str)]) -> Result<(Api, String)> {
+        let var = |n: &str| vars.iter().find(|(k, _)| *k == n).map(|(_, v)| v.to_string());
+        HttpModel::resolve(var, None).map(|m| (m.api, m.base_url))
+    }
+
+    #[test]
+    fn a_generic_key_is_not_sent_to_a_guessed_vendor() {
+        const KEY: &str = "PARACHUTE_API_KEY";
+        let anthropic = (Api::Anthropic, "https://api.anthropic.com".to_string());
+        let openai = (Api::OpenAi, "https://api.openai.com".to_string());
+        let e = resolved(&[(KEY, "made-up")]).unwrap_err().to_string();
+        assert!(e.contains("model.provider") && !e.contains("made-up"), "{e}");
+        // A choice, or a key that says whose it is.
+        assert_eq!(
+            resolved(&[(KEY, "made-up"), ("PARACHUTE_API", "openai")]).unwrap(),
+            openai
+        );
+        assert_eq!(resolved(&[(KEY, "sk-ant-made-up")]).unwrap(), anthropic);
+        assert_eq!(resolved(&[(KEY, "sk-proj-made-up")]).unwrap(), openai);
+        // The vendors' own variables.
+        assert_eq!(resolved(&[("ANTHROPIC_API_KEY", "made-up")]).unwrap(), anthropic);
+        assert_eq!(resolved(&[("OPENAI_API_KEY", "made-up")]).unwrap(), openai);
+        // The endpoint decides, by its host and not by what else the URL contains.
+        let at = |url| {
+            resolved(&[(KEY, "made-up"), ("PARACHUTE_BASE_URL", url)])
+                .unwrap()
+                .0
+        };
+        assert_eq!(at("https://api.openai.com/v1"), Api::OpenAi);
+        assert_eq!(at("https://api.anthropic.com"), Api::Anthropic);
+        assert_eq!(vendor_of("https://gw.example/anthropic.com"), None);
+        assert_eq!(vendor_of("https://api.openai.com@gw.example"), None);
+    }
+
     #[test]
     fn a_rejected_fast_model_falls_back_for_good() {
         struct Fixed(&'static str, bool);

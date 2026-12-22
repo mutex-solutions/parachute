@@ -258,6 +258,15 @@ impl Page {
         ok
     }
 
+    /// Save the chosen provider. "Other" without an address is saved as `auto`: as `openai` a
+    /// run would send that server's key to OpenAI.
+    fn store_provider(&self) {
+        let provider = self.chosen_provider();
+        let nowhere =
+            provider == Provider::Other && self.ctx.cfg.borrow().effective("model.base_url").0.is_empty();
+        self.store("model.provider", if nowhere { "auto" } else { provider.api() });
+    }
+
     fn chosen_provider(&self) -> Provider {
         Provider::ALL
             .get(self.provider.selected() as usize)
@@ -318,8 +327,8 @@ impl Page {
                 // It is not sent there until they say so.
                 let has_key = !page.ctx.cfg.borrow().effective("secrets.api_key").0.is_empty();
                 page.foreign_key.set(has_key);
-                page.store("model.provider", provider.api());
                 page.store("model.base_url", "");
+                page.store_provider();
                 page.store("model.name", "");
                 page.clear_results();
                 address.set_text(provider.address());
@@ -335,8 +344,10 @@ impl Page {
                 let provider = Endpoint::of(cfg).provider;
                 address.set_placeholder_text(Some(provider.address_hint()));
                 page.model.set_placeholder_text(Some(provider.model_hint()));
-                // "Other" without an address yet is saved like OpenAI; keep what was picked.
-                let undecided = provider == Provider::OpenAi && page.chosen_provider() == Provider::Other;
+                // "Other" without an address yet is not saved as a provider; keep what was picked.
+                let undecided = page.chosen_provider() == Provider::Other
+                    && cfg.effective("model.base_url").0.is_empty()
+                    && cfg.effective("model.provider").0 != "anthropic";
                 if !undecided && let Some(i) = Provider::ALL.iter().position(|p| *p == provider) {
                     page.provider.set_selected(u32::try_from(i).unwrap_or(0));
                 }
@@ -384,7 +395,10 @@ impl Page {
                     saved
                 }
             },
-            |page| page.ask_models(),
+            |page| {
+                page.store_provider();
+                page.ask_models();
+            },
         );
         self.bind(
             &key,
@@ -394,7 +408,7 @@ impl Page {
             |page| {
                 page.foreign_key.set(false);
                 // Written out, so `auto` cannot mean something else later.
-                page.store("model.provider", page.chosen_provider().api());
+                page.store_provider();
                 page.ask_models();
             },
         );
@@ -472,7 +486,14 @@ impl Page {
             return;
         }
         self.hint("Looking for models …", false);
-        let plan = probe::plan(&endpoint);
+        let plan = match probe::plan(&self.ctx.cfg.borrow()) {
+            Ok(plan) => plan,
+            Err(_) => {
+                // Nothing saved says whose key this is.
+                self.hint(setup::OTHER_KEY, true);
+                return;
+            }
+        };
         let page = Rc::downgrade(self);
         glib::spawn_future_local(async move {
             let found = gio::spawn_blocking(move || probe::run(&plan)).await;
@@ -701,6 +722,15 @@ impl Page {
                 flush();
             }
             page.typing_address.set(false);
+            // Now it is clear which provider the key is for.
+            page.store_provider();
+            let no_address = page.chosen_provider() == Provider::Other
+                && page.ctx.cfg.borrow().effective("model.base_url").0.is_empty();
+            if no_address {
+                page.show_result("model", "bad", "✗  Enter the address first.");
+                page.summary.set_label("One section needs a fix, marked ✗ above.");
+                return;
+            }
             if page.model_hint.has_css_class("bad") {
                 // Maybe the server is up by now, or the key is meant for this provider.
                 page.foreign_key.set(false);

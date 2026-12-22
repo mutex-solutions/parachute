@@ -3,6 +3,7 @@
 //! so the model reads results instead of pixels. `parachute terminal` attaches
 //! a visible terminal window to it.
 use anyhow::{Result, bail};
+use parachute_config::store::command;
 use parachute_core::agent::shell_line::has_control_char;
 use std::io::Write;
 use std::process::{Command, Stdio};
@@ -14,7 +15,7 @@ pub const SESSION: &str = "parachute";
 const PAGER_ENV: [&str; 2] = ["-e", "LESSSECURE=1"];
 
 fn tmux(args: &[&str]) -> Result<String> {
-    let out = Command::new("tmux").args(args).stdin(Stdio::null()).output()?;
+    let out = command("tmux").args(args).stdin(Stdio::null()).output()?;
     if !out.status.success() {
         bail!(
             "tmux {}: {}",
@@ -150,7 +151,7 @@ pub fn capture(lines: u32) -> Option<String> {
 pub fn show() -> Result<()> {
     ensure()?;
     let attach = ["tmux", "attach", "-t", SESSION];
-    let launched = Command::new("omarchy-launch-terminal")
+    let launched = command("omarchy-launch-terminal")
         .arg("-e")
         .args(attach)
         .stdin(Stdio::null())
@@ -158,7 +159,7 @@ pub fn show() -> Result<()> {
         .stderr(Stdio::null())
         .spawn()
         .is_ok()
-        || Command::new("xdg-terminal-exec")
+        || command("xdg-terminal-exec")
             .args(attach)
             .stdin(Stdio::null())
             .stdout(Stdio::null())

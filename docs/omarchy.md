@@ -95,7 +95,7 @@ Settings live in two files that the Settings window, `parachute config` and you 
 ```sh
 parachute config init                      # both files, every key documented in comments
 parachute config set model.name gpt-6.1-terra
-parachute config set secrets.api_key sk-...
+parachute config set secrets.api_key       # asks for the key; it is not shown
 parachute config show                      # the values in use and where each comes from
 parachute config check                     # unknown keys, wrong types, loose permissions
 ```

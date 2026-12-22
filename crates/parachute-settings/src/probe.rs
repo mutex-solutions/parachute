@@ -2,7 +2,9 @@
 //! the address and the key without spending a token. The request is made by `curl`, with
 //! the key passed on stdin so it never shows in the process list.
 
-use crate::setup::{Endpoint, FIX_ADDRESS, FIX_KEY, FIX_NETWORK, Provider, parse_models};
+use crate::setup::{FIX_ADDRESS, FIX_KEY, FIX_NETWORK, parse_models};
+use parachute_config::Config;
+use parachute_core::agent::model::HttpModel;
 use std::io::Write;
 use std::process::{Command, Stdio};
 
@@ -14,25 +16,21 @@ pub struct Probe {
     pub headers: Vec<String>,
 }
 
-/// The request for an endpoint. An address may end in `/v1` or not.
-pub fn plan(e: &Endpoint) -> Probe {
-    let base = if e.address.is_empty() {
-        e.provider.address()
-    } else {
-        &e.address
-    };
-    let base = base.trim_end_matches('/').trim_end_matches("/v1");
-    let mut headers = Vec::new();
-    if e.provider == Provider::Anthropic {
-        headers.push(format!("x-api-key: {}", e.key));
-        headers.push("anthropic-version: 2023-06-01".into());
-    } else if !e.key.is_empty() {
-        headers.push(format!("Authorization: Bearer {}", e.key));
-    }
-    Probe {
-        url: format!("{base}/v1/models"),
-        headers,
-    }
+/// The request, planned with the resolver runs use (environment included): the key goes only
+/// where a run would send it. The error says what is missing.
+pub fn plan(cfg: &Config) -> Result<Probe, String> {
+    plan_from(|name| cfg.var(name))
+}
+
+/// The same from any source of variables.
+pub fn plan_from(var: impl Fn(&str) -> Option<String>) -> Result<Probe, String> {
+    let (url, headers) = HttpModel::resolve(var, None)
+        .map_err(|e| e.to_string())?
+        .models_request();
+    Ok(Probe {
+        url,
+        headers: headers.iter().map(|(n, v)| format!("{n}: {v}")).collect(),
+    })
 }
 
 /// Fetch the model ids, or say in one sentence what to fix. Blocks for up to 8 s; call it
@@ -86,25 +84,22 @@ pub fn read(stdout: &str) -> Result<Vec<String>, String> {
 mod tests {
     use super::*;
 
-    fn at(provider: Provider, address: &str, key: &str) -> Probe {
-        plan(&Endpoint {
-            provider,
-            address: address.into(),
-            key: key.into(),
-        })
+    fn at(vars: &[(&str, &str)]) -> Result<Probe, String> {
+        plan_from(|n| vars.iter().find(|(k, _)| *k == n).map(|(_, v)| v.to_string()))
     }
 
     #[test]
     fn plans() {
-        let p = at(Provider::OpenAi, "", "sk-1");
+        let p = at(&[("PARACHUTE_API", "openai"), ("PARACHUTE_API_KEY", "sk-1")]).unwrap();
         assert_eq!(p.url, "https://api.openai.com/v1/models");
-        assert_eq!(p.headers, ["Authorization: Bearer sk-1"]);
-        let p = at(Provider::Other, "http://localhost:11434/v1/", "");
+        assert_eq!(p.headers, ["authorization: Bearer sk-1"]);
+        // Ollama: an address, no key.
+        let local = ("PARACHUTE_BASE_URL", "http://localhost:11434/v1/");
+        let p = at(&[("PARACHUTE_API", "openai"), local]).unwrap();
         assert_eq!(p.url, "http://localhost:11434/v1/models");
         assert!(p.headers.is_empty());
-        let p = at(Provider::Anthropic, "https://gw.example", "k");
-        assert_eq!(p.url, "https://gw.example/v1/models");
-        assert_eq!(p.headers[0], "x-api-key: k");
+        // Nobody said whose key this is: it goes nowhere.
+        assert!(at(&[("PARACHUTE_API_KEY", "k")]).is_err());
     }
 
     #[test]
