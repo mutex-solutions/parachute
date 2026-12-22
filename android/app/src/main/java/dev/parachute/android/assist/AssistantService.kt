@@ -204,6 +204,8 @@ class AssistantService : Service(), TaskRunner.Listener {
         val settings = SettingsStore(this).load()
         bargeInOn = settings.bargeIn
         voice.start(settings, audio)
+        // Under a result the pill does not change when the microphone opens: tell the tile and Home.
+        notifyChanged(this)
     }
 
     /** A task is acting: the microphone stays closed, except for the yes or no to a plan. */

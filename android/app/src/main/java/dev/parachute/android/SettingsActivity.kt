@@ -135,7 +135,7 @@ class SettingsActivity : Activity() {
         }
         Kit.section(root, "Your answer")
         root.addView(Kit.fact(this, R.drawable.ic_l_shield, "Risky steps need your tap", "Only the button on the pill says yes. Voice and notifications can only say no. No answer means no."))
-        root.addView(Kit.fact(this, R.drawable.ic_l_stopc, "Stop at any time", "Tap Stop on the pill, in the notification or on the tile."))
+        root.addView(Kit.fact(this, R.drawable.ic_l_stopc, "Stop at any time", "Tap Stop on the pill, the notification or the tile."))
         section("Every request") { planSwitch() }
         Kit.section(root, "Checking the result · optional")
         root.addView(Kit.soft(this, "After each task Parachute checks that it is really done. You can leave both empty."), Kit.lp(start = dp(this, 8), end = dp(this, 8)))
