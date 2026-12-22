@@ -125,71 +125,79 @@ fn quoted(what: &str) -> Option<&str> {
     (2..=36).contains(&n).then_some(label)
 }
 
+/// Verbs a step starts with, and their "-ing" form.
+const VERBS: [(&str, &str); 60] = [
+    ("open", "Opening"),
+    ("click", "Clicking"),
+    ("type", "Typing"),
+    ("go", "Going"),
+    ("press", "Pressing"),
+    ("select", "Selecting"),
+    ("find", "Finding"),
+    ("search", "Searching"),
+    ("read", "Reading"),
+    ("check", "Checking"),
+    ("verify", "Verifying"),
+    ("delete", "Deleting"),
+    ("remove", "Removing"),
+    ("send", "Sending"),
+    ("write", "Writing"),
+    ("run", "Running"),
+    ("close", "Closing"),
+    ("switch", "Switching"),
+    ("scroll", "Scrolling"),
+    ("wait", "Waiting"),
+    ("bring", "Bringing"),
+    ("focus", "Focusing"),
+    ("save", "Saving"),
+    ("copy", "Copying"),
+    ("paste", "Pasting"),
+    ("move", "Moving"),
+    ("create", "Creating"),
+    ("set", "Setting"),
+    ("use", "Using"),
+    ("enter", "Entering"),
+    ("launch", "Launching"),
+    ("start", "Starting"),
+    ("empty", "Emptying"),
+    ("list", "Listing"),
+    ("sort", "Sorting"),
+    ("look", "Looking"),
+    ("confirm", "Confirming"),
+    ("navigate", "Navigating"),
+    ("choose", "Choosing"),
+    ("pick", "Picking"),
+    ("fill", "Filling"),
+    ("add", "Adding"),
+    ("show", "Showing"),
+    ("get", "Getting"),
+    ("make", "Making"),
+    ("put", "Putting"),
+    ("tap", "Tapping"),
+    ("dismiss", "Dismissing"),
+    ("download", "Downloading"),
+    ("rename", "Renaming"),
+    ("change", "Changing"),
+    ("update", "Updating"),
+    ("toggle", "Toggling"),
+    ("activate", "Activating"),
+    ("ask", "Asking"),
+    ("tell", "Telling"),
+    ("reply", "Replying"),
+    ("book", "Booking"),
+    ("tidy", "Tidying"),
+    ("clear", "Clearing"),
+];
+
+/// Does `text` read as an order ("Delete the file …") and not as an answer?
+fn is_instruction(text: &str) -> bool {
+    let first = text.split_whitespace().next().unwrap_or("");
+    VERBS.iter().any(|(v, _)| first.eq_ignore_ascii_case(v))
+}
+
 /// A step in the form of something going on: "Open Files" reads "Opening Files".
 /// Only known verbs change; anything else is shown as it came.
 pub fn doing(step: &str) -> String {
-    const VERBS: [(&str, &str); 60] = [
-        ("open", "Opening"),
-        ("click", "Clicking"),
-        ("type", "Typing"),
-        ("go", "Going"),
-        ("press", "Pressing"),
-        ("select", "Selecting"),
-        ("find", "Finding"),
-        ("search", "Searching"),
-        ("read", "Reading"),
-        ("check", "Checking"),
-        ("verify", "Verifying"),
-        ("delete", "Deleting"),
-        ("remove", "Removing"),
-        ("send", "Sending"),
-        ("write", "Writing"),
-        ("run", "Running"),
-        ("close", "Closing"),
-        ("switch", "Switching"),
-        ("scroll", "Scrolling"),
-        ("wait", "Waiting"),
-        ("bring", "Bringing"),
-        ("focus", "Focusing"),
-        ("save", "Saving"),
-        ("copy", "Copying"),
-        ("paste", "Pasting"),
-        ("move", "Moving"),
-        ("create", "Creating"),
-        ("set", "Setting"),
-        ("use", "Using"),
-        ("enter", "Entering"),
-        ("launch", "Launching"),
-        ("start", "Starting"),
-        ("empty", "Emptying"),
-        ("list", "Listing"),
-        ("sort", "Sorting"),
-        ("look", "Looking"),
-        ("confirm", "Confirming"),
-        ("navigate", "Navigating"),
-        ("choose", "Choosing"),
-        ("pick", "Picking"),
-        ("fill", "Filling"),
-        ("add", "Adding"),
-        ("show", "Showing"),
-        ("get", "Getting"),
-        ("make", "Making"),
-        ("put", "Putting"),
-        ("tap", "Tapping"),
-        ("dismiss", "Dismissing"),
-        ("download", "Downloading"),
-        ("rename", "Renaming"),
-        ("change", "Changing"),
-        ("update", "Updating"),
-        ("toggle", "Toggling"),
-        ("activate", "Activating"),
-        ("ask", "Asking"),
-        ("tell", "Telling"),
-        ("reply", "Replying"),
-        ("book", "Booking"),
-        ("tidy", "Tidying"),
-        ("clear", "Clearing"),
-    ];
     let (first, rest) = step.split_once(' ').unwrap_or((step, ""));
     match VERBS.iter().find(|(v, _)| first.eq_ignore_ascii_case(v)) {
         Some((_, ing)) if rest.is_empty() => (*ing).to_string(),
@@ -321,7 +329,7 @@ impl Content {
                         "Pay" => "nothing is paid",
                         _ => "no",
                     };
-                    c.hint = format!("Click to confirm.\nNo answer means {nothing}.");
+                    c.hint = format!("No answer means {nothing}.");
                 }
             }
             Phase::PlanCheck => {
@@ -354,6 +362,10 @@ impl Content {
                     c.title = if m.result_ok { "Done" } else { "Stopped" }.into();
                     c.body = shorten(&text, 400);
                     c.card = true;
+                } else if m.result_ok && is_instruction(&text) && !m.task.is_empty() {
+                    // The agent's last step is not an answer. Say that it is done, and what was.
+                    c.title = "Done".into();
+                    c.detail = shorten(&first_upper(&m.task), 48);
                 } else {
                     c.title = text;
                 }
@@ -455,7 +467,7 @@ pub fn layout(c: &Content, m: &mut dyn Measure) -> Layout {
         Phase::Idle if c.title.is_empty() => IDLE_W,
         Phase::Idle => TEXT_X + l.title_w + right.max(14.0),
         Phase::Listening => 228.0,
-        Phase::PlanCheck | Phase::Approval => EXPANDED_W,
+        Phase::PlanCheck | Phase::Approval | Phase::Heard => EXPANDED_W,
         Phase::Working if c.end == End::Stop => EXPANDED_W,
         _ if c.card => EXPANDED_W,
         _ => (TEXT_X + l.title_w + l.detail_w + right.max(14.0)).clamp(MIN_FIT, MAX_FIT),
@@ -685,7 +697,7 @@ pub(crate) mod tests {
             (c.primary.as_str(), c.secondary.as_str()),
             ("Delete", "Don’t delete")
         );
-        assert_eq!(c.hint, "Click to confirm.\nNo answer means nothing is deleted.");
+        assert_eq!(c.hint, "No answer means nothing is deleted.");
         assert_eq!(c.keycap, "Esc");
         let l = layout(&c, &mut Mono);
         assert_eq!(l.w, EXPANDED_W);
@@ -759,6 +771,23 @@ pub(crate) mod tests {
             },
         ]);
         assert_eq!(Content::of(&m, 1.0).title, "Empty Trash?");
+        // A result that is only the last order is shown as "Done" and the task.
+        let m = model(&[
+            UiEvent::Working {
+                task: "delete the file a.txt".into(),
+            },
+            UiEvent::Done {
+                ok: true,
+                summary: "Delete the specified file with rm.".into(),
+                ms: 1,
+            },
+        ]);
+        let c = Content::of(&m, 1.0);
+        assert_eq!(
+            (c.title.as_str(), c.detail.as_str()),
+            ("Done", "Delete the file a.txt")
+        );
+        assert!(!c.card);
     }
 
     #[test]

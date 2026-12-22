@@ -173,7 +173,8 @@ impl Model {
 
     pub fn aura(&self) -> Aura {
         match self.phase {
-            Phase::Working => Aura::Work,
+            // Thinking is not acting: the edge lights when the first step or action comes.
+            Phase::Working if self.step_index > 0 || self.actions > 0 || self.checking => Aura::Work,
             Phase::Approval => Aura::Hold,
             _ => Aura::Off,
         }
@@ -357,10 +358,14 @@ impl Model {
                 let stopped = self.stopping || summary == parachute_core::agent::STOPPED;
                 self.stopping = false;
                 self.checking = false;
-                if *ok || stopped {
+                // A question nobody answered is a calm "nothing was done", not a failure.
+                let unapproved = !*ok && summary.contains("did not approve");
+                if *ok || stopped || unapproved {
                     self.result_ok = *ok;
                     self.result = if stopped {
                         "Stopped".into()
+                    } else if unapproved {
+                        "Not approved, so nothing was done.".into()
                     } else {
                         summary.clone()
                     };
@@ -506,7 +511,8 @@ mod tests {
         assert_eq!(m.phase, Phase::Heard);
         m.tick(3.0, false);
         assert_eq!(m.phase, Phase::Working);
-        assert_eq!(m.aura(), Aura::Work);
+        // Thinking is not acting: no glow before the first step.
+        assert_eq!(m.aura(), Aura::Off);
         m.apply(
             &UiEvent::Step {
                 index: 1,
@@ -514,6 +520,7 @@ mod tests {
             },
             3.5,
         );
+        assert_eq!(m.aura(), Aura::Work);
         assert_eq!((m.step_index, m.step_title.as_str()), (1, "open Files"));
         let out = m.apply(
             &UiEvent::Action {
@@ -548,6 +555,22 @@ mod tests {
         // 4 s and 40 ms for each of the 18 characters.
         m.tick(10.8, false);
         assert_eq!(m.phase, Phase::Listening);
+    }
+
+    #[test]
+    fn an_unapproved_action_ends_calmly() {
+        let mut m = Model::new();
+        working(&mut m, 0.0);
+        m.apply(
+            &UiEvent::Done {
+                ok: false,
+                summary: "stopped before a risky action the user did not approve: run `rm x`".into(),
+                ms: 1,
+            },
+            1.0,
+        );
+        assert_eq!(m.phase, Phase::Done);
+        assert_eq!(m.result, "Not approved, so nothing was done.");
     }
 
     #[test]

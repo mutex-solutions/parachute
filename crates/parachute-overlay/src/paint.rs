@@ -309,7 +309,7 @@ impl Painter {
             },
         };
         // The contrast rule caps the smoke under light text bodies.
-        let a_in = if t.light { 0.62 } else { 0.90 };
+        let a_in = if t.light { 0.62 } else { 1.0 };
         self.field.render(&shape, &f.params, a_in, 0.26);
 
         // 2. Coverage of the body and of the lit rim.
@@ -516,7 +516,7 @@ impl Painter {
             }
             glyph => {
                 // A soft seat of the surface colour keeps the mark clear of the smoke.
-                seat(px, mx, my, 15.0 * s, t.surface, 0.58 * a);
+                seat(px, mx, my, 13.0 * s, t.surface, 0.50 * a);
                 let k = 0.875 * s;
                 let breathe = if c.phase == crate::state::Phase::Working {
                     1.0 + 0.03 * (f.t * 2.6).sin()

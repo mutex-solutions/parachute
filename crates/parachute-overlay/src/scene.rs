@@ -126,9 +126,18 @@ impl Scene {
         layout::hit(&self.anim.content, &self.anim.layout, &self.anim.drawn(now), x, y)
     }
 
-    /// The rectangle that takes pointer input: the pill at its target size.
+    /// The rectangle that takes pointer input, at the pill's target size. A question takes
+    /// its whole card (resting the pointer on it pauses the countdown). Everything else takes
+    /// only the control at the right end: clicks on the words go through to the app below.
     pub fn input_rect(&self) -> Rect {
-        let l = &self.anim.layout;
-        layout::Drawn::centred(l.w, l.h, 0.0).rect()
+        let (c, l) = (&self.anim.content, &self.anim.layout);
+        let d = layout::Drawn::centred(l.w, l.h, 0.0);
+        if c.phase.expanded() {
+            d.rect()
+        } else if c.end != layout::End::None {
+            Rect::new(d.x + d.w - 38.0, d.y, 38.0, layout::H)
+        } else {
+            Rect::default()
+        }
     }
 }
