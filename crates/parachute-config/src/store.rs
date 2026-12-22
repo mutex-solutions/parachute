@@ -128,6 +128,7 @@ impl Config {
         };
         if let Some(v) = key
             .env
+            .filter(|e| !from_files().iter().any(|n| n == e))
             .and_then(|e| std::env::var(e).ok())
             .filter(|v| !v.is_empty())
         {
@@ -334,6 +335,16 @@ impl Config {
         }
         (moved, unknown)
     }
+}
+
+/// The variable in which `parachute` notes the names it set from the files itself, so they
+/// are not mistaken for overrides from the user's environment (also by programs it starts).
+pub const FROM_FILES_VAR: &str = "PARACHUTE_ENV_FROM_FILES";
+
+fn from_files() -> Vec<String> {
+    std::env::var(FROM_FILES_VAR)
+        .map(|v| v.split(',').map(str::to_string).collect())
+        .unwrap_or_default()
 }
 
 /// The starting `config.toml`: every key commented out with its meaning, so the file

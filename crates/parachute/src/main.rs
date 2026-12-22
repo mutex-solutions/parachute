@@ -6,6 +6,7 @@ use std::time::Instant;
 
 mod listen;
 mod mcp;
+mod shell;
 
 #[derive(Parser)]
 #[command(
@@ -56,7 +57,7 @@ enum Cmd {
         /// Approve risky actions (buy, send, delete...) without asking
         #[arg(long)]
         yes: bool,
-        #[arg(long, default_value_t = 12)]
+        #[arg(long, env = "PARACHUTE_MAX_TURNS", default_value_t = 12)]
         max_turns: u32,
         /// Print the view the model sees each turn
         #[arg(short, long)]
@@ -108,7 +109,7 @@ enum Cmd {
         /// Approve risky actions (buy, send, delete...) without asking
         #[arg(long)]
         yes: bool,
-        #[arg(long, default_value_t = 12)]
+        #[arg(long, env = "PARACHUTE_MAX_TURNS", default_value_t = 12)]
         max_turns: u32,
         /// Print the view the model sees each turn
         #[arg(short, long)]
@@ -120,6 +121,9 @@ enum Cmd {
         #[arg(long, value_name = "FILE")]
         save_audio: Option<std::path::PathBuf>,
     },
+    /// Settings, the bar item, its menu and desktop setup
+    #[command(flatten)]
+    Shell(shell::ShellCmd),
     /// Serve Parachute's tools to other agents over MCP (stdio)
     Mcp {
         /// Approve risky actions (buy, send, delete...) without asking; otherwise they are refused
@@ -129,7 +133,13 @@ enum Cmd {
 }
 
 fn main() -> Result<()> {
+    // The settings files become environment variables first: everything below reads those.
+    shell::apply_config_env();
     let cli = Cli::parse();
+    let cli = match cli.cmd {
+        Cmd::Shell(cmd) => return shell::run(cmd),
+        _ => cli,
+    };
     if let Cmd::Mcp { yes } = cli.cmd {
         return mcp::serve(cli.platform, cli.serial, yes);
     }
@@ -256,7 +266,7 @@ fn main() -> Result<()> {
         }
         Cmd::Terminal => parachute_linux::terminal::show()?,
         Cmd::Windows => print!("{}", mcp::linux_windows()?),
-        Cmd::Mcp { .. } | Cmd::Listen { .. } => unreachable!("handled above"),
+        Cmd::Mcp { .. } | Cmd::Listen { .. } | Cmd::Shell(_) => unreachable!("handled above"),
     }
     Ok(())
 }
@@ -464,7 +474,7 @@ fn android(cmd: Cmd, serial: Option<&str>) -> Result<()> {
         }
         Cmd::Windows => print!("{}", mcp::android_apps(&b)),
         Cmd::Terminal => anyhow::bail!("there is no agent terminal on Android"),
-        Cmd::Mcp { .. } | Cmd::Listen { .. } => unreachable!("handled in main"),
+        Cmd::Mcp { .. } | Cmd::Listen { .. } | Cmd::Shell(_) => unreachable!("handled in main"),
     }
     Ok(())
 }

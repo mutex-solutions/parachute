@@ -315,7 +315,7 @@ pub const KEYS: &[Key] = &[
         "true",
     ),
     k(
-        "assistant.launch_exec",
+        "assistant.launch",
         Kind::Text,
         "",
         Some("PARACHUTE_LAUNCH_OVERRIDES"),

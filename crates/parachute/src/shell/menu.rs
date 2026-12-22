@@ -1,0 +1,164 @@
+//! `parachute menu`: the bar item's right-click menu, and its actions as commands.
+//!
+//! The menu is drawn by the desktop's own menu, so it looks like every other menu there:
+//! `omarchy-menu-select` on Omarchy 4 (the shell's menu), else walker, fuzzel, wofi or rofi
+//! in dmenu mode.
+
+use anyhow::{Context, Result, bail};
+use std::io::Write;
+use std::process::{Command, Stdio};
+
+/// What the menu can do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum Action {
+    /// Open the assistant and listen (or close it)
+    Talk,
+    /// Stop what Parachute is doing
+    Stop,
+    /// Open the Settings window
+    Settings,
+    /// Run the self-test (no AI needed)
+    Selftest,
+    /// Open the docs
+    Help,
+    /// Close the assistant
+    Quit,
+}
+
+/// The rows: glyph (Nerd Font), label, action.
+const ROWS: &[(&str, &str, Action)] = &[
+    ("\u{f036c}", "Talk to Parachute", Action::Talk),
+    ("\u{f04db}", "Stop", Action::Stop),
+    ("\u{f0493}", "Settings…", Action::Settings),
+    ("\u{f0e1e}", "Self-test", Action::Selftest),
+    ("\u{f02d7}", "Help / Docs", Action::Help),
+    ("\u{f0156}", "Quit", Action::Quit),
+];
+
+const DOCS_URL: &str = "https://github.com/mutex-solutions/parachute#readme";
+
+fn on_path(bin: &str) -> bool {
+    std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(bin).is_file()))
+}
+
+/// This binary, to run its other subcommands.
+fn me() -> Command {
+    Command::new(std::env::current_exe().unwrap_or_else(|_| "parachute".into()))
+}
+
+/// Show the menu and return the chosen action. `None`: dismissed.
+fn pick() -> Result<Option<Action>> {
+    let by_label = |label: &str| {
+        let label = label.trim();
+        ROWS.iter().find(|r| label.ends_with(r.1)).map(|r| r.2)
+    };
+    if on_path("omarchy-menu-select") {
+        let mut cmd = Command::new("omarchy-menu-select");
+        cmd.arg("Parachute");
+        for (glyph, label, _) in ROWS {
+            cmd.arg(format!("{glyph}\t{label}"));
+        }
+        let out = cmd
+            .args(["--", "--width", "300"])
+            .stderr(Stdio::null())
+            .output()?;
+        return Ok(by_label(&String::from_utf8_lossy(&out.stdout)));
+    }
+    let dmenus: &[(&str, &[&str])] = &[
+        ("walker", &["--dmenu", "-p", "Parachute"]),
+        ("fuzzel", &["--dmenu", "-p", "Parachute  "]),
+        ("wofi", &["--dmenu", "-p", "Parachute"]),
+        ("rofi", &["-dmenu", "-p", "Parachute"]),
+    ];
+    let Some((bin, args)) = dmenus.iter().find(|(b, _)| on_path(b)) else {
+        bail!(
+            "no menu program found (omarchy-menu-select, walker, fuzzel, wofi, rofi). \
+             Use `parachute menu talk|stop|settings|selftest|help|quit`."
+        );
+    };
+    let mut child = Command::new(bin)
+        .args(*args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    if let Some(mut stdin) = child.stdin.take() {
+        for (glyph, label, _) in ROWS {
+            writeln!(stdin, "{glyph}  {label}")?;
+        }
+    }
+    let out = child.wait_with_output()?;
+    Ok(by_label(&String::from_utf8_lossy(&out.stdout)))
+}
+
+/// Run `assistant <verb>`; when this build has no assistant (exit code 2 from the argument
+/// parser), run the `listen` fallback instead.
+fn assistant(verb: &str, fallback: &[&str]) -> Result<()> {
+    let status = me().args(["assistant", verb]).stderr(Stdio::null()).status()?;
+    if status.code() == Some(2) && !fallback.is_empty() {
+        me().args(fallback).status()?;
+    }
+    Ok(())
+}
+
+/// A terminal that floats over the desktop and shows `command`.
+fn in_terminal(command: &str) -> Result<()> {
+    let hold = format!("{command}; echo; echo 'Press Enter to close.'; read _");
+    let tries: &[(&str, &[&str])] = &[
+        ("omarchy-launch-floating-terminal-with-presentation", &[]),
+        ("xdg-terminal-exec", &["sh", "-c"]),
+        ("foot", &["sh", "-c"]),
+        ("alacritty", &["-e", "sh", "-c"]),
+        ("kitty", &["sh", "-c"]),
+    ];
+    for (bin, args) in tries {
+        if on_path(bin) {
+            Command::new(bin).args(*args).arg(&hold).spawn()?;
+            return Ok(());
+        }
+    }
+    bail!("no terminal found to show `{command}`")
+}
+
+/// Do one action.
+pub fn act(action: Action) -> Result<()> {
+    match action {
+        Action::Talk => assistant("toggle", &["listen", "--once"]),
+        Action::Stop => assistant("stop", &["listen", "--stop"]),
+        Action::Quit => {
+            assistant("quit", &["listen", "--stop"])?;
+            let _ = std::fs::remove_file(super::state::state_file());
+            Ok(())
+        }
+        Action::Settings => super::settings(),
+        Action::Selftest => {
+            let exe = std::env::current_exe()?;
+            in_terminal(&format!("'{}' demo", exe.display()))
+        }
+        Action::Help => {
+            let local = [
+                "/usr/share/doc/parachute/README.md",
+                "/usr/local/share/doc/parachute/README.md",
+            ]
+            .iter()
+            .find(|p| std::path::Path::new(p).exists());
+            let target = local.map_or(DOCS_URL.to_string(), |p| (*p).to_string());
+            Command::new("xdg-open")
+                .arg(target)
+                .spawn()
+                .context("cannot run xdg-open")?;
+            Ok(())
+        }
+    }
+}
+
+/// Run `parachute menu [action]`.
+pub fn run(action: Option<Action>) -> Result<()> {
+    match action {
+        Some(a) => act(a),
+        None => match pick()? {
+            Some(a) => act(a),
+            None => Ok(()),
+        },
+    }
+}
