@@ -37,16 +37,27 @@ object PlanCheck {
             latch = mine
             reply = null
         }
+        val before = UiBus.current
         UiBus.publish(UiState.Plan(summary))
         say?.invoke()
         // A spoken answer counts too: the session opens the microphone while the plan waits.
         AssistantService.live?.listenForAnswer()
         mine.await(WAIT_S, TimeUnit.SECONDS)
-        return synchronized(lock) {
+        val answer = synchronized(lock) {
             val answer = reply?.takeIf { latch === mine } ?: JSONObject().put("answer", "reject")
             if (latch === mine) latch = null
             answer
         }
+        // The card goes the moment it is answered, before anything is done: after a yes the pill is back to
+        // "Thinking…" with its Stop; a spoken answer shows as heard while the core reads it.
+        if (UiBus.current is UiState.Plan) {
+            when {
+                answer.optString("answer") == "reject" -> Unit // The run ends now and publishes its own result.
+                before is UiState.Working -> UiBus.publish(before.copy(step = ""))
+                else -> UiBus.publish(UiState.Working(summary, "", 0, android.os.SystemClock.uptimeMillis()))
+            }
+        }
+        return answer
     }
 
     private fun finish(answer: JSONObject) = synchronized(lock) {

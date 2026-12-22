@@ -315,7 +315,7 @@ pub fn run<T: Transport>(
         cancel: opts.cancel.clone().unwrap_or_default(),
     };
     let mut progress = shared;
-    let (outcome, _) = plan::run_task_checked(
+    let (mut outcome, report) = plan::run_task_checked(
         &mut platform,
         model,
         decider,
@@ -332,8 +332,15 @@ pub fn run<T: Transport>(
             let _ = progress.call("progress", json!({"line": line}));
         },
     );
+    // A plan the user turned down is not a failure to report in the log's words.
+    if report.is_some_and(|r| !r.approved && r.why.is_none()) {
+        outcome.summary = CANCELLED.into();
+    }
     json!({"ok": true, "outcome": outcome})
 }
+
+/// What a run says when the user said no to its plan.
+pub const CANCELLED: &str = "Cancelled. Nothing was changed.";
 
 fn http(s: &Settings, model: &str, cancel: &Arc<AtomicBool>) -> Interruptible {
     Interruptible {
@@ -541,6 +548,7 @@ mod tests {
         let (phone, out) = planned(json!({"answer": "reject"}), true, "Turn on Dark theme");
         assert_eq!(calls(&phone, "plan"), 1);
         assert_eq!(out["outcome"]["ok"], false, "{out}");
+        assert_eq!(out["outcome"]["summary"], CANCELLED);
         assert!(!phone.0.borrow().dark);
         // No answer at all (the app timed out or was closed) is a no too.
         let (phone, _) = planned(json!({}), true, "Turn on Dark theme");

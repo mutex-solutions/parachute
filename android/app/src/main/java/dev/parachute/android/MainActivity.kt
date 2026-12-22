@@ -92,7 +92,7 @@ class MainActivity : Activity(), TaskRunner.Listener {
         lastRun = Kit.card(this) {
             addView(Kit.label(context, "Last run"))
             addView(lastSummary, Kit.lp(top = dp(context, 8)))
-            addView(Kit.textButton(context, "Show the log") { log.visibility = if (log.visibility == View.GONE) View.VISIBLE else View.GONE }.apply { setPadding(0, 0, 0, 0); minHeight = dp(context, 40) }, Kit.lp(Kit.WRAP, Kit.WRAP))
+            addView(Kit.textButton(context, "Details") { log.visibility = if (log.visibility == View.GONE) View.VISIBLE else View.GONE }.apply { setPadding(0, 0, 0, 0); minHeight = dp(context, 40) }, Kit.lp(Kit.WRAP, Kit.WRAP))
             addView(log)
             visibility = View.GONE
         }
@@ -123,7 +123,7 @@ class MainActivity : Activity(), TaskRunner.Listener {
 
     private fun open(what: Class<out Activity>) = startActivity(Intent(this, what))
 
-    /** The brand moment: a round window of live Drift with the canopy in its calm middle. It is the talk button. */
+    /** The brand moment: a full-width card of live Drift with the 56 dp talk button in its calm middle. The whole card talks. */
     private fun hero(): View {
         aurora = Aurora(this).apply { intensity = 0.95f }
         heroButton = ImageView(this).apply {
@@ -133,11 +133,11 @@ class MainActivity : Activity(), TaskRunner.Listener {
             background = Kit.round(Kit.col(context, R.color.primary), dp(context, 28).toFloat())
         }
         val orb = FrameLayout(this).apply {
-            background = Kit.round(Kit.col(context, R.color.surface), dp(context, 66).toFloat())
+            background = Kit.round(Kit.col(context, R.color.surface), dp(context, 28).toFloat())
             clipToOutline = true
             addView(aurora, FrameLayout.LayoutParams(Kit.MATCH, Kit.MATCH))
             addView(heroButton, FrameLayout.LayoutParams(dp(context, 56), dp(context, 56), Gravity.CENTER))
-            foreground = Kit.pressable(context, 0, 66)
+            foreground = Kit.pressable(context, 0, 28)
             contentDescription = "Talk to Parachute"
             isClickable = true
             isFocusable = true
@@ -148,7 +148,7 @@ class MainActivity : Activity(), TaskRunner.Listener {
         heroSub = Kit.soft(this, "").apply { gravity = Gravity.CENTER; maxLines = 2; ellipsize = TextUtils.TruncateAt.END }
         return Kit.column(this) {
             gravity = Gravity.CENTER_HORIZONTAL
-            addView(orb, LinearLayout.LayoutParams(dp(context, 132), dp(context, 132)))
+            addView(orb, LinearLayout.LayoutParams(Kit.MATCH, dp(context, 180)))
             addView(heroTitle, Kit.lp(top = dp(context, 14), start = dp(context, 24), end = dp(context, 24)))
             addView(heroSub, Kit.lp(top = dp(context, 2), start = dp(context, 24), end = dp(context, 24)))
         }
@@ -310,8 +310,13 @@ class MainActivity : Activity(), TaskRunner.Listener {
         val end = lines.lastOrNull { it.startsWith("DONE") || it.startsWith("NOT DONE") || it.startsWith("STOPPED") }
         lastRun.visibility = if (lines.isEmpty()) View.GONE else View.VISIBLE
         // "DONE: …" is the log's wording; here it is a sentence.
-        lastSummary.text = (end ?: lines.firstOrNull().orEmpty())
-            .replaceFirst(Regex("^NOT DONE:\\s*"), "Not done · ").replaceFirst(Regex("^DONE:\\s*"), "Done · ").replaceFirst(Regex("^STOPPED.*"), "Stopped")
+        val last = end ?: lines.firstOrNull().orEmpty()
+        lastSummary.text = when {
+            last.startsWith("NOT DONE") -> Kit.humanResult(false, false, last.substringAfter(":"))
+            last.startsWith("DONE") -> Kit.humanResult(true, false, last.substringAfter(":"))
+            last.startsWith("STOPPED") -> "Stopped"
+            else -> last
+        }
     }
 
     /** The last runs (files/runs.jsonl, written by TaskRunner) as cards: result and request; a tap runs it again. */
@@ -326,7 +331,7 @@ class MainActivity : Activity(), TaskRunner.Listener {
                 val stopped = run.optBoolean("stopped")
                 val task = run.optString("task")
                 val icon = if (ok) R.drawable.ic_l_ok else if (stopped) R.drawable.ic_l_minus else R.drawable.ic_l_alert
-                val what = if (stopped) "Stopped" else run.optString("summary").ifBlank { if (ok) "Done" else "Not done" }
+                val what = Kit.humanResult(ok, stopped, run.optString("summary"))
                 val detail = listOfNotNull(Kit.ago(run.optLong("at")), what).joinToString(" · ")
                 addView(Kit.line(context, icon, task.replaceFirstChar { it.uppercase() }, detail, Kit.icon(context, R.drawable.ic_l_replay, R.color.on_surface_variant, 20),
                     iconTint = if (ok) R.color.ok else if (stopped) R.color.on_surface_variant else R.color.warn) { AssistantService.task(context, task) }.apply {

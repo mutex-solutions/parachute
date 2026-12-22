@@ -71,7 +71,7 @@ object Kit {
     fun title(c: Context, s: CharSequence) = text(c, s, 16f, medium = true)
     fun body(c: Context, s: CharSequence) = text(c, s, 14f, R.color.on_surface_variant)
     /** A section label: 13 sp medium in the accent, sentence case. */
-    fun label(c: Context, s: CharSequence) = text(c, s, 13f, R.color.primary, medium = true)
+    fun label(c: Context, s: CharSequence) = text(c, s, 14f, R.color.primary, medium = true)
 
     /** Supporting text: 14 sp in on_surface at 86 %. */
     fun soft(c: Context, s: CharSequence, sizeSp: Float = 14f) = text(c, s, sizeSp).apply { setTextColor(alpha(col(c, R.color.on_surface), 0.86f)) }
@@ -324,6 +324,24 @@ object Kit {
     }
 
     /** True when the phone's "Remove animations" is on, or the app's own switch. */
+    /**
+     * A run's result as a person would say it: the agent's own summary as a sentence, and plain reasons instead of
+     * the log's words for the ways a run ends without doing the task.
+     */
+    fun humanResult(ok: Boolean, stopped: Boolean, summary: String): String {
+        val s = summary.trim().removePrefix("nothing was done:").trim()
+        val low = s.lowercase()
+        return when {
+            stopped -> "Stopped"
+            "plan was not approved" in low || low.startsWith("cancelled") -> "Not done · you cancelled the plan"
+            "did not approve" in low -> "Not done · you said no to " + s.substringAfterLast(": ", "a risky step").replace("click ", "tapping ")
+            "failed segments" in low -> "Not done · it tried three ways and could not do it"
+            s.isBlank() -> if (ok) "Done" else "Not done"
+            ok -> s.replaceFirstChar { it.uppercase() }
+            else -> "Not done · " + s.replaceFirstChar { it.lowercase() }
+        }
+    }
+
     /** When a run happened, in a few words: "just now", "5 min ago", "14:05", "Mon 14:05". Null without a time. */
     fun ago(at: Long, now: Long = System.currentTimeMillis()): String? {
         if (at <= 0) return null

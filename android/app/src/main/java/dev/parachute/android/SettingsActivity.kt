@@ -112,6 +112,13 @@ class SettingsActivity : Activity() {
             addView(status, Kit.lp(0, Kit.WRAP, 1f, start = dp(context, 12)))
         }
         root.addView(statusRow, Kit.lp(top = dp(this, 12)))
+        // A result belongs to what was tested: any edit takes it away.
+        val stale = object : android.text.TextWatcher {
+            override fun beforeTextChanged(t: CharSequence?, a: Int, b: Int, c: Int) = Unit
+            override fun onTextChanged(t: CharSequence?, a: Int, b: Int, c: Int) = Unit
+            override fun afterTextChanged(t: android.text.Editable?) { statusRow?.visibility = View.GONE }
+        }
+        for (name in listOf("baseUrl", "model", "key")) fields[name]?.addTextChangedListener(stale)
         root.addView(Kit.group(this) {
             addView(Kit.switchRow(context, "Check the plan with me first", "Show a short plan and wait for “start”", s.planCheck, R.drawable.ic_l_lock) { s = s.copy(planCheck = it) })
         }, Kit.lp(top = dp(this, 12)))
