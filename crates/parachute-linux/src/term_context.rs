@@ -569,7 +569,11 @@ mod tests {
         let mut w = terminal_window(1, child.id());
         w.class = "notes".into();
         w.title = "notes".into();
-        let found = is_terminal(&w);
+        // `spawn` returns a moment before the kernel sets the new program's name.
+        let found = (0..100).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            is_terminal(&w)
+        });
         w.pid = std::process::id();
         let other = is_terminal(&w);
         w.title = "Hello Kitty terminal shop".into();
