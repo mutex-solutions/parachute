@@ -371,12 +371,14 @@ pub fn run_task<P: Platform + ?Sized>(
             let confirmed = live.early_done || live.gate_confirms();
             if confirmed {
                 add_time(|x| x.check_ms += live.gate_ms);
-                // A "done" reply carries the answer the user asked for; keep it.
+                // A "done" reply carries the answer the user asked for; keep it. Without one, the
+                // last note is the planner's instruction for its next step ("Navigate to ..."),
+                // not something to say to the user: leave it empty so the user hears "Done.".
                 let summary = answer
                     .as_ref()
                     .and_then(|a| a["done"].as_str())
                     .map(String::from)
-                    .unwrap_or_else(|| turns.last().map_or_else(String::new, |t| t.note.clone()));
+                    .unwrap_or_default();
                 log(&format!(
                     "check (early, {}): Confirmed after the last segment ({} ms waited); {}",
                     decider.name(),
