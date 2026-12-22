@@ -10,6 +10,7 @@ Settings and menu.
 | `listening` | canopy in the accent colour, the payload pulses |
 | `thinking` | the payload circles under the canopy, the smoke colours flow through the mark |
 | `working` | canopy and cords breathe, the smoke colours flow |
+| `asking` | canopy and payload in the theme's yellow, blinking every 1.2 s: Parachute waits for your answer |
 | `done` | green, a tick under the canopy (2.6 s, then idle) |
 | `error` | red, an exclamation mark under the canopy |
 
@@ -60,7 +61,10 @@ and reads one JSON object per line:
 {"alt": "working", "class": "working", "tooltip": "Parachute is working\nOpening Chromium\nEsc stops it", "smoke": ["#bd93f9", "#ff79c6", "#8be9fd"]}
 ```
 
-- `class` (or `alt`): `idle`, `listening`, `thinking`, `working`, `done` or `error`.
+- `class` (or `alt`): `idle`, `listening`, `thinking`, `working`, `asking`, `done` or
+  `error`. Anything else is shown as idle.
+- `color`: the state's colour (`#rrggbb`), used when present; without it the
+  widget picks the theme's own.
 - `tooltip`: shown on hover.
 - `smoke`: the three colours of Parachute's gradient. Without it the widget
   takes the theme's accent, `color5` and `color6` from its `colors.toml`.
@@ -75,4 +79,5 @@ In the widget's entry in `shell.json`:
 | Key | Meaning |
 |---|---|
 | `command` | Path of the `parachute` binary, tried first. |
+| `outline` | `true` draws the canopy as an outline filled at 28 % instead of solid. |
 | `demo` | Pin a state (`"working"`, ...) and start no watcher. For screenshots. |

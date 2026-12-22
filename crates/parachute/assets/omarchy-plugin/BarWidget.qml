@@ -210,13 +210,13 @@ BarWidget {
     onRunningChanged: if (!running) root.orbit = 0.25
   }
 
-  // 1 -> 0.35 -> 1 every 1.2 s while Parachute waits for an answer.
+  // 1 -> 0.45 -> 1 every 1.2 s while Parachute waits for an answer.
   property real blink: 1
   SequentialAnimation on blink {
     loops: Animation.Infinite
     running: root.asking && root.moving
-    NumberAnimation { from: 1; to: 0.35; duration: 600; easing.type: Easing.InOutSine }
-    NumberAnimation { from: 0.35; to: 1; duration: 600; easing.type: Easing.InOutSine }
+    NumberAnimation { from: 1; to: 0.45; duration: 600; easing.type: Easing.InOutSine }
+    NumberAnimation { from: 0.45; to: 1; duration: 600; easing.type: Easing.InOutSine }
     onRunningChanged: if (!running) root.blink = 1
   }
 
