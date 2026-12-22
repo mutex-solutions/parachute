@@ -130,8 +130,11 @@ Parachute streams the model's reply and runs each step of a segment as soon as t
 - After a segment whose goal held, Jev is asked whether the whole task is done while the model plans the next segment. If Jev is confident, the run ends without waiting for the model to say so.
 - Model and checker connections are opened when a run starts (on Android, when you start speaking).
 - The maps of apps the task names are shown from the first turn, so the model can open an app and keep going in one segment.
+- An `open` step ends when the app's window is in front and readable (Hyprland; on Android when the app is up), so the model never guesses a wait for it.
+- A task that starts with "Open <an installed app>" gets the app opened before the model is asked. "Open the calculator" needs no planner call at all: the checker confirms it.
+- The pill says what is happening this moment ("Thinking", "Opening Files", "Waiting for Pictures", "Planning the next step") and counts the seconds of any wait longer than one.
 
-Each can be turned off for comparisons: `PARACHUTE_STREAM=0`, `PARACHUTE_EARLY_CHECK=0`, `PARACHUTE_PREWARM=0`, `PARACHUTE_TARGET_MAPS=0`. `parachute run --json` reports `timing.first_action_ms` (start of the run to the first action) and `model_first_text_ms` (time to the first reply text of each model call).
+Each can be turned off for comparisons: `PARACHUTE_STREAM=0`, `PARACHUTE_EARLY_CHECK=0`, `PARACHUTE_PREWARM=0`, `PARACHUTE_TARGET_MAPS=0`, `PARACHUTE_FAST_OPEN=0`. `parachute run --json` reports `timing.first_action_ms` (start of the run to the first action) and `model_first_text_ms` (time to the first reply text of each model call).
 
 Then:
 
