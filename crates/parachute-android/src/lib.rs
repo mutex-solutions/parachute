@@ -45,6 +45,9 @@ impl<T: Transport + ?Sized> Transport for Box<T> {
     }
 }
 
+/// How long an `open` whose settle wait saw nothing move waits for the app to come to the front.
+const OPEN_WAIT: Duration = Duration::from_millis(2500);
+
 /// One line per effect, for the action log.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct Logged {
@@ -268,6 +271,7 @@ impl<T: Transport> AndroidPlatform<T> {
 
     fn run_effect(&mut self, effect: &Effect) -> Result<String, (DispatchError, String)> {
         let stale = |m: &str| (DispatchError::Stale, m.to_string());
+        let app_before = self.screen.ui.app.clone();
         let mut settle = "action";
         let done = match effect {
             Effect::Act { window, id, action } => {
@@ -327,10 +331,27 @@ impl<T: Transport> AndroidPlatform<T> {
             Effect::Shell(_) => Err((DispatchError::Denied, "there is no shell on Android".into())),
         }?;
         // Wait until the screen stops changing (the app's IdleWaiter), instead of a fixed sleep.
-        let how = match self.transport.call("settle", json!({"kind": settle})) {
+        let mut how = match self.transport.call("settle", json!({"kind": settle})) {
             Ok(v) => v["how"].as_str().unwrap_or("").to_string(),
             Err(_) => String::new(),
         };
+        // An intent can take a moment to bring its app up: the screen is still the old app's and
+        // nothing has moved yet, so the settle wait sees "no change" and the step would end on
+        // the screen it started from. `open` promises the planner the app in front, so wait for it.
+        if settle != "action" && how == "no_change" {
+            let start = Instant::now();
+            while start.elapsed() < OPEN_WAIT {
+                std::thread::sleep(Duration::from_millis(80));
+                self.refresh();
+                if self.screen.ui.app != app_before {
+                    how = format!("app in front after {} ms", start.elapsed().as_millis());
+                    if let Ok(v) = self.transport.call("settle", json!({"kind": settle})) {
+                        how = format!("{how}, {}", v["how"].as_str().unwrap_or(""));
+                    }
+                    break;
+                }
+            }
+        }
         Ok(if how.is_empty() {
             done
         } else {

@@ -11,8 +11,12 @@ use std::time::{Duration, Instant};
 
 /// The longest an `open` waits for the app's window. A cold LibreOffice needs about 3 s.
 pub const LAUNCH_WAIT: Duration = Duration::from_millis(6000);
-/// After the window is focused: time for the app to publish its accessibility tree.
-const SETTLE: Duration = Duration::from_millis(120);
+/// After the window is focused: a breath before the first read of the screen.
+const SETTLE: Duration = Duration::from_millis(60);
+/// How long a launched app that joined the accessibility bus gets to publish its window's tree.
+pub const TREE_WAIT: Duration = Duration::from_millis(2500);
+/// How long to look for the app on the accessibility bus before taking it as one without a tree.
+pub const TREE_GRACE: Duration = Duration::from_millis(300);
 const POLL: Duration = Duration::from_millis(40);
 
 /// The windows that were open before a launch.

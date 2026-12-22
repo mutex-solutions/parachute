@@ -350,6 +350,45 @@ impl LinuxBackend {
         Ok("inserted with EditableText (uinput unavailable)".into())
     }
 
+    /// The bus names of the apps on the accessibility bus.
+    fn a11y_apps(&self) -> BTreeSet<String> {
+        self.rt
+            .block_on(async { tokio::time::timeout(Duration::from_millis(500), self.atspi.apps()).await })
+            .ok()
+            .and_then(Result::ok)
+            .map(|apps| apps.into_iter().map(|(_, o)| o.bus).collect())
+            .unwrap_or_default()
+    }
+
+    /// After a launched window came to the front: wait until its accessibility tree can be read.
+    ///
+    /// A window is mapped a few hundred milliseconds before its app publishes the tree. A look
+    /// in between shows an empty window under the compositor's class name ("libreoffice-writer")
+    /// instead of the app's own id ("soffice"), and a plan made from that fails on its first
+    /// step. An app that never joins the accessibility bus (a terminal, Files on Omarchy) is
+    /// given up on after [`launch_wait::TREE_GRACE`]; one that joined gets [`launch_wait::TREE_WAIT`].
+    /// Returns how long the tree took, or `None` if there is none to read.
+    fn wait_for_tree(&mut self, apps_before: &BTreeSet<String>) -> Option<u128> {
+        let start = Instant::now();
+        let mut joined = false;
+        loop {
+            self.refresh();
+            if !self.ui.nodes.is_empty() {
+                return Some(start.elapsed().as_millis());
+            }
+            joined = joined || self.a11y_apps().difference(apps_before).next().is_some();
+            let limit = if joined {
+                launch_wait::TREE_WAIT
+            } else {
+                launch_wait::TREE_GRACE
+            };
+            if start.elapsed() >= limit {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(40));
+        }
+    }
+
     fn atspi_conn(&self) -> zbus::Connection {
         self.atspi.connection().clone()
     }
@@ -425,12 +464,16 @@ impl LinuxBackend {
             }
             Effect::Open(target) => {
                 let before = launch_wait::Before::now();
+                let apps_before = self.a11y_apps();
                 let id = launch::open(target).map_err(|e| (DispatchError::Denied, format!("{e:#}")))?;
                 // The step ends when the app's window is in front, so the next step (or the next
                 // look at the screen) meets the app, not the desktop it was started from.
                 Ok(
                     match before.wait(self.events.as_ref(), launch_wait::LAUNCH_WAIT) {
-                        Some(note) => format!("launched {id}; {note}"),
+                        Some(note) => match self.wait_for_tree(&apps_before) {
+                            Some(ms) => format!("launched {id}; {note}, readable {ms} ms later"),
+                            None => format!("launched {id}; {note}"),
+                        },
                         None => format!("launched {id}"),
                     },
                 )

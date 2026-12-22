@@ -413,9 +413,15 @@ impl Atspi {
             && role != "password text"
             && interfaces.iter().any(|i| i == "org.a11y.atspi.Text")
             && let Ok(t) = self.proxy(&obj, "org.a11y.atspi.Text").await
-            && let Ok(s) = t.call::<_, _, String>("GetText", &(0i32, 2000i32)).await
         {
-            value = s;
+            // Ask for exactly the text that is there. LibreOffice answers an end offset past
+            // the text's end with nothing at all, so a Writer paragraph read with a fixed end
+            // always looked empty and typed text could never be seen or confirmed.
+            let count = t.get_property::<i32>("CharacterCount").await.unwrap_or(2000);
+            value = t
+                .call::<_, _, String>("GetText", &(0i32, count.clamp(0, 2000)))
+                .await
+                .unwrap_or_default();
         }
         if value.is_empty()
             && interfaces.iter().any(|i| i == "org.a11y.atspi.Value")
