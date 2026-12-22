@@ -256,8 +256,8 @@ class MainActivity : Activity(), TaskRunner.Listener {
         }
         if (TaskRunner.running) { icon = R.drawable.ic_stop; speed = 1.1f; if (state !is UiState.Plan) says = "Stop"; if (state !is UiState.Working && state !is UiState.Approval && state !is UiState.Plan) { title = "Working…"; sub = "" } }
         // One place says it. While the pill is shown it and the big card do ("Ready" would contradict "Listening"); a
-        // missing permission is the big card's own text. The line keeps its place, so nothing below it moves.
-        statusRow.visibility = if (pillShown || !allSet) View.INVISIBLE else View.VISIBLE
+        // missing permission is the big card's own text. Under the pill the line keeps its place, so nothing moves.
+        statusRow.visibility = if (pillShown) View.INVISIBLE else if (!allSet) View.GONE else View.VISIBLE
         heroTitle.text = title
         heroSub.text = sub
         // Never gone: the box below must not jump each time the words change.
@@ -278,7 +278,7 @@ class MainActivity : Activity(), TaskRunner.Listener {
         val key = SettingsStore(this).load().ready
         allSet = mic && access && key
         missing = when {
-            key && mic -> "Turn on accessibility" to "Off now. Parachute needs it to read the screen and tap."
+            key && mic -> "Turn on accessibility" to "Off now. Parachute needs it to act for you."
             key && access -> "Allow the microphone" to "Off now. Tap to allow it, or type below."
             access && mic -> "Add your AI key" to "Parachute thinks with an AI model you choose."
             else -> "Almost ready" to "Tap to finish the setup."
@@ -312,7 +312,7 @@ class MainActivity : Activity(), TaskRunner.Listener {
         offered = now
         setup.removeAllViews()
         val row = when (now) {
-            "notifications" -> Kit.navRow(this, R.drawable.ic_l_bell, "Turn on notifications", "See what Parachute is doing and stop it from any app") { askNotifications() }
+            "notifications" -> Kit.navRow(this, R.drawable.ic_l_bell, "Turn on notifications", "See progress and stop it from any app") { askNotifications() }
             "assistant" -> Kit.navRow(this, R.drawable.ic_l_assist, "Use the power button", "Make Parachute your digital assistant") { runCatching { startActivity(AssistService.settingsIntent()) } }
             else -> return
         }
@@ -447,13 +447,15 @@ class MainActivity : Activity(), TaskRunner.Listener {
             addView(Kit.textButton(context, "Copy the log for a bug report") {
                 getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Parachute log", TaskRunner.lines().joinToString("\n")))
                 announceCopied()
-            }.apply { textSize = 14f; minHeight = dp(context, 48); setPadding(0, 0, dp(context, 16), 0) })
+            }.apply { textSize = 14f; minHeight = dp(context, 48); gravity = Gravity.CENTER_VERTICAL; setPadding(0, 0, dp(context, 16), 0) })
         }
         addView(Kit.row(context) {
             addView(Kit.smallButton(context, "Run again", primary = false) { AssistantService.task(context, request) })
             if (steps.isNotEmpty()) addView(Kit.textButton(context, "Show steps") {}.apply {
                 textSize = 14f
                 minHeight = dp(context, 48)
+                // From the start, not centred: the words change under a transition, which would cut the last letter.
+                gravity = Gravity.CENTER_VERTICAL
                 setPadding(dp(context, 16), 0, dp(context, 16), 0)
                 setOnClickListener {
                     val show = list.visibility == View.GONE

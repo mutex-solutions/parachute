@@ -77,7 +77,7 @@ class SettingsActivity : Activity() {
         val speaks = if (s.speak) "speaks replies" else "silent replies"
         section("The AI", first = true) {
             addView(Kit.navRow(context, R.drawable.ic_l_key, "AI model and key", if (s.ready) "${if (s.baseUrl.isNotBlank()) "Custom server" else if (s.api == "openai") "OpenAI-compatible" else "Anthropic"} · ${s.model}" else "Not set yet · tap to add your key") { open("model") })
-            addView(Kit.navRow(context, R.drawable.ic_l_shield, "Safety", "Asks before risky steps, like sending or paying") { open("checker") })
+            addView(Kit.navRow(context, R.drawable.ic_l_shield, "Safety", "Asks before sending, paying or deleting") { open("checker") })
             planSwitch()
         }
         section("Talking") {
@@ -88,7 +88,7 @@ class SettingsActivity : Activity() {
             addView(Kit.navRow(context, R.drawable.ic_l_theme, "Appearance", "${themeName(s.theme)} · " + if (s.reduceMotion) "less motion" else "full motion") { open("look") })
             addView(Kit.navRow(context, R.drawable.ic_l_assist, "Access and shortcuts", if (AssistService.held(context)) "Power button, tile and permissions" else "The power button is not set up") { open("calling") })
             addView(Kit.navRow(context, R.drawable.ic_l_pulse, "Self-test", "Checks this phone, without AI") { startActivity(Intent(context, SelfTestActivity::class.java)) })
-            addView(Kit.navRow(context, R.drawable.ic_l_help, "Help", "What to say, how to open and stop Parachute") { startActivity(Intent(context, HelpActivity::class.java)) })
+            addView(Kit.navRow(context, R.drawable.ic_l_help, "Help", "What to say, how to start and stop") { startActivity(Intent(context, HelpActivity::class.java)) })
         }
         root.addView(Kit.soft(this, "Parachute ${runCatching { Core.nativeVersion().substringAfterLast(' ') }.getOrDefault("")} · open source, Apache-2.0", 13f).apply { gravity = android.view.Gravity.CENTER }, Kit.lp(top = dp(this, 24)))
     }
@@ -135,7 +135,7 @@ class SettingsActivity : Activity() {
         }
         Kit.section(root, "Your answer")
         root.addView(Kit.fact(this, R.drawable.ic_l_shield, "Risky steps need your tap", "Only the button on the pill says yes. Voice and notifications can only say no. No answer means no."))
-        root.addView(Kit.fact(this, R.drawable.ic_l_stopc, "Stop at any time", "Tap Stop on the pill or in the notification, or tap the tile."))
+        root.addView(Kit.fact(this, R.drawable.ic_l_stopc, "Stop at any time", "Tap Stop on the pill, in the notification or on the tile."))
         section("Every request") { planSwitch() }
         Kit.section(root, "Checking the result · optional")
         root.addView(Kit.soft(this, "After each task Parachute checks that it is really done. You can leave both empty."), Kit.lp(start = dp(this, 8), end = dp(this, 8)))
@@ -238,7 +238,7 @@ class SettingsActivity : Activity() {
             val notes = getSystemService(android.app.NotificationManager::class.java).areNotificationsEnabled()
             addView(way(R.drawable.ic_l_mic, "Microphone", if (mic) "On only while the pill is on screen" else "Off · Parachute cannot hear you", mic, "Allow") { if (mic) appDetails() else PermissionActivity.show(context, PermissionActivity.MICROPHONE) })
             addView(way(R.drawable.ic_l_access, "Accessibility", if (access) "Reads the screen and taps for you" else "Off · Parachute cannot act on the screen", access, "Turn on") { if (access) system(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)) else PermissionActivity.show(context, PermissionActivity.ACCESSIBILITY) })
-            addView(way(R.drawable.ic_l_bell, "Notifications", if (notes) "Show what Parachute is doing, with a Stop button" else "Off · turn on to stop Parachute from any app", notes, "Turn on") { system(Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, packageName)) })
+            addView(way(R.drawable.ic_l_bell, "Notifications", if (notes) "Show progress and a Stop button" else "Off · no progress or Stop", notes, "Turn on") { system(Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, packageName)) })
         }
         root.addView(Kit.group(this) {
             addView(Kit.navRow(context, R.drawable.ic_l_replay, "Go through the setup again", "Microphone, accessibility and AI key") { startActivity(Intent(context, OnboardingActivity::class.java)) })

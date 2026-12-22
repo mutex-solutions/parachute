@@ -37,7 +37,7 @@ class PermissionActivity : Activity() {
                 cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
             }
             isClickable = true
-            addView(Kit.badge(context, if (mic) R.drawable.ic_l_mic else R.drawable.ic_l_access, 56), Kit.lp(dp(context, 56), dp(context, 56), gravity = Gravity.CENTER_HORIZONTAL))
+            addView(Kit.badge(context, if (mic) R.drawable.ic_l_mic else R.drawable.ic_l_access, 56, R.color.tonal, R.color.on_tonal), Kit.lp(dp(context, 56), dp(context, 56), gravity = Gravity.CENTER_HORIZONTAL))
             addView(Kit.text(context, if (mic) "Allow the microphone" else "Turn on accessibility", 24f).apply {
                 gravity = Gravity.CENTER
                 isAccessibilityHeading = true
@@ -86,10 +86,10 @@ class PermissionActivity : Activity() {
     }
 
     private fun step(number: Int, text: String): LinearLayout = Kit.row(this) {
-        addView(Kit.text(context, "$number", 14f, R.color.on_primary_container, medium = true).apply {
+        addView(Kit.text(context, "$number", 14f, R.color.on_tonal, medium = true).apply {
             gravity = Gravity.CENTER
             setLineSpacing(0f, 1f)
-            background = Kit.round(Kit.col(context, R.color.primary_container), dp(context, 14).toFloat())
+            background = Kit.round(Kit.col(context, R.color.tonal), dp(context, 14).toFloat())
         }, Kit.lp(dp(context, 28), dp(context, 28)))
         addView(Kit.text(context, text, 16f), Kit.lp(0, Kit.WRAP, 1f, start = dp(context, 16)))
     }
