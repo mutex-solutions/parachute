@@ -203,7 +203,9 @@ fn pct(v: &mut [u64], p: f64) -> u64 {
 
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let dir = PathBuf::from(args.first().expect("usage: turn_bench CORPUS_DIR [options]"));
+    let Some(dir) = args.first().map(PathBuf::from) else {
+        anyhow::bail!("usage: turn_bench CORPUS_DIR [options]");
+    };
     let opt = |name: &str| {
         args.iter()
             .position(|a| a == name)
