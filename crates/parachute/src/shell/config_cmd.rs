@@ -97,10 +97,7 @@ pub fn run(cmd: ConfigCmd) -> Result<()> {
                 &c.paths.config
             };
             println!("{key} = {shown}  ({})", file.display());
-            if let Some(e) = k
-                .env
-                .filter(|e| std::env::var_os(e).is_some_and(|v| !v.is_empty()))
-            {
+            if let Some(e) = k.env.filter(|e| store::env_overrides(e)) {
                 eprintln!("note: {e} is set in this environment and overrides the file");
             }
         }

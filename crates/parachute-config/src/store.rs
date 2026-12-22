@@ -344,6 +344,11 @@ impl Config {
 /// are not mistaken for overrides from the user's environment (also by programs it starts).
 pub const FROM_FILES_VAR: &str = "PARACHUTE_ENV_FROM_FILES";
 
+/// True when `name` is in the real environment, not put there from the settings files.
+pub fn env_overrides(name: &str) -> bool {
+    std::env::var_os(name).is_some_and(|v| !v.is_empty()) && !from_files().iter().any(|n| n == name)
+}
+
 fn from_files() -> Vec<String> {
     std::env::var(FROM_FILES_VAR)
         .map(|v| v.split(',').map(str::to_string).collect())
