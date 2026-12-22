@@ -14,6 +14,8 @@ crate-type = ["rlib", "cdylib"]
 
 [dependencies]
 parachute-core = { path = "../parachute-core" }
+# The turn rules only (when is a spoken request finished); no audio device code.
+parachute-voice = { path = "../parachute-voice", default-features = false }
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true

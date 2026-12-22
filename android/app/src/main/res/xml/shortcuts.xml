@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Long-press the launcher icon: Talk opens the assistant at once. -->
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="talk"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_talk"
+        android:shortcutShortLabel="@string/talk_short"
+        android:shortcutLongLabel="@string/talk">
+        <intent
+            android:action="dev.parachute.android.TALK"
+            android:targetPackage="dev.parachute.android"
+            android:targetClass="dev.parachute.android.assist.TalkActivity" />
+    </shortcut>
+</shortcuts>

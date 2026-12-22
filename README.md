@@ -167,7 +167,11 @@ adb install -r android/app/build/outputs/apk/debug/app-debug.apk
 ./android/build.sh release               # the release variant; signing: docs/releasing.md
 ```
 
-On the phone, open Parachute and follow the numbered steps it shows: turn on its accessibility service, enter the model settings (API kind, base URL, key, model; optionally a checker model, a TypeSafe Jev key and an ElevenLabs key), and allow the microphone. Keys are sealed with a key in the Android Keystore. Then type a task and press Run, or press Speak and say it.
+On the phone, open Parachute and follow the welcome steps: turn on its accessibility service, enter the model settings (API kind, key, model, optionally a base URL), allow the microphone, and make Parachute the phone's digital assistant. A checker model, a TypeSafe Jev key, an ElevenLabs key, turn detection (Patient, Normal, Fast), plan-check and the look are in Settings. Keys are sealed with a key in the Android Keystore.
+
+Open the assistant with a long press on the power button or a swipe from a bottom corner (as the digital assistant), with the Parachute tile in Quick Settings, the Talk shortcut on the app icon, or the button in the app. A pill stays on top of every app until you close it: say what you want, and when the task is done it listens for the next one. Talking while it speaks stops the speech. You can also type a task in the app.
+
+Self-test (in the app, no model or key needed) checks the core, the accessibility service, the microphone, speaking, hearing, and a fixed program that opens Settings and goes Home.
 
 - Speech uses the phone's own recognizer (on-device when available) and text-to-speech. With an ElevenLabs key it uses Scribe and Flash instead.
 - While a task runs, a red Stop chip sits over the status bar and the notification has a Stop action. Stop ends the run within one step.

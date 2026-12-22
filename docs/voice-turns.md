@@ -190,6 +190,13 @@ socket for the pill) and `TtyPlanApprover` in `crates/parachute/src/main.rs`.
 
 Nothing in `android/` was changed for this. The specification:
 
+> Status (android-app branch): built. The operation `turn` exists (`ondevice::turn`) and the
+> assistant session uses it (`assist/Turn.kt`: an unfinished sentence waits for the rest, up to
+> the preset's longest silence, and is joined with it); Settings has the three presets, your own
+> silence value (300 to 2000 ms) and a "Smart end of turn" switch. The plan check runs through
+> `plan::run_task_checked` with the host method `plan` (`assist/PlanCheck.kt`). Not built: the
+> 2.5 s continuation after a task has started, and the spoken stop words while a task runs.
+
 **1. Turn detection with the system recognizer.** `SpeechRecognizer` ends a turn
 on its own silence rule, which cuts mid-sentence pauses, and the
 `EXTRA_SPEECH_INPUT_*_SILENCE_LENGTH_MILLIS` extras are ignored by most on-device

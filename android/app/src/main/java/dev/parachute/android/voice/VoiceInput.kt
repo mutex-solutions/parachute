@@ -34,6 +34,8 @@ class VoiceInput(
     private val context: Context,
     private val onState: (State, String) -> Unit,
     private val onText: (String, VoiceTiming) -> Unit,
+    /** The live microphone level, 0..1, a few times a second while listening. */
+    private val onLevel: (Float) -> Unit = {},
 ) {
     enum class State { IDLE, LISTENING, TRANSCRIBING, ERROR }
 
@@ -48,8 +50,12 @@ class VoiceInput(
     var listening = false
         private set
 
+    /** Silence that ends the turn, from the turn detection preset. */
+    private var endSilenceMs = Capture.END_SILENCE_MS
+
     fun start(settings: AppSettings, testAudio: File? = null) {
         cancel()
+        endSilenceMs = settings.endSilenceMs
         val id = ++session
         listening = true
         onState(State.LISTENING, "Listening…")
@@ -102,9 +108,14 @@ class VoiceInput(
     private fun scribe(id: Int, key: String, testAudio: File?) {
         thread(name = "parachute-listen") {
             try {
-                val c = Capture(if (testAudio != null) FileSource(testAudio) else MicSource())
+                val c = Capture(if (testAudio != null) FileSource(testAudio) else MicSource(), endSilenceMs)
                 main.post { if (id == session) capture = c else c.finish() }
-                val heard = c.record()
+                var frames = 0
+                val heard = c.record(
+                    onSpeech = { main.post { if (id == session) onState(State.LISTENING, "…") } },
+                    // Every third 20 ms frame is enough for a level meter.
+                    onLevel = { level -> if (frames++ % 3 == 0) main.post { if (id == session) onLevel(level) } },
+                )
                 if (id != session) return@thread
                 if (heard == null) {
                     main.post { fail(id, "Didn't hear anything. Try again.") }
@@ -145,6 +156,9 @@ class VoiceInput(
             .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
             .putExtra(RecognizerIntent.EXTRA_LANGUAGE, locale)
             .putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
+            // Hints only: recognizers are free to ignore them (Google's on-device one honours them in part).
+            .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, endSilenceMs.toLong())
+            .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, endSilenceMs.toLong())
         // startListening hands the intent over later, on the main looper: the pipe stays open until the session ends.
         var pipe: ParcelFileDescriptor? = null
         if (testAudio != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -170,7 +184,11 @@ class VoiceInput(
 
             override fun onReadyForSpeech(params: Bundle?) { Log.d(TAG, "ready") }
             override fun onBeginningOfSpeech() = current { Log.d(TAG, "speech began"); lastVoiceAt = SystemClock.uptimeMillis() }
-            override fun onRmsChanged(rmsdB: Float) = current { if (rmsdB >= VOICE_RMS_DB && endpointAt == 0L) lastVoiceAt = SystemClock.uptimeMillis() }
+            override fun onRmsChanged(rmsdB: Float) = current {
+                if (rmsdB >= VOICE_RMS_DB && endpointAt == 0L) lastVoiceAt = SystemClock.uptimeMillis()
+                // Recognizers report about -2 dB (quiet) to 10 dB (loud).
+                onLevel(((rmsdB + 2f) / 12f).coerceIn(0f, 1f))
+            }
             override fun onBufferReceived(buffer: ByteArray?) = Unit
             override fun onEvent(eventType: Int, params: Bundle?) = Unit
 

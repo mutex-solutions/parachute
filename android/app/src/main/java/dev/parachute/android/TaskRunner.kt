@@ -290,7 +290,7 @@ object TaskRunner {
 
         val timing = timing(outcome, voice, startAt, endAt, firstActionAt)
         val result = JSONObject().put("task", task).put("ok", ok).put("stopped", stopped).put("summary", summary)
-            .put("model", settings.model).put("timing", timing)
+            .put("model", settings.model).put("timing", timing).put("at", System.currentTimeMillis())
         outcome?.let { result.put("outcome", it) }
         var reported = false
         fun report(resultAudioAt: Long) {
@@ -375,6 +375,8 @@ object TaskRunner {
                 line(if (yes) "you allowed: $what" else "you did not allow: $what")
                 JSONObject().put("ok", true).put("result", JSONObject().put("approved", yes)).toString()
             }
+            // Plan-check mode: the plan goes on the pill and waits for yes or no (assist/PlanCheck.kt).
+            "plan" -> dev.parachute.android.assist.PlanCheck.host(argsJson)
             else -> {
                 if (firstActionAt == 0L && method in ACTIONS) firstActionAt = SystemClock.uptimeMillis()
                 // The pill names the step before the input goes out, so the words never trail the screen.

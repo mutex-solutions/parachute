@@ -110,6 +110,7 @@ fn run(transport: Jni, request: &str) -> Value {
             out
         }
         "test_model" => crate::ondevice::test_model(&req),
+        "turn" => crate::ondevice::turn(&req),
         "prewarm" => crate::ondevice::prewarm(&req),
         other => json!({"ok": false, "error": format!("unknown op {other:?}")}),
     }
