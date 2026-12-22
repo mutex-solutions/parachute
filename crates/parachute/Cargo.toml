@@ -19,6 +19,8 @@ parachute-linux = { path = "../parachute-linux" }
 parachute-android = { path = "../parachute-android" }
 parachute-voice = { path = "../parachute-voice" }
 parachute-overlay = { path = "../parachute-overlay" }
+parachute-config = { path = "../parachute-config" }
+similar = "2"
 clap = { version = "4", features = ["derive", "env"] }
 anyhow.workspace = true
 serde.workspace = true

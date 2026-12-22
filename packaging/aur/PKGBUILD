@@ -11,7 +11,9 @@ arch=('x86_64' 'aarch64')
 url="https://github.com/mutex-solutions/parachute"
 license=('Apache-2.0')
 depends=('alsa-lib' 'at-spi2-core' 'gcc-libs' 'glibc')
-optdepends=('tmux: tasks in the terminal'
+optdepends=('gtk4: the Settings window'
+            'libadwaita: the Settings window'
+            'tmux: tasks in the terminal'
             'chromium: web tasks (start it with --force-renderer-accessibility)')
 provides=('parachute')
 conflicts=('parachute')
@@ -34,6 +36,10 @@ package() {
 
   cd "parachute-${pkgver}-${CARCH}-linux"
   install -Dm755 parachute "${pkgdir}/usr/bin/parachute"
+  # The Settings window, when the release tarball carries it.
+  if [ -f parachute-settings ]; then
+    install -Dm755 parachute-settings "${pkgdir}/usr/bin/parachute-settings"
+  fi
   install -Dm644 LICENSE "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
   install -Dm644 NOTICE "${pkgdir}/usr/share/licenses/${pkgname}/NOTICE"
   install -Dm644 README.md "${pkgdir}/usr/share/doc/${pkgname}/README.md"

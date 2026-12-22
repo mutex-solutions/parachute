@@ -225,6 +225,20 @@ parachute assistant toggle        # bind this to one key: open the assistant, pr
 It follows your Omarchy theme, lets clicks through everywhere but the pill, and the agent
 never reads it as a window. Details: [docs/overlay.md](docs/overlay.md).
 
+## Settings and the desktop
+
+Settings live in `~/.config/parachute/config.toml` and `secrets.toml` (API keys, mode 0600); environment variables override them.
+
+```sh
+parachute config set model.name gpt-6.1-terra   # checked, comments kept
+parachute config show                           # the values in use and where they come from
+parachute settings                              # the Settings window
+parachute setup bar                             # the top-bar item (Omarchy shell plugin or Waybar)
+parachute setup bindings                        # the Hyprland keys from [keys]
+```
+
+Each `setup` command shows a diff, asks, keeps a backup and has `--remove`. To let a coding agent do it, tell it "set up Parachute for me" and point it at [docs/configure-with-an-agent.md](docs/configure-with-an-agent.md) (or [llms.txt](llms.txt)): the full config schema, written for agents.
+
 ## Use from other agents
 
 `parachute mcp` serves Parachute over MCP on stdio, so Claude Code, Codex or any MCP client can use it. Add it to Claude Code with:
