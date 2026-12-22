@@ -61,20 +61,30 @@ shell profile and open a new terminal.
 parachute doctor
 ```
 
-One line per check: `✓` works, `!` warning, `✗` broken, `-` not set up. Under a broken
-line it prints the fix. On a fresh install only the model is missing:
+One line per check: `✓` works, `!` worth a look, `✗` broken, `–` not set up. Under a
+problem it prints the fix. On a fresh install only the model is missing:
 
-```console
-parachute doctor (0.3.0)
-✓ desktop        Hyprland on Omarchy
-✓ accessibility  AT-SPI bus reachable, 1 window visible (soffice)
-✓ keyboard       keys are sent with uinput
-✓ tmux           installed (the agent's own terminal)
-- browser        no Chromium or Chrome running; for web tasks start it with --force-renderer-accessibility
-✓ microphone     10 input devices (list them: parachute listen --list-mics)
-✗ model          not set up: no model key: ...
-- typesafe       not set up (optional: TYPESAFE_API_KEY adds Jev as the first done-checker)
-- voice          not set up (optional: SPEECH_BASE_URL or ELEVENLABS_API_KEY for parachute listen)
+```text
+$ parachute doctor
+  Parachute 0.3.0 · setup check
+
+  ✓ Desktop         Hyprland on Omarchy
+  ✓ Screen reading  Ready. 5 windows can be read.
+  ✓ Keyboard        Ready, through uinput.
+  ✓ Terminal        Ready, in tmux.
+  – Browser         Not running. For tasks on web pages, start it with
+                    --force-renderer-accessibility.
+  ✓ Microphone      HD-Audio Generic
+  ✗ Model           No model is set up.
+                    → Open Settings and add your key, or do it here:
+                      parachute config set model.provider anthropic   # or openai
+                      parachute config set secrets.api_key YOUR_KEY
+  – TypeSafe Jev    Off. Optional: it double-checks that a task is done.
+  – Voice           Off. To talk to Parachute, add a speech server or an ElevenLabs key in
+                    Settings → Voice.
+
+  5 passed · 1 to fix · 3 not set up
+  Fix the lines marked ✗, then run parachute doctor again.
 ```
 
 It exits non-zero while something is broken. `parachute doctor --json` prints the same for
@@ -89,16 +99,18 @@ parachute demo
 `parachute demo` (also `parachute selftest`) proves that Parachute can read and act on
 this desktop. It uses no model and costs nothing. It only touches windows it opens itself.
 
-```console
-1/4 terminal: run a command in the agent's own terminal and read its output
-    ✓ terminal       ran `echo parachute-selftest-$((73805+4400))` in tmux session `parachute` and read back parachute-selftest-78205 (143 ms)
-2/4 app: open an app (Files or Document Viewer), wait for its window, read it, close it
-    ✓ app            opened Document Viewer (org.gnome.Papers), read its window "Document Viewer": 8 nodes, 2 buttons; closed it (1390 ms)
-3/4 keyboard: open a terminal window, type into it with the virtual keyboard, close it
-    ✓ keyboard       typed an echo into its own terminal with uinput and read back parachute-typed-20368; closed the window (1196 ms)
-4/4 voice: say one sentence with the speech backend
-    - voice          no speech backend (set SPEECH_BASE_URL or ELEVENLABS_API_KEY)
-demo passed: 3 of 4 steps ran (3 ok)
+```text
+$ parachute demo
+  Parachute 0.3.0 · self-test
+  No AI is used. It only touches windows it opens itself.
+
+  ✓ Terminal        Ran a command and read its output.  155 ms
+  ✓ App             Opened Document Viewer, read its window and closed it.  923 ms
+  ✓ Keyboard        Typed into a terminal and read the text back.  1.2 s
+  – Voice           No voice yet. Add a speech server or an ElevenLabs key in Settings → Voice.
+
+  3 passed · 1 not set up
+  Parachute can read and act on this desktop.
 ```
 
 Leave a step out with `--skip terminal|app|keyboard|voice`. To see the pill in every
@@ -150,8 +162,8 @@ parachute doctor           # now also asks the endpoint whether it accepts the k
 ```
 
 ```console
-✓ model          gpt-6.1-terra, anthropic API at 127.0.0.1:18317
-✓ model endpoint 127.0.0.1:18317 answers and accepts the key ... (28 ms)
+  ✓ Model           gpt-6.1-terra, Anthropic API.
+  ✓ Model server    127.0.0.1:18317 answers and accepts the key.  112 ms
 ```
 
 The doctor check asks the endpoint for its list of models. It spends no tokens.
@@ -247,7 +259,7 @@ The item is Parachute's mark. It shows the state: idle, listening, thinking, wor
 asking, done or error.
 
 - Left click: Settings.
-- Right click: a menu (Talk to Parachute, Stop, Settings…, Self-test, Help, Quit).
+- Right click: a menu (Talk to Parachute, Stop while it works, Settings, Self-test, Help).
 - Middle click: talk.
 
 For another bar, run `parachute bar --watch` as a JSON module (`--format plain` prints
@@ -278,12 +290,9 @@ parachute config set secrets.elevenlabs_api_key ...
 
 Check it. The voice step of the self-test says one sentence aloud:
 
-```console
-$ parachute doctor
-✓ speech server  192.168.100.178:8370 answers (HTTP 200) (90 ms)
-$ parachute demo --skip terminal --skip app --skip keyboard
-1/1 voice: say one sentence with the speech backend
-    ✓ voice          said "Parachute is ready." with local (1.2 s of audio) (1544 ms)
+```sh
+parachute doctor                                              # look at the voice lines
+parachute demo --skip terminal --skip app --skip keyboard     # says "Parachute is ready."
 ```
 
 Now press `SUPER + ALT + P` and talk. The pill opens at the top of the screen:
@@ -343,10 +352,11 @@ parachute settings
 
 ![The Settings window](images/omarchy-settings.png)
 
-Every setting, a connection test for the model, the key bindings, launch overrides and
-the self-test. It edits the same two files as `parachute config`, and it follows your
-Omarchy theme. Under each setting it shows the config key, so you can find the same thing
-in the [configuration reference](configuration.md).
+Every setting, a connection test for the model, the key bindings, your own app commands
+and the self-test. It edits the same two files as `parachute config`, and it follows your
+Omarchy theme. Hold the pointer over a setting to see its config key, so you can find the
+same thing in the [configuration reference](configuration.md). `parachute settings --page
+voice` opens a page directly.
 
 ## 11. Troubleshooting
 
@@ -355,9 +365,9 @@ Start with `parachute doctor`. It names the problem and prints the fix.
 | What you see | What to do |
 |---|---|
 | `parachute: command not found` | `~/.local/bin` is not on your `PATH`. Add `export PATH="$HOME/.local/bin:$PATH"` to your shell profile. |
-| `✗ keyboard` in doctor | Your user cannot write `/dev/uinput`. Run the installer again and say yes to the uinput question, or run the commands doctor prints. Log out and in again afterwards. |
-| `✗ model ... not set up` | Do [step 4](#4-set-the-model-and-its-key). |
-| `✗ model endpoint` | The server did not answer or refused the key. Check `model.base_url`, `model.provider` and the key (`parachute config show`). |
+| `✗ Keyboard` in doctor | Your user cannot write `/dev/uinput`. Run the installer again and say yes to the uinput question, or run the commands doctor prints. Log out and in again afterwards. |
+| `✗ Model  No model is set up.` | Do [step 4](#4-set-the-model-and-its-key). |
+| `✗ Model server` | The server did not answer or refused the key. Check `model.base_url`, `model.provider` and the key (`parachute config show`). |
 | "X is not in its list of N" next to a `✓` | Only a note. Gateways often list a part of their models. If runs fail, check the model id. |
 | The agent cannot see a web page | Start Chromium or Chrome with `--force-renderer-accessibility` (see [step 5](#5-first-run)). |
 | The agent cannot see Omarchy's Files or Calculator | Omarchy 4's own Files and Calculator (Folio, Omacalc) put nothing on the accessibility bus. GNOME apps, Chromium with the flag, LibreOffice and most GTK and Qt apps work. |
