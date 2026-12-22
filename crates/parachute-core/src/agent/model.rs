@@ -1,5 +1,5 @@
 //! Model clients behind one trait: Anthropic Messages and OpenAI-compatible chat.
-use super::sse;
+use super::{http_error, sse};
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::sync::OnceLock;
@@ -75,6 +75,9 @@ pub fn http() -> ureq::Agent {
             ureq::AgentBuilder::new()
                 .timeout(Duration::from_secs(180))
                 .max_idle_connections_per_host(4)
+                // A model API has no reason to redirect, and ureq would send `x-api-key` along
+                // to any host the answer names.
+                .redirects(0)
                 .build()
         })
         .clone()
@@ -279,15 +282,14 @@ impl HttpModel {
     fn send(&self, url: &str, body: Value) -> Result<ureq::Response> {
         let req = self.auth(http().post(url).set("content-type", "application/json"));
         match req.send_json(body) {
-            Ok(r) => Ok(r),
-            Err(ureq::Error::Status(code, r)) => {
+            Ok(r) if r.status() < 300 => Ok(r),
+            // A redirect, which is not followed (see [`http`]), comes back as `Ok`.
+            Ok(r) | Err(ureq::Error::Status(_, r)) => {
+                let code = r.status();
                 let text = r.into_string().unwrap_or_default();
-                bail!(
-                    "model call failed: HTTP {code}: {}",
-                    text.chars().take(400).collect::<String>()
-                );
+                bail!("model call failed: {}", http_error::status(code, &text));
             }
-            Err(e) => bail!("model call failed: {e}"),
+            Err(ureq::Error::Transport(e)) => bail!("model call failed: {}", http_error::transport(&e)),
         }
     }
 

@@ -46,7 +46,11 @@ pub fn model_test(ctx: &Rc<Ctx>) -> adw::ActionRow {
             Ok(p) => p,
             Err(e) => return set_result(&row2, "result-bad", &format!("✗  {e}")),
         };
-        set_result(&row2, "result-busy", &format!("Asking {} …", plan.url));
+        set_result(
+            &row2,
+            "result-busy",
+            &format!("Asking {} …", parachute_config::schema::public_url(&plan.url)),
+        );
         b.set_sensitive(false);
         let (row, b) = (row2.clone(), b.clone());
         glib::spawn_future_local(async move {

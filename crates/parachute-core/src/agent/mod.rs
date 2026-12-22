@@ -2,11 +2,13 @@
 //! locally → repeat, then verify the end state independently.
 pub mod decider;
 pub mod fastpath;
+pub mod http_error;
 pub mod maps;
 pub mod model;
 pub mod partial;
 pub mod plan;
 pub mod policy;
+pub mod private;
 pub mod prompt;
 pub mod risk;
 pub mod say;
