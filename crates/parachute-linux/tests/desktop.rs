@@ -765,6 +765,25 @@ fn a_launched_app_is_told_to_build_its_tree() {
     );
 }
 
+/// fable #22, astra #39 and #40: off Hyprland, with `gio` as the only launcher.
+#[test]
+fn gio_gets_a_file_and_the_accessibility_environment() {
+    let mut d = desktop!("gio");
+    d.hyprland = false;
+    d.install("Vibes", "Type=Application\nName=Vibes\nExec=/usr/bin/true");
+    let bin = d.dir().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let gio = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake/gio");
+    std::os::unix::fs::symlink(gio, bin.join("gio")).unwrap();
+    let r = d.step(json!({"open": "Vibes"}));
+    let got = std::fs::read_to_string(d.dir().join("gio.txt")).unwrap_or_default();
+    assert!(
+        got.contains("/Vibes.desktop QT_ACCESSIBILITY=1"),
+        "{got:?} {}",
+        r.json
+    );
+}
+
 /// cross-linux-opus D.
 #[test]
 fn a_silent_accessibility_service_is_an_error_not_a_hang() {
