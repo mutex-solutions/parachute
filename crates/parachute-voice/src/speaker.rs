@@ -3,10 +3,14 @@
 
 use crate::tts::Tts;
 use anyhow::Result;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+/// How long a spoken phrase stays in the log.
+const KEEP: Duration = Duration::from_secs(60);
 
 /// The wall time of the first audible sample, shared between the speaker and its output.
 pub type FirstSound = Arc<Mutex<Option<Instant>>>;
@@ -17,6 +21,14 @@ pub trait AudioOut {
     fn play(&mut self, rate: u32, samples: &[i16]) -> Result<()>;
     /// Block until everything queued has been heard.
     fn drain(&mut self);
+    /// Drop what is queued and not yet heard (the user talked over it).
+    fn clear(&mut self) {}
+    /// Like [`drain`](Self::drain), but return early once `go_on` is false.
+    fn drain_while(&mut self, go_on: &dyn Fn() -> bool) {
+        if go_on() {
+            self.drain();
+        }
+    }
 }
 
 /// An output that plays nothing. It marks the first sound when samples arrive.
@@ -39,8 +51,86 @@ impl AudioOut for NullOut {
 pub type Opener = Box<dyn FnOnce(FirstSound) -> Result<Box<dyn AudioOut>> + Send>;
 
 enum Cmd {
-    Say(String, Arc<dyn Tts>),
+    /// Text, voice, and the cut generation it was queued in.
+    Say(String, Arc<dyn Tts>, u64),
     Wait(Sender<()>),
+}
+
+/// What the speaker is doing, shared with listeners so they can tell an echo of
+/// Parachute's own voice from the user (see [`crate::echo`]).
+#[derive(Default)]
+struct State {
+    /// Phrases queued or playing.
+    busy: AtomicU64,
+    /// Bumped by [`Speaker::cut`]; phrases of an older generation are dropped.
+    generation: AtomicU64,
+    /// When each phrase started and (once it has) ended, with its text.
+    log: Mutex<Vec<Spoken>>,
+}
+
+/// One phrase Parachute spoke.
+#[derive(Debug, Clone)]
+pub struct Spoken {
+    pub text: String,
+    pub start: Instant,
+    pub end: Option<Instant>,
+}
+
+/// A cheap handle to a [`Speaker`]'s state, for the listening side.
+#[derive(Clone)]
+pub struct Voice(Arc<State>);
+
+impl Voice {
+    /// True while a phrase is queued or playing.
+    pub fn speaking(&self) -> bool {
+        self.0.busy.load(Ordering::SeqCst) > 0
+    }
+
+    /// Everything spoken (or being spoken) since `since`, joined. A phrase counts
+    /// until `tail` after it ended: the room and the device still carry it.
+    pub fn said_since(&self, since: Instant, tail: Duration) -> String {
+        let Ok(log) = self.0.log.lock() else {
+            return String::new();
+        };
+        log.iter()
+            .filter(|s| s.end.is_none_or(|e| e + tail >= since))
+            .map(|s| s.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    /// True when a phrase was playing at some moment since `since` (with `tail`).
+    pub fn spoke_since(&self, since: Instant, tail: Duration) -> bool {
+        !self.said_since(since, tail).is_empty()
+    }
+
+    /// When the phrase now playing started, if one is.
+    pub fn playing_since(&self) -> Option<Instant> {
+        let log = self.0.log.lock().ok()?;
+        log.iter().rev().find(|s| s.end.is_none()).map(|s| s.start)
+    }
+
+    /// Stop speaking now: the phrase being spoken is cut and queued ones are dropped.
+    pub fn cut(&self) {
+        self.0.generation.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// A voice that never speaks, for runs without text-to-speech and for tests.
+    pub fn silent() -> Self {
+        Self(Arc::new(State::default()))
+    }
+
+    /// Record a phrase as spoken from `start` to `end` (for outputs that play
+    /// outside a [`Speaker`]).
+    pub fn note(&self, text: &str, start: Instant, end: Option<Instant>) {
+        if let Ok(mut log) = self.0.log.lock() {
+            log.push(Spoken {
+                text: text.to_string(),
+                start,
+                end,
+            });
+        }
+    }
 }
 
 /// A queue of phrases, spoken in order.
@@ -48,6 +138,7 @@ pub struct Speaker {
     tx: Option<Sender<Cmd>>,
     first: FirstSound,
     handle: Option<JoinHandle<()>>,
+    state: Arc<State>,
 }
 
 impl Speaker {
@@ -57,12 +148,19 @@ impl Speaker {
         let first: FirstSound = Arc::new(Mutex::new(None));
         let (tx, rx) = channel::<Cmd>();
         let first2 = first.clone();
+        let state = Arc::new(State::default());
+        let st = state.clone();
         let handle = std::thread::spawn(move || {
             let mut open = Some(open);
             let mut out: Option<Box<dyn AudioOut>> = None;
             for cmd in rx {
                 match cmd {
-                    Cmd::Say(text, tts) => {
+                    Cmd::Say(text, tts, generation) => {
+                        let live = || st.generation.load(Ordering::SeqCst) == generation;
+                        if !live() {
+                            st.busy.fetch_sub(1, Ordering::SeqCst);
+                            continue;
+                        }
                         let out = out.get_or_insert_with(|| {
                             let opener = open.take().expect("opened once");
                             opener(first2.clone()).unwrap_or_else(|e| {
@@ -71,13 +169,48 @@ impl Speaker {
                             })
                         });
                         let mut failed = None;
-                        let r = tts.speak(&text, &mut |rate, s| match out.play(rate, s) {
-                            Ok(()) => true,
-                            Err(e) => {
-                                failed = Some(e);
-                                false
+                        // The phrase enters the log when its first samples arrive, so
+                        // "said since" follows the sound, not the synthesis before it.
+                        let mut at: Option<Instant> = None;
+                        let r = tts.speak(&text, &mut |rate, s| {
+                            if !live() {
+                                return false;
+                            }
+                            if at.is_none()
+                                && let Ok(mut log) = st.log.lock()
+                            {
+                                let now = Instant::now();
+                                log.retain(|s| s.end.is_none_or(|e| now.duration_since(e) < KEEP));
+                                log.push(Spoken {
+                                    text: text.clone(),
+                                    start: now,
+                                    end: None,
+                                });
+                                at = Some(now);
+                            }
+                            match out.play(rate, s) {
+                                Ok(()) => true,
+                                Err(e) => {
+                                    failed = Some(e);
+                                    false
+                                }
                             }
                         });
+                        // Wait for the sound itself, so "speaking" covers what is heard,
+                        // but give way at once when the user cuts in.
+                        if live() {
+                            out.drain_while(&live);
+                        }
+                        if !live() {
+                            out.clear();
+                        }
+                        if at.is_some()
+                            && let Ok(mut log) = st.log.lock()
+                            && let Some(s) = log.iter_mut().rev().find(|s| Some(s.start) == at)
+                        {
+                            s.end = Some(Instant::now());
+                        }
+                        st.busy.fetch_sub(1, Ordering::SeqCst);
                         if let Some(e) = r.err().or(failed) {
                             eprintln!("parachute: could not speak ({}): {e:#}", tts.name());
                         }
@@ -95,14 +228,29 @@ impl Speaker {
             tx: Some(tx),
             first,
             handle: Some(handle),
+            state,
         }
     }
 
     /// Queue `text`, spoken with `tts`.
     pub fn say(&self, tts: Arc<dyn Tts>, text: &str) {
         if let Some(tx) = &self.tx {
-            let _ = tx.send(Cmd::Say(text.to_string(), tts));
+            self.state.busy.fetch_add(1, Ordering::SeqCst);
+            let generation = self.state.generation.load(Ordering::SeqCst);
+            if tx.send(Cmd::Say(text.to_string(), tts, generation)).is_err() {
+                self.state.busy.fetch_sub(1, Ordering::SeqCst);
+            }
         }
+    }
+
+    /// A handle for listeners: is it speaking, what did it say, cut it.
+    pub fn voice(&self) -> Voice {
+        Voice(self.state.clone())
+    }
+
+    /// Stop speaking now and drop what is queued.
+    pub fn cut(&self) {
+        self.voice().cut();
     }
 
     /// Block until everything queued so far has been spoken.
@@ -182,6 +330,56 @@ mod tests {
         sp.wait();
         assert_eq!(*played.lock().unwrap(), vec![160, 160]);
         assert!(sp.first_sound().unwrap() >= t0);
+    }
+
+    /// A long phrase in 20 ms chunks, played in real time.
+    struct Slow;
+
+    impl Tts for Slow {
+        fn name(&self) -> &str {
+            "slow"
+        }
+        fn id(&self) -> String {
+            "slow".into()
+        }
+        fn speak(&self, _text: &str, out: Sink) -> Result<()> {
+            for _ in 0..200 {
+                std::thread::sleep(Duration::from_millis(5));
+                if !out(16000, &[1; 320]) {
+                    break;
+                }
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_cut_stops_the_phrase_and_drops_the_queue() {
+        let played = Arc::new(Mutex::new(Vec::new()));
+        let p2 = played.clone();
+        let sp = Speaker::spawn(Box::new(move |first| Ok(Box::new(Recorder(p2, first)))));
+        let voice = sp.voice();
+        let t0 = Instant::now();
+        sp.say(Arc::new(Slow), "a long answer");
+        sp.say(Arc::new(Beep), "never heard");
+        std::thread::sleep(Duration::from_millis(60));
+        assert!(voice.speaking());
+        assert_eq!(voice.said_since(t0, Duration::ZERO), "a long answer");
+        voice.cut();
+        sp.wait();
+        assert!(!voice.speaking());
+        let n = played.lock().unwrap().len();
+        assert!((1..100).contains(&n), "{n} chunks played");
+        // Speech queued after the cut plays again.
+        sp.say(Arc::new(Beep), "b");
+        sp.wait();
+        assert_eq!(played.lock().unwrap().len(), n + 1);
+        // The log remembers what was said, for the echo check.
+        assert!(voice.said_since(t0, Duration::ZERO).contains("a long answer b"));
+        assert_eq!(
+            voice.said_since(Instant::now() + Duration::from_secs(5), Duration::ZERO),
+            ""
+        );
     }
 
     #[test]

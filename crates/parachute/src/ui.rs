@@ -13,6 +13,8 @@ static WANT: AtomicBool = AtomicBool::new(false);
 
 /// How long an approval waits for the user. No answer is a no.
 const APPROVAL_TIMEOUT: Duration = Duration::from_secs(20);
+/// How long a plan waits for its answer (the voice session waits as long).
+const PLAN_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Ask for an overlay even if none is running (`parachute run --ui`): one is started for this task.
 pub fn want() {
@@ -67,6 +69,39 @@ pub fn emit(ev: UiEvent) {
     }
 }
 
+/// The run's cancel flag. With an overlay on screen its Stop button and Esc cancel the run;
+/// when the caller has a flag of its own (the voice session's "stop"), the pill's Stop sets
+/// that one too, until `over` is set.
+pub fn cancel_flag(
+    own: Option<std::sync::Arc<AtomicBool>>,
+    over: &std::sync::Arc<AtomicBool>,
+) -> Option<std::sync::Arc<AtomicBool>> {
+    let Some(c) = client() else {
+        return own;
+    };
+    c.cancel.store(false, Ordering::SeqCst);
+    let Some(own) = own else {
+        return Some(c.cancel.clone());
+    };
+    let (pill, to, over) = (c.cancel.clone(), own.clone(), over.clone());
+    std::thread::spawn(move || {
+        while !over.load(Ordering::SeqCst) {
+            if pill.load(Ordering::SeqCst) {
+                to.store(true, Ordering::SeqCst);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(30));
+        }
+    });
+    Some(own)
+}
+
+/// The session listens for a request: the pill says so at first; between two requests it
+/// rests as the small capsule with the live microphone dot.
+pub fn listening(first: bool) {
+    emit(if first { UiEvent::Listening } else { UiEvent::Idle });
+}
+
 /// Forward one line of the agent loop's progress log.
 pub fn progress(line: &str) {
     if let Some(ev) = UiEvent::from_progress(line) {
@@ -83,6 +118,51 @@ pub fn approver() -> Option<Box<dyn Approver>> {
         }
     }
     client().map(|_| Box::new(Pill) as Box<dyn Approver>)
+}
+
+/// A plan approver that shows the plan in the pill, when an overlay is running.
+pub fn plan_approver() -> Option<Box<dyn parachute_core::agent::plan::PlanApprover>> {
+    use parachute_core::agent::plan::{PlanApprover, PlanDecision, PlanRequest};
+    struct Pill;
+    impl PlanApprover for Pill {
+        fn review(&mut self, r: &PlanRequest) -> PlanDecision {
+            if client().is_some_and(|c| c.confirm_plan(r.plan, PLAN_TIMEOUT)) {
+                PlanDecision::Approve
+            } else {
+                PlanDecision::Reject
+            }
+        }
+    }
+    client().map(|_| Box::new(Pill) as Box<dyn PlanApprover>)
+}
+
+/// A plan on show in the pill while the voice session asks for the answer aloud.
+/// Dropping it withdraws the card's say: a spoken answer came first.
+pub struct PlanCard(std::sync::Arc<AtomicBool>);
+
+impl Drop for PlanCard {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+/// Show `plan` in the pill beside the spoken question. A click on Start or Cancel is passed
+/// to the listening session's own socket as `approve` / `reject`.
+pub fn show_plan(plan: &str) -> PlanCard {
+    let over = std::sync::Arc::new(AtomicBool::new(false));
+    if let Some(c) = client() {
+        let (over, plan) = (over.clone(), plan.to_string());
+        std::thread::spawn(move || {
+            let ok = c.confirm_plan(&plan, PLAN_TIMEOUT);
+            if over.load(Ordering::SeqCst) {
+                return;
+            }
+            if let Ok(path) = parachute_voice::control::socket_path() {
+                let _ = parachute_voice::control::send(&path, if ok { "approve" } else { "reject" });
+            }
+        });
+    }
+    PlanCard(over)
 }
 
 /// The hook for `LinuxBackend::on_effect`: marks where the agent acts, and tells the overlay

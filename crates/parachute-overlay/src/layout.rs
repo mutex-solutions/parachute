@@ -237,7 +237,7 @@ impl Content {
                 c.secondary = "Cancel".into();
                 if let Some(a) = &m.ask {
                     c.body = shorten(&a.text, 210);
-                    c.hint = "Nothing starts until you click Start.".into();
+                    c.hint = "Nothing starts until you say yes or click Start.".into();
                 }
             }
             Phase::Error => {
