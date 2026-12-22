@@ -35,6 +35,7 @@ Parachute is made to be set up and used by coding agents (Claude Code, Codex and
 | Page | What is in it |
 |---|---|
 | [How it works](how-it-works.md) | The core harness in detail: the view, the program language, the agent loop, safety, done-checking, speed. |
+| [Measuring real tasks](eval.md) | `scripts/eval.sh`: 31 everyday tasks on Omarchy and Android with a real model, each checked independently of the agent. |
 | [Contributing](../CONTRIBUTING.md) | Where code goes, the rules, the checks to run. |
 | [Releasing](releasing.md) | How releases are built, signed and published. |
 | [Security](../SECURITY.md) | How to report a problem, and what counts as a security bug. |

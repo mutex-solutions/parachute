@@ -290,6 +290,25 @@ fn matching_window(children: &[(String, Option<String>)], title: &str) -> Option
     longest_matches.next().is_none().then_some(*index)
 }
 
+/// How much of one field's or paragraph's text is read.
+const MAX_TEXT: usize = 2000;
+
+/// Tells the desktop that an assistive tool is running (`org.a11y.Status.IsEnabled`), as a
+/// screen reader does. Qt apps, Chromium and Electron apps started from now on then build
+/// their accessibility tree; with the switch off (the default on Omarchy) their windows read
+/// as empty. It lasts for the login session. Best effort: older buses have no such switch.
+async fn announce(session: &Connection) {
+    let _ = session
+        .call_method(
+            Some("org.a11y.Bus"),
+            "/org/a11y/bus",
+            Some("org.freedesktop.DBus.Properties"),
+            "Set",
+            &("org.a11y.Status", "IsEnabled", zbus::zvariant::Value::from(true)),
+        )
+        .await;
+}
+
 async fn a11y_connection() -> Result<Connection> {
     // The accessibility bus is separate from the session bus; ask the session bus for it.
     let session = Connection::session()
@@ -307,6 +326,7 @@ async fn a11y_connection() -> Result<Connection> {
         .context("org.a11y.Bus not found: is at-spi2-core installed and running?")?
         .body()
         .deserialize()?;
+    announce(&session).await;
     let conn = zbus::connection::Builder::address(addr.as_str())?.build().await?;
     Ok(conn)
 }
@@ -413,9 +433,11 @@ impl Atspi {
             && role != "password text"
             && interfaces.iter().any(|i| i == "org.a11y.atspi.Text")
             && let Ok(t) = self.proxy(&obj, "org.a11y.atspi.Text").await
-            && let Ok(s) = t.call::<_, _, String>("GetText", &(0i32, 2000i32)).await
+            // End offset -1 means "to the end". A fixed end past the text is an error in
+            // LibreOffice, which left every paragraph of a document empty in the view.
+            && let Ok(s) = t.call::<_, _, String>("GetText", &(0i32, -1i32)).await
         {
-            value = s;
+            value = s.chars().take(MAX_TEXT).collect();
         }
         if value.is_empty()
             && interfaces.iter().any(|i| i == "org.a11y.atspi.Value")

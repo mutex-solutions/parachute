@@ -45,13 +45,15 @@ class AndroidHost : Host {
                 "click" -> {
                     val node = node(a)
                     actingAt(node)
+                    // "long": press and hold (selects a row, opens its menu) instead of a tap.
+                    val long = a.optBoolean("long", false)
                     var how = "action"
-                    var done = c.click(node)
+                    var done = c.click(node, long)
                     if (!done) {
                         // No clickable node there (a custom view): touch the part of it that is not covered.
                         val b = node.uncovered ?: node.bounds
                         how = "tap"
-                        done = !b.isEmpty && c.tap(b.centerX, b.centerY)
+                        done = !b.isEmpty && (if (long) c.longPress(b.centerX, b.centerY) else c.tap(b.centerX, b.centerY))
                     }
                     JSONObject().put("done", done).put("how", how)
                 }
@@ -113,7 +115,7 @@ class AndroidHost : Host {
             return if (label.isNullOrEmpty()) "" else " \"$label\""
         }
         when (method) {
-            "click" -> "click" + name()
+            "click" -> (if (a.optBoolean("long", false)) "longclick" else "click") + name()
             "set_text" -> "set_value" + name()
             "focus" -> "focus" + name()
             "scroll" -> "key page" + a.optString("direction")

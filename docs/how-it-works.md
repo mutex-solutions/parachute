@@ -194,7 +194,7 @@ A query `Q` picks nodes. It has `role`, `name`, `value`, `state` and `name_conta
 
 | Step | What the runtime does |
 |---|---|
-| `{"act":{"window":W,"target":Q,"action":A}}` | `A` is `"click"`, `"focus"` or `{"set_value":"text"}`. Needs window `W` in front, exactly one node matching `Q`, and that node enabled. |
+| `{"act":{"window":W,"target":Q,"action":A}}` | `A` is `"click"`, `"long_click"` (press and hold, phones only: selects a row or opens its menu), `"focus"` or `{"set_value":"text"}`. Needs window `W` in front, exactly one node matching `Q`, and that node enabled. When several identical nodes match (two "More options" buttons), `Q` may carry `"nth": N` to pick the N-th, counted from 1 in view order. |
 | `{"key":{"window":W,"chord":"Ctrl+S"}}` | Press one key or chord in window `W`. |
 | `{"type":{"window":W,"text":"hello"}}` | Type text into whatever has focus in window `W`. |
 | `{"open":"Text Editor"}` | Start an app. On Android it also takes a link such as `tel:5551234`. |
@@ -244,7 +244,7 @@ For an effect step (`act`, `key`, `type`, `open`, `switch`, `shell`, `call`) the
 
 1. `backend.refresh()`: read the screen again.
 2. Check the window is the one named. If not: `wrong_window`. If the tree is unavailable: `unknown`.
-3. For `act`: find the nodes matching `Q`. None: `missing`. More than one: `ambiguous`. Not enabled: `disabled`.
+3. For `act`: find the nodes matching `Q`. None: `missing`. More than one: `ambiguous`, unless `Q` has `nth`. Not enabled: `disabled`.
 4. `backend.dispatch(effect)` with that node's id. The platform checks the node again and delivers the action.
 
 There is no cached target and no retry. A success from `dispatch` means the action was sent. It is not proof that the task moved on; only predicates on later reads are.

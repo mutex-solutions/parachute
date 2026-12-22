@@ -23,6 +23,7 @@ const BUILTIN: &[&str] = builtin!(
     "com.google.android.apps.messaging",
     "com.google.android.deskclock",
     "com.google.android.dialer",
+    "com.google.android.documentsui",
     "firefox",
     "gedit",
     "gnome-calculator",

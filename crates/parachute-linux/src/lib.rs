@@ -135,7 +135,7 @@ impl LinuxBackend {
                         Some([at[0] + x, at[1] + y, w, h])
                     });
                 let kind = match action {
-                    Action::Click => EffectKind::Click,
+                    Action::Click | Action::LongClick => EffectKind::Click,
                     Action::Focus => EffectKind::Focus,
                     Action::SetValue(_) => EffectKind::Type,
                 };
@@ -374,6 +374,10 @@ impl LinuxBackend {
                         .rt
                         .block_on(self.atspi.do_click(&obj))
                         .map(|_| "DoAction".to_string()),
+                    // A desktop has no press-and-hold; say what to do instead, so the planner changes course.
+                    Action::LongClick => Err(anyhow::anyhow!(
+                        "long_click is for touch screens; on a desktop click the item to select it, then use a shortcut (F2 renames, Delete removes, Shift+F10 opens its menu)"
+                    )),
                     Action::Focus => self
                         .rt
                         .block_on(self.atspi.grab_focus(&obj))
@@ -422,9 +426,12 @@ impl LinuxBackend {
                 }
                 self.type_text(text).map_err(fail)
             }
-            Effect::Open(target) => launch::open(target)
-                .map(|id| format!("launched {id}"))
-                .map_err(|e| (DispatchError::Denied, format!("{e:#}"))),
+            Effect::Open(target) => {
+                let before = open_windows();
+                launch::open(target)
+                    .map(|id| format!("launched {id}{}", wait_for_window(&before)))
+                    .map_err(|e| (DispatchError::Denied, format!("{e:#}")))
+            }
             Effect::Switch(target) => switch_to(target)
                 .map(|w| format!("switched to {w}"))
                 .map_err(|e| (DispatchError::Denied, format!("{e:#}"))),
@@ -434,6 +441,40 @@ impl LinuxBackend {
                 .map_err(|e| (DispatchError::Denied, format!("{e:#}"))),
         }
     }
+}
+
+/// How long `open` waits for the app's window. Starting a process is not the app being
+/// ready: without the wait the next read still shows the old screen, and the planner
+/// opens the app a second time or types into the wrong window.
+const OPEN_WAIT: Duration = Duration::from_millis(6000);
+
+/// The compositor's windows and the one in front (Hyprland only; empty elsewhere).
+fn open_windows() -> (Vec<String>, Option<String>) {
+    if !hypr::detected() {
+        return (Vec::new(), None);
+    }
+    (
+        hypr::clients().into_iter().map(|w| w.address).collect(),
+        hypr::active_window().map(|w| w.address),
+    )
+}
+
+/// Waits until a window that was not there `before` shows, or another window comes to the
+/// front (an app that was already running), then lets it draw. Says what happened.
+fn wait_for_window(before: &(Vec<String>, Option<String>)) -> String {
+    if !hypr::detected() {
+        return String::new();
+    }
+    let start = std::time::Instant::now();
+    while start.elapsed() < OPEN_WAIT {
+        std::thread::sleep(Duration::from_millis(100));
+        let (now, front) = open_windows();
+        if now.iter().any(|a| !before.0.contains(a)) || (front.is_some() && front != before.1) {
+            std::thread::sleep(Duration::from_millis(400));
+            return format!("; window after {} ms", start.elapsed().as_millis());
+        }
+    }
+    format!("; no new window within {} ms", OPEN_WAIT.as_millis())
 }
 
 impl Backend for LinuxBackend {

@@ -1,0 +1,86 @@
+# Android tasks for scripts/eval.sh. Each: task ID APP "request" 'setup' 'check'.
+# Helpers: sh_ CMD (adb shell), root_ CMD (as root; emulator/userdebug).
+# Checks read the device state, not the screen the agent left behind, wherever Android allows it.
+
+# -- Settings --
+task a-dark Settings "Turn on dark theme." \
+  'sh_ cmd uimode night no; sh_ am force-stop com.android.settings' \
+  '[ "$(sh_ cmd uimode night)" = "Night mode: yes" ]'
+task a-wifi-off Settings "Turn off Wi-Fi." \
+  'sh_ svc wifi enable; sleep 2; sh_ am force-stop com.android.settings' \
+  '[ "$(sh_ settings get global wifi_on)" = 0 ]'
+task a-timeout Settings "Open Settings and set the screen timeout to 5 minutes." \
+  'sh_ settings put system screen_off_timeout 60000; sh_ am force-stop com.android.settings' \
+  '[ "$(sh_ settings get system screen_off_timeout)" = 300000 ]'
+
+task a-airplane Settings "Turn on airplane mode." \
+  'sh_ cmd connectivity airplane-mode disable; sh_ am force-stop com.android.settings' \
+  'v=$(sh_ settings get global airplane_mode_on); sh_ cmd connectivity airplane-mode disable; sleep 3; [ "$v" = 1 ]'
+
+# -- Clock --
+clock_reset='sh_ pm clear com.google.android.deskclock >/dev/null; sh_ pm grant com.google.android.deskclock android.permission.POST_NOTIFICATIONS'
+task a-alarm Clock "Set an alarm for 7:45 AM." \
+  "$clock_reset" \
+  'sh_ dumpsys alarm | grep -A6 "Next alarm clock information" | grep -q "07:45:00" || sh_ settings get system next_alarm_formatted | grep -q "7:45"'
+task a-timer Clock "Start a 3 minute timer." \
+  "$clock_reset" \
+  'sh_ dumpsys alarm | grep -q "deskclock.action.TIMER_EXPIRED" && root_ "grep -rh timer_original_timet /data/user_de/0/com.google.android.deskclock/shared_prefs /data/data/com.google.android.deskclock/shared_prefs" | grep -q "value=\"180000\""'
+task a-city Clock "Add Tokyo to the world clock in the Clock app." \
+  "$clock_reset" \
+  'root_ "grep -rli tokyo /data/data/com.google.android.deskclock/shared_prefs /data/user_de/0/com.google.android.deskclock/shared_prefs" | grep -q .'
+
+# -- Contacts --
+contacts_reset='sh_ pm clear com.android.providers.contacts >/dev/null; sh_ am force-stop com.google.android.contacts'
+add_contact() { # NAME PHONE
+  sh_ content insert --uri content://com.android.contacts/raw_contacts --bind account_type:n: --bind account_name:n:
+  local id; id=$(sh_ content query --uri content://com.android.contacts/raw_contacts --projection _id | sed -n 's/.*_id=//p' | tail -1)
+  sh_ "content insert --uri content://com.android.contacts/data --bind raw_contact_id:i:$id --bind mimetype:s:vnd.android.cursor.item/name --bind data1:s:'$1'"
+  sh_ "content insert --uri content://com.android.contacts/data --bind raw_contact_id:i:$id --bind mimetype:s:vnd.android.cursor.item/phone_v2 --bind data1:s:$2"
+}
+contacts() { sh_ content query --uri content://com.android.contacts/contacts --projection display_name:starred; }
+task a-contact-add Contacts "Create a new contact named Maria Evalsen with the phone number 555-0142." \
+  "$contacts_reset" \
+  'contacts | grep -q "Maria Evalsen" && sh_ content query --uri content://com.android.contacts/data/phones --projection data1 | tr -cd "0-9\n" | grep -q 5550142'
+task a-contact-fav Contacts "Add the contact Peter Evalson to my favorites." \
+  "$contacts_reset; add_contact 'Peter Evalson' 5550101; add_contact 'Paula Other' 5550102" \
+  'contacts | grep -q "Peter Evalson, starred=1" && ! contacts | grep -q "Paula Other, starred=1"'
+task a-contact-del Contacts "Delete the contact Oscar Evalton." \
+  "$contacts_reset; add_contact 'Oscar Evalton' 5550103; add_contact 'Paula Other' 5550102" \
+  '! contacts | grep -q "Oscar Evalton" && contacts | grep -q "Paula Other"'
+
+# -- Calendar --
+# Google Calendar opens a sign-in page when the phone has no Google account, so the task is
+# skipped there (the lab emulators have none). The local calendar gives it a place to save to.
+task a-event Calendar "Create a calendar event called Dentist for tomorrow at 3 PM." \
+  'sh_ dumpsys account | grep -q "Accounts: 0" && needs "a Google account on the phone (Calendar asks to sign in)"
+   sh_ pm clear com.android.providers.calendar >/dev/null; sh_ am force-stop com.google.android.calendar
+   sh_ "content insert --uri \"content://com.android.calendar/calendars?caller_is_syncadapter=true&account_name=Phone&account_type=LOCAL\" --bind account_name:s:Phone --bind account_type:s:LOCAL --bind name:s:Phone --bind calendar_displayName:s:Phone --bind calendar_access_level:i:700 --bind ownerAccount:s:Phone --bind visible:i:1 --bind sync_events:i:1 --bind calendar_color:i:-16776961"' \
+  'sh_ content query --uri content://com.android.calendar/events --projection title:dtstart:deleted | grep -i "title=Dentist" | grep -q "deleted=0"'
+
+# -- Chrome --
+# The page in front, as Parachute's own tree names it (uiautomator would switch the accessibility service off).
+page() { "$P" --platform android --serial "$serial" tree 2>/dev/null | grep -m1 "^  web "; }
+chrome_reset='sh_ am force-stop com.android.chrome'
+task a-web-wiki Chrome "Open Chrome and go to en.wikipedia.org/wiki/Parachute" \
+  "$chrome_reset" \
+  'page | grep -q "Parachute - Wikipedia"'
+task a-web-link Chrome "Open Chrome, go to example.com and follow the link on that page." \
+  "$chrome_reset" \
+  'page | grep -qi "Example Domains\|IANA"'
+task a-web-search Chrome "Open Chrome, go to duckduckgo.com and search for hyprland tiling." \
+  "$chrome_reset" \
+  'page | grep -qi "hyprland tiling at DuckDuckGo"'
+
+# -- Files --
+# Files lists Downloads from the media database, so removing a file on disk is not enough.
+files_reset() {
+  sh_ rm -rf /sdcard/Download/evalbox /sdcard/Download/notes-eval.txt /sdcard/Download/done-eval.txt
+  sh_ "content delete --uri content://media/external/file --where \"_data LIKE '%/Download/%eval%'\"" >/dev/null
+  sh_ pm clear com.google.android.documentsui >/dev/null
+}
+task a-folder Files "In the Files app, create a new folder named evalbox in Downloads." \
+  'files_reset' \
+  'sh_ ls -d /sdcard/Download/evalbox | grep -q evalbox'
+task a-rename Files "In the Files app, rename the file notes-eval.txt in Downloads to done-eval.txt." \
+  "files_reset; sh_ 'echo hello > /sdcard/Download/notes-eval.txt'; sh_ am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file:///sdcard/Download/notes-eval.txt >/dev/null" \
+  'sh_ ls /sdcard/Download/ | grep -q "^done-eval.txt" && ! sh_ ls /sdcard/Download/ | grep -q "^notes-eval.txt"'
