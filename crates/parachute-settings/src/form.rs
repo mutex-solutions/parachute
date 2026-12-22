@@ -236,7 +236,7 @@ pub fn pages() -> Vec<Page> {
                 group("", "", &[], Some(Extra::Bindings)),
                 group(
                     "Change the keys",
-                    "Written the way Hyprland writes them. Then press \"Write missing bindings\".",
+                    "Written the way Hyprland writes them. Then write the bindings with the button above.",
                     &["keys.toggle", "keys.stop", "keys.hold"],
                     None,
                 ),
