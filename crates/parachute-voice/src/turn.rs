@@ -409,14 +409,21 @@ impl Endpointer {
                     Sense::Incomplete
                 }
             });
+        let text_coming = self.cfg.smart.uses_text() && self.pending_text == Some(pause);
         match (text, model) {
             // Words that cannot end a request outweigh how it sounded.
             (Some(Sense::Incomplete), _) => Sense::Incomplete,
-            // The two disagree: no shortcut either way.
+            // Finished words, unfinished sound: no shortcut either way.
             (Some(Sense::Complete), Some(Sense::Incomplete)) => Sense::Unknown,
             (Some(Sense::Complete), _) => Sense::Complete,
-            (_, Some(m)) => m,
-            _ => Sense::Unknown,
+            // Words that say nothing: the sound may ask for patience, but a
+            // finished sound alone is no reason to hurry.
+            (Some(Sense::Unknown), Some(Sense::Incomplete)) => Sense::Incomplete,
+            (Some(Sense::Unknown), _) => Sense::Unknown,
+            // No words (yet): wait for them if they are coming, else the sound decides.
+            (None, Some(Sense::Complete)) if text_coming => Sense::Unknown,
+            (None, Some(m)) => m,
+            (None, None) => Sense::Unknown,
         }
     }
 
@@ -600,6 +607,12 @@ mod tests {
         assert_eq!(ep.sense(), Sense::Unknown);
         ep.note_text(p, Sense::Unknown);
         assert_eq!(ep.sense(), Sense::Incomplete);
+        // A finished sound alone does not hurry words that say nothing ...
+        ep.note_model(p, Some(0.9));
+        assert_eq!(ep.sense(), Sense::Unknown);
+        // ... and with both finished, the turn can close early.
+        ep.note_text(p, Sense::Complete);
+        assert_eq!(ep.sense(), Sense::Complete);
     }
 
     #[test]

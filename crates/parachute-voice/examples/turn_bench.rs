@@ -3,7 +3,8 @@
 //!
 //! ```text
 //! cargo run --release -p parachute-voice --example turn_bench -- CORPUS_DIR \
-//!     [--stt-cache FILE] [--live-stt] [--stt-ms 250] [--model-probs FILE] [--model-ms 30] [--csv FILE]
+//!     [--stt-cache FILE] [--live-stt] [--stt-ms 250] [--model-probs FILE] [--model-ms 30] \
+//!     [--csv FILE] [--dump-pauses FILE]
 //! ```
 //!
 //! `CORPUS_DIR/corpus.json` lists WAV files (16 kHz mono) with where each part of
@@ -17,7 +18,8 @@
 //! only cached transcripts are used.
 //!
 //! The audio model: `--model-probs` is a JSON map `"file@sample": probability`
-//! made by the reference script for the same pauses; it arrives `--model-ms` later.
+//! made for the pauses listed by `--dump-pauses` ("file@pause": samples heard when
+//! the pause was probed); it arrives `--model-ms` later.
 
 use parachute_voice::semantic::completeness;
 use parachute_voice::turn::{Endpointer, Preset, Sense, Smart, TurnConfig, TurnEvent};
@@ -57,6 +59,8 @@ struct Bench {
     model_ms: u64,
     missing_text: usize,
     missing_model: usize,
+    /// Every pause probed: "file@pause" -> samples heard when it was probed.
+    probed: BTreeMap<String, usize>,
 }
 
 impl Bench {
@@ -115,6 +119,9 @@ impl Bench {
                 model_due = None;
             }
             let Some(pause) = ep.probe() else { continue };
+            self.probed
+                .entry(format!("{}@{pause}", item.file))
+                .or_insert(((i + 1) * CHUNK).min(item.audio.len()));
             if cfg.smart.uses_text() && asked_text != Some(pause) && text_due.is_none() {
                 asked_text = Some(pause);
                 let upto = (i + 1) * CHUNK;
@@ -233,6 +240,7 @@ fn main() -> anyhow::Result<()> {
         model_ms: opt("--model-ms").and_then(|v| v.parse().ok()).unwrap_or(30),
         missing_text: 0,
         missing_model: 0,
+        probed: BTreeMap::new(),
     };
     let items = load(&dir)?;
     let with = |preset, smart| TurnConfig {
@@ -339,6 +347,9 @@ fn main() -> anyhow::Result<()> {
     if let Some(p) = cache_path {
         let map: BTreeMap<&String, &String> = bench.stt_cache.iter().collect();
         std::fs::write(&p, serde_json::to_string_pretty(&map)?)?;
+    }
+    if let Some(p) = opt("--dump-pauses") {
+        std::fs::write(p, serde_json::to_string(&bench.probed)?)?;
     }
     if let Some(p) = opt("--csv") {
         std::fs::write(p, csv)?;
