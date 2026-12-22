@@ -14,8 +14,14 @@ keys in `config.toml` and never print them.
 ## Set up and configure
 
 - [Configure Parachute with an agent](docs/configure-with-an-agent.md): the full config schema (every key, type, default, valid values, environment variable, example), the secrets file, recipes, how to verify, and a copy-paste prompt. Read this first when asked to set up or change Parachute.
+- [Configuration reference](docs/configuration.md): the files, the `parachute config` commands and every key, generated from the code.
+- [Getting started on Omarchy](docs/getting-started-omarchy.md): install, doctor, self-test, model and keys, first run, key binding, bar item, voice, plan check, troubleshooting, uninstall. Every command with its real output.
+- [Getting started on Android](docs/getting-started-android.md): APK install, welcome steps, assistant role, Quick Settings tile, settings, permissions, privacy. The Android app is set up on the phone, not with `parachute config`.
 - [Parachute on Omarchy](docs/omarchy.md): the assistant, the bar item, key bindings, the Settings window, `parachute listen`.
-- [README](README.md): what Parachute is, install, first run.
+- [Use Parachute from other agents](docs/mcp.md): `parachute mcp`, the MCP server (observe, windows, run_program, run_task).
+- [FAQ](docs/faq.md): models, cost, privacy, safety, which apps work.
+- [README](README.md): what Parachute is, install, quick start.
+- [All docs](docs/README.md): the index.
 
 ## How it works
 

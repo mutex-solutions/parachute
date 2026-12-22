@@ -387,9 +387,13 @@ impl Model {
                 self.last_tick = now;
                 self.enter(Phase::Approval, now);
             }
-            UiEvent::Done { ok, summary, .. } => {
+            UiEvent::Done {
+                ok, summary, text, ..
+            } => {
                 self.answer_ask(false, &mut out);
                 self.fit_spoken = false;
+                // The words for the person, when the sender has them; `summary` only says how it ended.
+                let shown = if text.trim().is_empty() { summary } else { text };
                 let stopped = self.stopping || summary == parachute_core::agent::STOPPED;
                 self.stopping = false;
                 self.refused = false;
@@ -406,11 +410,11 @@ impl Model {
                     } else if unapproved {
                         "Not approved, so nothing was done.".into()
                     } else {
-                        summary.clone()
+                        shown.clone()
                     };
                     self.enter(Phase::Done, now);
                 } else {
-                    self.error = summary.clone();
+                    self.error = shown.clone();
                     self.enter(Phase::Error, now);
                 }
             }
@@ -588,6 +592,7 @@ mod tests {
             &UiEvent::Done {
                 ok: true,
                 summary: "Documents is open.".into(),
+                text: String::new(),
                 ms: 1,
             },
             6.0,
@@ -612,6 +617,7 @@ mod tests {
             &UiEvent::Done {
                 ok: false,
                 summary: "stopped before a risky action the user did not approve: run `rm x`".into(),
+                text: String::new(),
                 ms: 1,
             },
             1.0,
@@ -719,6 +725,7 @@ mod tests {
             &UiEvent::Done {
                 ok: false,
                 summary: "stopped by the user".into(),
+                text: String::new(),
                 ms: 0,
             },
             1.2,
@@ -774,6 +781,7 @@ mod tests {
             &UiEvent::Done {
                 ok: true,
                 summary: "Done".into(),
+                text: String::new(),
                 ms: 1,
             },
             1.0,
@@ -796,6 +804,7 @@ mod tests {
             &UiEvent::Done {
                 ok: false,
                 summary: "stopped by the user".into(),
+                text: String::new(),
                 ms: 0,
             },
             1.1,
@@ -816,6 +825,7 @@ mod tests {
             &UiEvent::Done {
                 ok: false,
                 summary: "stopped by the user".into(),
+                text: String::new(),
                 ms: 0,
             },
             1.1,
@@ -852,6 +862,7 @@ mod tests {
             &UiEvent::Done {
                 ok: false,
                 summary: "The file is missing.".into(),
+                text: String::new(),
                 ms: 0,
             },
             1.0,
@@ -874,6 +885,7 @@ mod tests {
             &UiEvent::Done {
                 ok: true,
                 summary: "ok".into(),
+                text: String::new(),
                 ms: 0,
             },
             1.0,
@@ -917,5 +929,33 @@ mod tests {
                 phase: "working".into()
             })]
         );
+    }
+    #[test]
+    fn the_words_for_the_person_are_shown_not_the_log_summary() {
+        let mut m = Model::new();
+        let now = 0.0;
+        m.apply(&UiEvent::Working { task: "t".into() }, now);
+        m.apply(
+            &UiEvent::Done {
+                ok: false,
+                summary: "three failed segments in a row".into(),
+                text: "I got stuck: the app did not react the way I expected.".into(),
+                ms: 1,
+            },
+            now,
+        );
+        assert_eq!(m.phase, Phase::Error);
+        assert_eq!(m.error, "I got stuck: the app did not react the way I expected.");
+        m.apply(&UiEvent::Working { task: "t".into() }, now);
+        m.apply(
+            &UiEvent::Done {
+                ok: true,
+                summary: String::new(),
+                text: "Done.".into(),
+                ms: 1,
+            },
+            now,
+        );
+        assert_eq!((m.phase, m.result.as_str()), (Phase::Done, "Done."));
     }
 }

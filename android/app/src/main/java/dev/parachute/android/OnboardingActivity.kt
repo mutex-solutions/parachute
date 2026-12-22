@@ -241,10 +241,11 @@ object ModelTest {
         val e = error.lowercase()
         fun has(vararg words: String) = words.any { it in e }
         return when {
+            // The core's own refusal of a public http:// host. Not "http://": every connection error names the URL.
+            has("cleartext", "plain http") -> "Plain http:// works only for a host on your own network. Use https://."
             has("401", "403", "unauthorized", "authentication", "invalid api key", "invalid x-api-key", "permission") -> "The key was refused. Check the key."
             has("404", "not_found", "model not found", "does not exist", "unknown model") -> "The provider does not know this model. Check the model name."
             has("429", "rate limit", "quota", "credit", "billing") -> "The provider refused: too many requests or no credit. Check your plan."
-            has("cleartext", "http://") -> "Plain http:// works only for a host on your own network. Use https://."
             has("timed out", "timeout", "dns", "resolve", "connect", "unreachable", "refused", "network") -> "Could not reach the provider. Check the base URL and the connection."
             has("500", "502", "503", "529", "overloaded") -> "The provider has a problem right now. Try again in a minute."
             else -> "It did not work: " + error.take(140)

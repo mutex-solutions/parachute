@@ -421,7 +421,8 @@ impl Content {
             Phase::Done => {
                 c.glyph = if m.result_ok { Glyph::Check } else { Glyph::Canopy };
                 let text = first_upper(&m.result);
-                if text.is_empty() {
+                // A headline is not a sentence: a bare "Done." is shown as "Done".
+                if text.is_empty() || (m.result_ok && text == "Done.") {
                     c.title = "Done".into();
                 } else if m.result_ok && is_instruction(&text) && !m.task.is_empty() {
                     // The agent's last step is not an answer, and the request was just on the
@@ -914,6 +915,7 @@ pub(crate) mod tests {
             model(&[UiEvent::Done {
                 ok: true,
                 summary: summary.into(),
+                text: String::new(),
                 ms: 1,
             }])
         };
@@ -1057,6 +1059,7 @@ pub(crate) mod tests {
             UiEvent::Done {
                 ok: true,
                 summary: "Delete the specified file with rm.".into(),
+                text: String::new(),
                 ms: 1,
             },
         ]);
@@ -1091,6 +1094,7 @@ pub(crate) mod tests {
             UiEvent::Done {
                 ok: true,
                 summary: "documents is open.".into(),
+                text: String::new(),
                 ms: 1,
             },
         ]);
@@ -1104,5 +1108,17 @@ pub(crate) mod tests {
         }]);
         let c = Content::of(&m, 1.0);
         assert_eq!((c.glyph, c.title.as_str()), (Glyph::Bang, "No microphone found"));
+        // A bare "Done." from the core is the headline "Done", without the task's last order under it.
+        let m = model(&[
+            UiEvent::Working { task: "t".into() },
+            UiEvent::Done {
+                ok: true,
+                summary: String::new(),
+                text: "Done.".into(),
+                ms: 1,
+            },
+        ]);
+        let c = Content::of(&m, 1.0);
+        assert_eq!((c.title.as_str(), c.detail.as_str(), c.card), ("Done", "", false));
     }
 }
