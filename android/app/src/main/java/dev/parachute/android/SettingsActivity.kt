@@ -214,7 +214,7 @@ class SettingsActivity : Activity() {
         })
         root.addView(Kit.group(this) {
             addView(Kit.line(context, R.drawable.ic_l_theme, "Colours follow your wallpaper", "Material You · Android 12 and later"))
-            addView(Kit.switchRow(context, "Reduce motion", "Stills the smoke in the app. The phone's “Remove animations” does the same, and stills the pill and the glow too.", s.reduceMotion, R.drawable.ic_l_pulse) { s = s.copy(reduceMotion = it) })
+            addView(Kit.switchRow(context, "Reduce motion", "Stills the smoke in the app, the pill and the screen glow. The phone's “Remove animations” does the same.", s.reduceMotion, R.drawable.ic_l_pulse) { s = s.copy(reduceMotion = it) })
         }, Kit.lp(top = dp(this, 12)))
         Kit.enter(root)
     }
