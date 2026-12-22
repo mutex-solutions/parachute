@@ -290,7 +290,7 @@ pub fn hear(
             {
                 barge_job = None;
                 let said = voice.said_since(speech_start.unwrap_or(listening_since), ECHO_TAIL);
-                if !echo::strip(&clean_transcript(&text), &said).is_empty() {
+                if echo::talked_over(&clean_transcript(&text), &said) {
                     voice.cut();
                     barged = true;
                 }

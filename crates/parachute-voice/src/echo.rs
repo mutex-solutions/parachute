@@ -110,6 +110,31 @@ pub fn shared(heard: &str, said: &str) -> f32 {
     hits as f32 / h.len() as f32
 }
 
+/// A looser match for a recording that is still running: the last word may be cut
+/// in half and the speakers blur endings ("stat", "static" for "status").
+fn alike(a: &str, b: &str) -> bool {
+    same(a, b) || a.chars().zip(b.chars()).take_while(|(x, y)| x == y).count() >= 4
+}
+
+/// True when a transcript made while Parachute speaks shows the user talking over
+/// it: a stop word, or at least two words Parachute did not say. One stray word is
+/// not enough: speech-to-text of a loudspeaker, cut in mid-word, invents one easily.
+pub fn talked_over(heard: &str, said: &str) -> bool {
+    let left = strip(heard, said);
+    if left.is_empty() {
+        return false;
+    }
+    if crate::utterance::is_stop(&left) {
+        return true;
+    }
+    let s = words(said);
+    let foreign = words(&left)
+        .iter()
+        .filter(|w| !s.iter().any(|x| alike(w, x)))
+        .count();
+    foreign >= 2
+}
+
 /// True when `heard` holds nothing but an echo of `said`.
 pub fn is_echo(heard: &str, said: &str) -> bool {
     !heard.trim().is_empty() && strip(heard, said).is_empty()
@@ -156,6 +181,18 @@ mod tests {
         assert!(shared("the folder done is open", "Done. The folder is open.") > 0.9);
         assert!(shared("open the files app", "Done. The folder is open.") < 0.6);
         assert_eq!(shared("", "x"), 0.0);
+    }
+
+    #[test]
+    fn one_misheard_word_is_not_the_user() {
+        let said = "Done. Run Git status in the terminal.";
+        assert!(!talked_over("Done. Run git static", said));
+        assert!(!talked_over("done run git stat", said));
+        assert!(!talked_over("Done. Run Git status in the", said));
+        assert!(talked_over("Done. Run git status open the calculator", said));
+        assert!(talked_over("done run stop", said));
+        assert!(talked_over("Stop.", said));
+        assert!(!talked_over("", said));
     }
 
     #[test]
