@@ -147,7 +147,7 @@ const SHORTCUTS: &[Shortcut] = &[
     },
     Shortcut {
         title: "Stop",
-        when: "stops the work, the assistant stays open · while it works plain Esc stops too",
+        when: "stops the work, the assistant stays open · while it works plain Esc stops too, and Esc again within 2.5 s closes it",
         key: Some("keys.stop"),
         fixed: "",
     },
@@ -280,6 +280,16 @@ pub fn bindings(ctx: &Rc<Ctx>) -> gtk::Widget {
     write.add_css_class("primary");
     notice.append(&write);
     column.append(&notice);
+    // A key that Hyprland already binds to something else: said here, before anything is
+    // written. The way out is another key (below) or writing anyway.
+    let clash = gtk::Label::builder()
+        .xalign(0.0)
+        .wrap(true)
+        .visible(false)
+        .build();
+    clash.add_css_class("notice");
+    clash.add_css_class("clash");
+    column.append(&clash);
     let list = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .build();
@@ -294,8 +304,11 @@ pub fn bindings(ctx: &Rc<Ctx>) -> gtk::Widget {
     buttons.append(&open);
     column.append(&buttons);
 
+    // The clashes found last, as one sentence each (empty: none).
+    let clashes: Rc<std::cell::RefCell<Vec<String>>> = Rc::default();
     let refresh: Rc<dyn Fn(&parachute_config::Config)> = {
-        let (list, notice, again) = (list.clone(), notice.clone(), again.clone());
+        let (list, notice, again, write) = (list.clone(), notice.clone(), again.clone(), write.clone());
+        let (clash, clashes) = (clash.clone(), clashes.clone());
         Rc::new(move |cfg| {
             let missing = fill_shortcuts(&list, cfg);
             notice_text.set_label(&match missing {
@@ -304,6 +317,35 @@ pub fn bindings(ctx: &Rc<Ctx>) -> gtk::Widget {
             });
             notice.set_visible(missing > 0);
             again.set_visible(missing == 0);
+            // Ask Hyprland (through `parachute setup conflicts`) whether a key is taken.
+            let mut cmd = parachute();
+            cmd.args(["setup", "conflicts"]);
+            let (clash, clashes) = (clash.clone(), clashes.clone());
+            let (write, again) = (write.clone(), again.clone());
+            run_async(cmd, move |ok, text| {
+                let found = if ok {
+                    crate::form::conflict_lines(&text)
+                } else {
+                    Vec::new()
+                };
+                clash.set_label(&format!(
+                    "⚠  {}\nHyprland would run both. Pick another key below, or write anyway.",
+                    found.join("\n    ")
+                ));
+                clash.set_visible(!found.is_empty());
+                let taken = !found.is_empty();
+                write.set_label(if taken {
+                    "Write anyway"
+                } else {
+                    "Write missing bindings"
+                });
+                again.set_label(if taken {
+                    "Write bindings again anyway"
+                } else {
+                    "Write bindings again"
+                });
+                *clashes.borrow_mut() = found;
+            });
         })
     };
     refresh(&ctx.cfg.borrow());
@@ -322,11 +364,16 @@ pub fn bindings(ctx: &Rc<Ctx>) -> gtk::Widget {
             let mut cmd = parachute();
             cmd.args(["setup", "bindings", "--yes"]);
             let (ctx, refresh, b) = (ctx.clone(), refresh.clone(), b.clone());
+            let clashes = clashes.clone();
             run_async(cmd, move |ok, text| {
                 b.set_sensitive(true);
+                let taken = clashes.borrow().first().cloned();
                 refresh(&ctx.cfg.borrow());
                 if ok {
-                    ctx.toast("Key bindings written");
+                    match taken {
+                        Some(t) => ctx.toast(&format!("Written, but {t}: both will run")),
+                        None => ctx.toast("Key bindings written"),
+                    }
                 } else {
                     let last = text
                         .lines()

@@ -435,9 +435,27 @@ pub fn preset_summary(preset: &str) -> String {
     format!("waits {normal} ms of silence ({min} to {max} ms)")
 }
 
+/// The output of `parachute setup conflicts` (`KEYS<tab>WHAT`) as sentences:
+/// `SUPER + SPACE already runs “Omarchy menu”`.
+pub fn conflict_lines(text: &str) -> Vec<String> {
+    text.lines()
+        .filter_map(|l| l.split_once('\t'))
+        .map(|(keys, what)| format!("{} already runs “{}”", keys.trim(), what.trim()))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn conflicts_become_sentences() {
+        assert_eq!(
+            conflict_lines("SUPER + SPACE\tOmarchy menu\n\nnoise\n"),
+            vec!["SUPER + SPACE already runs “Omarchy menu”".to_string()]
+        );
+        assert!(conflict_lines("").is_empty());
+    }
 
     #[test]
     fn every_key_appears_exactly_once() {

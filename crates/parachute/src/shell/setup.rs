@@ -22,6 +22,9 @@ pub enum SetupCmd {
     All(Opts),
     /// Say what is set up: the bar item and the key bindings
     Status,
+    /// List the keys in [keys] that Hyprland already binds to something else, one per
+    /// line: the key, a tab, what it runs now. Prints nothing when every key is free
+    Conflicts,
 }
 
 #[derive(Args, Clone, Copy)]
@@ -145,6 +148,16 @@ pub fn run(cmd: SetupCmd) -> Result<()> {
         SetupCmd::All(o) => {
             bar(o)?;
             bindings(o)
+        }
+        SetupCmd::Conflicts => {
+            let config = Config::load()?;
+            for name in ["keys.toggle", "keys.hold", "keys.stop"] {
+                let keys = config.get(name);
+                for other in taken(&keys) {
+                    println!("{keys}\t{other}");
+                }
+            }
+            Ok(())
         }
         SetupCmd::Status => {
             let plugin = config_home()?
