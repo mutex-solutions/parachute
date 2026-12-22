@@ -52,7 +52,7 @@ On a hyprlang config:
 bind = SUPER ALT, SPACE, exec, parachute assistant toggle
 ```
 
-`parachute setup bindings` writes this for you.
+`parachute setup bindings` (the Omarchy shell integration) writes this for you.
 
 **Escape** stops the work. The overlay binds Escape in Hyprland only while there
 is work to stop (and for 2.5 s after it ends), then gives it back, so your apps
