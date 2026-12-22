@@ -646,7 +646,11 @@ impl Content {
                 // A headline is not a sentence: a bare "Done." is shown as "Done".
                 // The agent's last step ("Delete the file …") is not an answer either.
                 let bare = text.is_empty() || (m.result_ok && text == "Done.");
-                if bare || (m.result_ok && is_instruction(&text) && !m.task.is_empty()) {
+                if let Some(rest) = text.strip_prefix(crate::state::UNSURE).filter(|_| !m.result_ok) {
+                    c.title = "Done, but I could not confirm it".into();
+                    c.body = shorten(&first_upper(rest.trim()), 400);
+                    c.card = !c.body.is_empty();
+                } else if bare || (m.result_ok && is_instruction(&text) && !m.task.is_empty()) {
                     c.title = "Done".into();
                     // With no sentence of its own, the result says what was done: the request.
                     if m.result_ok {
@@ -1272,6 +1276,25 @@ pub(crate) mod tests {
         );
         assert_eq!(Content::of(&m, 0.3).title, "Working…");
         assert_eq!(m.aura(), crate::state::Aura::Work);
+    }
+
+    #[test]
+    fn a_result_nobody_could_check_is_not_called_a_failure() {
+        let done = |text: &str| {
+            let m = model(&[UiEvent::Done {
+                ok: false,
+                summary: String::new(),
+                text: text.into(),
+                ms: 1,
+            }]);
+            (m.phase, Content::of(&m, 1.0))
+        };
+        let (phase, c) = done("I think this is done, but I could not confirm it. 12 times 12 is 144.");
+        assert_eq!(phase, Phase::Done);
+        assert_eq!(c.title, "Done, but I could not confirm it");
+        assert_eq!((c.body.as_str(), c.card), ("12 times 12 is 144.", true));
+        let (_, c) = done(crate::state::UNSURE);
+        assert!(!c.card && c.title == "Done, but I could not confirm it");
     }
 
     #[test]

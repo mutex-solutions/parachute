@@ -463,13 +463,15 @@ internal class PillView(context: Context) : ViewGroup(context) {
                 val all = state.result.trim().ifEmpty { if (state.ok) "Done" else "Not finished" }
                 // With no sentence of its own, a good result says what was done: the request.
                 val asked = state.request.trim().trimEnd('.').takeIf { state.ok && it.isNotEmpty() && all.trimEnd('.') == "Done" }
+                // The core ran the task but could not check its end: that is not a failure, so nothing is red.
+                val unsure = !state.ok && all.startsWith(UNSURE)
                 val cut = Regex("(?<=[.!?])\\s+|\\s+·\\s+").find(all)
-                val head = if (stopped) "Stopped" else if (cut != null) all.substring(0, cut.range.first).trimEnd('.') else all.trimEnd('.')
+                val head = if (stopped) "Stopped" else if (unsure) "Done, but I could not confirm it" else if (cut != null) all.substring(0, cut.range.first).trimEnd('.') else all.trimEnd('.')
                 val rest = if (stopped) "I won’t do anything more." else asked ?: cut?.let { all.substring(it.range.last + 1).trim() }?.ifEmpty { null }
                 row(
                     Kind.DONE, state, head, rest,
-                    if (stopped) Glyph.CANOPY else if (state.ok) Glyph.CHECK else Glyph.BANG, Control.CLOSE, UiAction.Dismiss, UiAction.TapToTalk,
-                    busy, busy, 2, if (stopped) DriftPreset.IDLE else if (state.ok) DriftPreset.DONE else DriftPreset.ERROR, subLines = 3,
+                    if (stopped || unsure) Glyph.CANOPY else if (state.ok) Glyph.CHECK else Glyph.BANG, Control.CLOSE, UiAction.Dismiss, UiAction.TapToTalk,
+                    busy, busy, 2, if (stopped || unsure) DriftPreset.IDLE else if (state.ok) DriftPreset.DONE else DriftPreset.ERROR, subLines = 3,
                 )
             }
             is UiState.Error -> {
@@ -1076,6 +1078,8 @@ internal class PillView(context: Context) : ViewGroup(context) {
         const val SETTLE_MS = 500L
         /** The result text TaskRunner publishes after the user's Stop. */
         const val STOPPED = "Stopped."
+        /** How the core begins its words for a task that ran but whose end it could not check. */
+        private const val UNSURE = "I think this is done, but I could not confirm it."
         const val ID_BODY = 0
         const val ID_CONTROL = 1
         const val ID_NO = 2
