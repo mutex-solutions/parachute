@@ -167,7 +167,7 @@ class AndroidHost : Host {
                 .filter { it.bounds.top < tb.bottom && it.bounds.bottom > tb.top }
                 .filter { if (strict) !isButton(it) else it.className?.endsWith("Button") != true && !it.checkable && !it.editable && !it.text.isNullOrBlank() }
                 .map { labelOf(it).replace(Regex("\\s+"), " ") }
-                .filter { it.length in 1..60 && !it.equals(want, true) && it.any { c -> c.isLetter() } }
+                .filter { it.length in 1..60 && !it.equals(want, true) && it.any { c -> c.isLetterOrDigit() } }
                 .distinct().take(2).toList()
             if (words.isNotEmpty()) break@search
         }
