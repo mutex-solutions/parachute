@@ -1058,6 +1058,36 @@ fn model_time_is_right_when_the_call_has_its_own_thread() {
     assert!((100..175).contains(&out.timing.model_ms), "{:?}", out.timing);
 }
 
+/// hunt-core-astra #30: absurd token counts are capped, not added up past the limit.
+#[test]
+fn absurd_token_counts_do_not_overflow() {
+    struct Greedy;
+    impl Model for Greedy {
+        fn name(&self) -> String {
+            "greedy".into()
+        }
+        fn complete(&self, _: &str, _: &[Msg]) -> anyhow::Result<Reply> {
+            Ok(Reply {
+                text: "no JSON here".into(),
+                input_tokens: u64::MAX,
+                output_tokens: u64::MAX,
+                ..Reply::default()
+            })
+        }
+    }
+    let mut checker = checker(&[Verdict::Uncertain]);
+    let out = run_task(
+        &mut Desk::with(Mock::new(ui(), vec![])),
+        &Greedy,
+        &mut checker,
+        &mut AllowAll,
+        "x",
+        &turns(2),
+        &mut |_| (),
+    );
+    assert_eq!((out.input_tokens, out.output_tokens), (u64::MAX, u64::MAX));
+}
+
 /// A server that answers its connections one by one with (wait in ms, status line, type, body).
 fn server(answers: Vec<(u64, &'static str, &'static str, &'static str)>) -> String {
     use std::io::{BufRead, BufReader, Read, Write};
