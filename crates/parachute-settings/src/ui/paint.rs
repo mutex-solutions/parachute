@@ -228,7 +228,7 @@ fn screen_glow(cr: &cairo::Context, w: f64, h: f64, ctx: &Ctx, strength: f64, t:
     }
     let theme = ctx.theme.borrow();
     let colours = smoke_colours(&theme);
-    let peak = strength * if theme.dark { 0.5 } else { 0.42 };
+    let peak = strength * if theme.dark { 0.85 } else { 0.7 };
     // The colours, twice, along a line longer than the preview; the line slides slowly.
     let span = w + h;
     let shift = (t * 0.06).rem_euclid(1.0) * span;
@@ -254,7 +254,8 @@ fn screen_glow(cr: &cairo::Context, w: f64, h: f64, ctx: &Ctx, strength: f64, t:
         cr.arc(inset + r, inset + r, r, 2.0 * FRAC_PI_2, 3.0 * FRAC_PI_2);
         cr.close_path();
         let _ = cr.set_source(grad(peak * (1.0 - k) * (1.0 - k)));
-        cr.set_line_width(2.4);
+        // As wide as the step between rings: no overlap, so no stripes.
+        cr.set_line_width(1.7);
         let _ = cr.stroke();
     }
 }
