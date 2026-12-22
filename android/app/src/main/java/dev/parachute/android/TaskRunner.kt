@@ -57,7 +57,7 @@ object TaskRunner {
 
     /** How long a risky step waits for the user's answer on the pill. No answer means no. */
     private const val APPROVAL_MS = 20_000L
-    private const val MAX_STEP = 30
+    private const val MAX_STEP = 36
 
     /** "Delete" -> "deleted", for saying what did not happen to the thing when a risky step is refused. */
     private val PAST = mapOf(
@@ -118,7 +118,12 @@ object TaskRunner {
             // The model's own sentence for its segment is an order to itself: never shown, never said.
             t.startsWith("segment ") || t.startsWith("plan ") -> return
             // Live lines: what the core is doing this moment (a model call, a step, a wait), before it is done.
-            t.startsWith("status: ") -> step = t.removePrefix("status: ").trim()
+            t.startsWith("status: ") -> step = when (val now = t.removePrefix("status: ").trim()) {
+                // Before the first action nothing is being done yet: no step, so the edge glow stays off.
+                "Thinking", "Planning the next step" -> if (step.isBlank()) "" else "Planning…"
+                // One word for one thing: on a phone it taps.
+                else -> if (now.startsWith("Clicking ")) "Tapping “${now.removePrefix("Clicking ")}”" else now
+            }
             t.startsWith("-> ") -> if (t.contains("FAILED")) step = "Trying another way" else return
             t.startsWith("check") -> step = "Checking the result"
             line.startsWith("  ") && t.contains(" ok") -> { stepsDone += 1; phrase(t.substringBefore(" ok"))?.let { step = it } }

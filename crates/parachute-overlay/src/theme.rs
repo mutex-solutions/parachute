@@ -150,17 +150,18 @@ impl Theme {
     pub fn status_smoke(&self, status: Rgb) -> [Rgb; 4] {
         [
             status,
-            mix(status, self.smoke[0], 0.5),
+            mix(status, self.smoke[0], 0.25),
             mix(status, [1.0; 3], 0.25),
-            self.smoke[2],
+            // Only a hint of the theme: a question must read as amber all round, not as work.
+            mix(status, self.smoke[2], 0.2),
         ]
     }
 
     /// Body alpha: translucent when the compositor blurs behind us.
     pub fn surface_alpha(&self, blur: bool) -> f32 {
         match (blur, self.light) {
-            (true, false) => 0.72,
-            (true, true) => 0.78,
+            (true, false) => 0.82,
+            (true, true) => 0.92,
             (false, _) => 0.94,
         }
     }
@@ -381,7 +382,10 @@ color14 = "#a4ffff"
         let t = Theme::from_colors_toml("latte", latte, false);
         assert!(t.light);
         assert!(contrast(t.on_surface, t.surface) >= 7.0);
-        assert_eq!(t.surface_alpha(true), 0.78);
+        // Over a black window behind the glass the words still read at 4.5:1.
+        let k = t.surface_alpha(true);
+        let worst = t.surface.map(|c| c * k);
+        assert!(contrast(t.on_surface, worst) >= 4.5);
     }
 
     #[test]
