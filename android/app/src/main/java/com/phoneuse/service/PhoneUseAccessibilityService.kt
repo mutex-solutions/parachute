@@ -26,11 +26,18 @@ class PhoneUseAccessibilityService : AccessibilityService() {
         hostSocket = dev.parachute.android.HostSocket(dev.parachute.android.AndroidHost.shared).also { it.start() }
         // Parachute's pill, edge glow and tap marks are windows of this service.
         dev.parachute.android.ui.Overlay.attach(this)
+        // The welcome steps wait for this: they come back to the front by themselves (Parachute's addition).
+        onConnected?.let { hook -> onConnected = null; runCatching { hook(this) } }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         val e = event ?: return
         val type = e.eventType
+        // A pane of the system UI appeared (the shade, quick settings): told to the overlay at once, a quarter of a
+        // second before the window list shows it (Parachute's addition).
+        if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && e.packageName == "com.android.systemui" &&
+            e.contentChangeTypes and AccessibilityEvent.CONTENT_CHANGE_TYPE_PANE_APPEARED != 0
+        ) dev.parachute.android.ui.Overlay.onSystemPane()
         if (type == AccessibilityEvent.TYPE_WINDOWS_CHANGED || type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             refreshIgnoredWindows()
         }
@@ -86,5 +93,9 @@ class PhoneUseAccessibilityService : AccessibilityService() {
         @Volatile
         var instance: PhoneUseAccessibilityService? = null
             private set
+
+        /** Called once, on the main thread, the next time the service is switched on. */
+        @Volatile
+        var onConnected: ((PhoneUseAccessibilityService) -> Unit)? = null
     }
 }

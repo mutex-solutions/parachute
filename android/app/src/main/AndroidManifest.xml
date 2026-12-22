@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- To say "No internet connection" at once instead of after a timeout. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- The mic button. Asked for when it is first tapped. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <!-- The running-task notification with its Stop action, and the result. -->
@@ -44,6 +46,8 @@
         <activity android:name=".OnboardingActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
         <activity android:name=".SelfTestActivity" android:exported="false" android:launchMode="singleTop" />
         <activity android:name=".HelpActivity" android:exported="false" />
+        <activity android:name=".PillMenuActivity" android:exported="false" android:theme="@style/Theme.Parachute.Sheet"
+            android:excludeFromRecents="true" android:taskAffinity="" android:launchMode="singleInstance" />
         <!--
           Opens the assistant and shows nothing itself: the launcher shortcut, the Quick Settings tile and the
           assist intents land here. Exported because the launcher and the system start it; it takes no words or

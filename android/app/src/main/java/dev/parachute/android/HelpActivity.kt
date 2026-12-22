@@ -32,9 +32,10 @@ class HelpActivity : Activity() {
             "The screen text of the app it works in and your request go to the model you set up, with your key, straight from this phone.",
             "Keys are stored encrypted with the Android Keystore. There is no Parachute account and no Parachute server.")
         topic(root, R.drawable.ic_l_alert, "When something is off",
+            "Hold the canopy on the pill: a menu opens with Settings, the self-test, Help and Close.",
             "Run the self-test: it checks the microphone, the voice and screen control without any AI.",
             "“Turn on the accessibility service”: Android turns it off after an update or a crash. Turn it on again in Settings → Accessibility.",
-            "The model does not answer: use “Test connection” in Settings → Model; check the key, the model id and the base URL.")
+            "The AI does not answer: use “Save and test” in Settings → AI model and key. It says in plain words what is wrong.")
         root.addView(Kit.tonalButton(this, "Run the self-test") { startActivity(Intent(this, SelfTestActivity::class.java)) }, Kit.lp(top = dp(this, 20)))
         root.addView(Kit.textButton(this, "Documentation and source code") {
             runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(DOCS))) }
