@@ -234,13 +234,14 @@ object Kit {
      * A screen: edge to edge, a large title with an optional back arrow and actions, and a scrolling column that
      * stays clear of the system bars and the keyboard. Returns the column to fill.
      */
-    fun screen(a: Activity, titleText: String?, back: Boolean = true, actions: (LinearLayout.() -> Unit)? = null): LinearLayout {
+    fun screen(a: Activity, titleText: String?, back: Boolean = true, leading: (LinearLayout.() -> Unit)? = null, actions: (LinearLayout.() -> Unit)? = null): LinearLayout {
         a.window.setDecorFitsSystemWindows(false)
         val content = column(a) { setPadding(dp(a, 16), 0, dp(a, 16), dp(a, 24)) }
         val bar = row(a) {
             minimumHeight = dp(a, 64)
             setPadding(dp(a, 4), 0, dp(a, 4), 0)
             if (back) addView(iconButton(a, R.drawable.ic_back, "Back") { a.finishAfterTransition() })
+            leading?.invoke(this)
             addView(View(a), lp(0, 1, 1f))
             actions?.invoke(this)
         }

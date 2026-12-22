@@ -52,11 +52,12 @@ class MainActivity : Activity(), TaskRunner.Listener {
         Kit.applyTheme(this, store.load().theme)
         if (!store.welcomed && savedInstanceState == null) startActivity(Intent(this, OnboardingActivity::class.java))
 
-        val root = Kit.screen(this, null, back = false) {
-            addView(Kit.iconButton(this@MainActivity, R.drawable.ic_help, "Help", R.color.on_surface_variant) { open(HelpActivity::class.java) })
-            addView(Kit.iconButton(this@MainActivity, R.drawable.ic_settings, "Settings", R.color.on_surface_variant) { open(SettingsActivity::class.java) })
-        }
-        root.addView(hero(), Kit.lp(Kit.MATCH, dp(this, 348)))
+        // The bar holds only the wordmark, on the left: its middle is where the pill lands when the assistant is open.
+        val root = Kit.screen(this, null, back = false, leading = {
+            addView(Kit.icon(context, R.drawable.ic_parachute, R.color.on_surface, 24), Kit.lp(dp(context, 24), dp(context, 24), start = dp(context, 20)))
+            addView(Kit.text(context, "Parachute", 20f, medium = true), Kit.lp(Kit.WRAP, Kit.WRAP, start = dp(context, 10)))
+        })
+        root.addView(hero(), Kit.lp(Kit.MATCH, dp(this, 320)))
         root.addView(taskBox(), Kit.lp(top = dp(this, 12)))
         setup = Kit.column(this)
         root.addView(setup)
@@ -100,23 +101,18 @@ class MainActivity : Activity(), TaskRunner.Listener {
         }
         heroTitle = Kit.text(this, "", 22f, medium = true).apply { gravity = Gravity.CENTER; maxLines = 2; ellipsize = TextUtils.TruncateAt.END }
         heroSub = Kit.body(this, "").apply { gravity = Gravity.CENTER; maxLines = 3; ellipsize = TextUtils.TruncateAt.END }
-        val mark = Kit.row(this) {
-            addView(Kit.icon(context, R.drawable.ic_parachute, R.color.on_surface, 22))
-            addView(Kit.text(context, "Parachute", 18f, medium = true), Kit.lp(Kit.WRAP, Kit.WRAP, start = dp(context, 8)))
-        }
         return FrameLayout(this).apply {
             background = Kit.round(Kit.col(context, R.color.surface), dp(context, 36).toFloat())
             clipToOutline = true
             addView(aurora, FrameLayout.LayoutParams(Kit.MATCH, Kit.MATCH))
             // A veil keeps the text readable over the brightest smoke.
             addView(View(context).apply { setBackgroundColor(Kit.alpha(Kit.col(context, R.color.surface), 0.22f)) }, FrameLayout.LayoutParams(Kit.MATCH, Kit.MATCH))
-            addView(mark, FrameLayout.LayoutParams(Kit.WRAP, Kit.WRAP, Gravity.TOP or Gravity.START).apply { setMargins(dp(context, 24), dp(context, 22), 0, 0) })
             addView(Kit.column(context) {
                 gravity = Gravity.CENTER_HORIZONTAL
                 addView(heroButton, LinearLayout.LayoutParams(dp(context, 96), dp(context, 96)))
                 addView(heroTitle, Kit.lp(top = dp(context, 22)))
                 addView(heroSub, Kit.lp(top = dp(context, 6)))
-            }, FrameLayout.LayoutParams(Kit.MATCH, Kit.WRAP, Gravity.CENTER).apply { setMargins(dp(context, 28), dp(context, 34), dp(context, 28), 0) })
+            }, FrameLayout.LayoutParams(Kit.MATCH, Kit.WRAP, Gravity.CENTER).apply { setMargins(dp(context, 28), 0, dp(context, 28), 0) })
         }
     }
 
