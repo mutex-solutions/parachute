@@ -51,7 +51,7 @@ const DANGLING: &[&str] = &[
     // verbs that need an object (words that are also common nouns are left out)
     "open", "search", "find", "send", "turn", "make", "create", "write", "click", "press", "rename", "add",
     "launch", "tell", "ask", "google", "put", "get", "give", "enable", "disable", "download", "install",
-    "navigate", "visit", "remind", "compose",
+    "navigate", "visit", "remind", "compose", "compute", "calculate", "delete", "rename", "paste",
     // fillers
     "um", "uh", "er", "erm", "uhm", "hmm", "mm", "eh",
     // French
