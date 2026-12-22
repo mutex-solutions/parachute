@@ -101,7 +101,7 @@ class MainActivity : Activity(), TaskRunner.Listener {
         heroButton = ImageView(this).apply {
             setImageResource(R.drawable.ic_parachute)
             imageTintList = android.content.res.ColorStateList.valueOf(Kit.col(context, R.color.bg))
-            val p = dp(context, 22)
+            val p = dp(context, 17)
             setPadding(p, p, p, p)
             background = Kit.pressable(context, Kit.col(context, R.color.on_surface), 40, Kit.col(context, R.color.bg))
             elevation = dp(context, 6).toFloat()
@@ -118,7 +118,7 @@ class MainActivity : Activity(), TaskRunner.Listener {
             addView(View(context).apply { setBackgroundColor(Kit.alpha(Kit.col(context, R.color.surface), 0.22f)) }, FrameLayout.LayoutParams(Kit.MATCH, Kit.MATCH))
             addView(Kit.column(context) {
                 gravity = Gravity.CENTER_HORIZONTAL
-                addView(heroButton, LinearLayout.LayoutParams(dp(context, 80), dp(context, 80)))
+                addView(heroButton, LinearLayout.LayoutParams(dp(context, 64), dp(context, 64)))
                 addView(heroTitle, Kit.lp(top = dp(context, 18)))
                 addView(heroSub, Kit.lp(top = dp(context, 6)))
             }, FrameLayout.LayoutParams(Kit.MATCH, Kit.WRAP, Gravity.CENTER).apply { setMargins(dp(context, 28), 0, dp(context, 28), 0) })

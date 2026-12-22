@@ -19,6 +19,7 @@ import android.widget.TextView
 import com.phoneuse.service.PhoneUseAccessibilityService
 import dev.parachute.android.app.Aurora
 import dev.parachute.android.app.Kit
+import dev.parachute.android.app.PillDemo
 import dev.parachute.android.app.Kit.dp
 import dev.parachute.android.assist.AssistService
 import dev.parachute.android.assist.AssistantService
@@ -29,12 +30,14 @@ import kotlin.concurrent.thread
 /**
  * The welcome screen (LAB/design/spec.md §6.3): a hero with the live smoke, then the steps as rows, each with one
  * sentence and a button that becomes "Done ✓": microphone, accessibility, model and key (with Test), and, optional,
- * the assistant role and the Quick Settings tile. "Try it" opens the assistant. Every step can be left for later;
+ * the assistant role and the Quick Settings tile. "Try the demo" plays the pill demo with no AI; "Start talking" opens the assistant. Every step can be left for later;
  * Home shows what is missing.
  */
 class OnboardingActivity : Activity() {
     private lateinit var store: SettingsStore
     private lateinit var steps: LinearLayout
+    private lateinit var extras: LinearLayout
+    private lateinit var demo: TextView
     private lateinit var tryIt: TextView
     private var api = "anthropic"
     private var modelOpen = false
@@ -49,12 +52,19 @@ class OnboardingActivity : Activity() {
         modelOpen = savedInstanceState?.getBoolean("model") ?: (intent.getIntExtra("step", -1) == 3)
         val root = Kit.screen(this, null, back = store.welcomed)
         root.addView(hero(), Kit.lp(Kit.MATCH, dp(this, 240)))
+        root.addView(Kit.label(this, "NEEDED"), Kit.lp(top = dp(this, 20), start = dp(this, 12), bottom = dp(this, 8)))
         steps = Kit.card(this, padDp = 8)
-        root.addView(steps, Kit.lp(top = dp(this, 12)))
-        tryIt = Kit.filledButton(this, "Try it", R.drawable.ic_parachute) { finishFlow(talk = true) }
-        root.addView(tryIt, Kit.lp(top = dp(this, 20)))
-        root.addView(Kit.textButton(this, "Run the self-test first") { finishFlow(SelfTestActivity::class.java) }, Kit.lp(top = dp(this, 4)))
-        root.addView(Kit.textButton(this, "Later") { finishFlow() }.apply { setTextColor(Kit.col(context, R.color.on_surface_variant)) })
+        root.addView(steps)
+        root.addView(Kit.label(this, "SHORTCUTS  ·  OPTIONAL"), Kit.lp(top = dp(this, 20), start = dp(this, 12), bottom = dp(this, 8)))
+        extras = Kit.card(this, padDp = 8)
+        root.addView(extras)
+        demo = Kit.filledButton(this, "Try the demo · no AI") { store.welcomed = true; PillDemo.play(this) }
+        root.addView(Kit.row(this) {
+            addView(Kit.tonalButton(context, "Run self-test") { finishFlow(SelfTestActivity::class.java) }, Kit.lp(0, Kit.WRAP, 1f, end = dp(context, 6)))
+            addView(demo, Kit.lp(0, Kit.WRAP, 1f, start = dp(context, 6)))
+        }, Kit.lp(top = dp(this, 24)))
+        tryIt = Kit.textButton(this, "Later") { finishFlow(talk = ready()) }
+        root.addView(tryIt, Kit.lp(top = dp(this, 4)))
         Kit.enter(root)
     }
 
@@ -92,6 +102,7 @@ class OnboardingActivity : Activity() {
     private fun micOk() = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
     private fun accessOk() = PhoneUseAccessibilityService.instance != null
     private fun modelOk() = store.load().ready
+    private fun ready() = micOk() && accessOk() && modelOk()
 
     /** The brand moment: live smoke, the canopy, and what this screen is for. */
     private fun hero(): View = FrameLayout(this).apply {
@@ -102,18 +113,18 @@ class OnboardingActivity : Activity() {
         addView(Kit.column(context) {
             addView(Kit.badge(context, R.drawable.ic_parachute, 56, R.color.on_surface, R.color.bg))
             addView(Kit.text(context, "Set up Parachute", 26f), Kit.lp(top = dp(context, 18)))
-            addView(Kit.text(context, "Three switches, then just talk.", 15f, R.color.on_surface), Kit.lp(top = dp(context, 4)))
+            addView(Kit.text(context, "Three things it needs. Then just talk.", 15f, R.color.on_surface), Kit.lp(top = dp(context, 4)))
         }, FrameLayout.LayoutParams(Kit.MATCH, Kit.WRAP, Gravity.BOTTOM).apply { setMargins(dp(context, 24), 0, dp(context, 24), dp(context, 24)) })
     }
 
     /** One step: icon, title, one sentence, and a button that becomes "Done ✓". */
     private fun step(icon: Int, title: String, sentence: String, done: Boolean, action: String, optional: Boolean = false, onClick: () -> Unit) {
-        steps.addView(Kit.row(this) {
+        (if (optional) extras else steps).addView(Kit.row(this) {
             minimumHeight = dp(context, 76)
             setPadding(dp(context, 12), dp(context, 12), dp(context, 12), dp(context, 12))
             addView(Kit.badge(context, icon))
             addView(Kit.column(context) {
-                addView(Kit.text(context, title + if (optional) "  ·  optional" else "", 15f, medium = true))
+                addView(Kit.text(context, title, 15f, medium = true))
                 addView(Kit.text(context, sentence, 13f, R.color.on_surface_variant), Kit.lp(top = dp(context, 2)))
             }, Kit.lp(0, Kit.WRAP, 1f, start = dp(context, 14), end = dp(context, 10)))
             if (done) {
@@ -134,6 +145,7 @@ class OnboardingActivity : Activity() {
         // Keep what is typed in the model form across a redraw.
         if (modelOpen && fields.size == 3) saveModel()
         steps.removeAllViews()
+        extras.removeAllViews()
         step(R.drawable.ic_mic, "Microphone", "So you can talk to it. It listens only while the pill is open.", micOk(), "Allow") {
             if (!micOk()) requestPermissions(listOfNotNull(Manifest.permission.RECORD_AUDIO, if (Build.VERSION.SDK_INT >= 33) Manifest.permission.POST_NOTIFICATIONS else null).toTypedArray(), 1)
         }
@@ -151,8 +163,8 @@ class OnboardingActivity : Activity() {
             startActivity(AssistService.settingsIntent())
         }
         if (Build.VERSION.SDK_INT >= 33) step(R.drawable.ic_parachute_small, "Quick Settings tile", "One tap in the shade opens or closes Parachute.", tileAdded, "Add", optional = true) { addTile() }
-        val ready = micOk() && accessOk() && modelOk()
-        Kit.enable(tryIt, ready)
+        Kit.enable(demo, accessOk())
+        tryIt.text = if (ready()) "Start talking" else "Later"
     }
 
     private fun modelForm() {

@@ -16,6 +16,7 @@ import android.widget.ProgressBar
 import android.widget.TextView
 import com.phoneuse.service.PhoneUseAccessibilityService
 import dev.parachute.android.app.Kit
+import dev.parachute.android.app.PillDemo
 import dev.parachute.android.app.Kit.dp
 import dev.parachute.android.assist.AssistantService
 import dev.parachute.android.voice.Capture
@@ -70,6 +71,7 @@ class SelfTestActivity : Activity() {
         })
         start = Kit.filledButton(this, "Run the self-test", R.drawable.ic_play) { run() }
         root.addView(start, Kit.lp(top = dp(this, 20)))
+        root.addView(Kit.tonalButton(this, "Play the pill demo · no AI", R.drawable.ic_parachute_small) { PillDemo.play(this) }, Kit.lp(top = dp(this, 10)))
         Kit.enter(root)
         if (intent?.getBooleanExtra("run", false) == true) root.post { run() }
     }
@@ -248,16 +250,13 @@ class SelfTestActivity : Activity() {
     private fun program(): Pair<Mark, String> {
         if (PhoneUseAccessibilityService.instance == null) return Mark.FAIL to "Needs the accessibility service."
         val t0 = SystemClock.uptimeMillis()
-        val open = doProgram(OPEN_SETTINGS)
+        val open = PillDemo.doProgram(PillDemo.OPEN_SETTINGS)
         if (!open.optBoolean("ok")) return Mark.FAIL to "Could not open Settings: ${why(open)}"
         val t1 = SystemClock.uptimeMillis()
-        val home = doProgram(GO_HOME)
+        val home = PillDemo.doProgram(PillDemo.GO_HOME)
         if (!home.optBoolean("ok")) return Mark.FAIL to "Settings opened, but going Home failed: ${why(home)}"
         return Mark.PASS to "Opened Settings in ${t1 - t0} ms and went Home in ${SystemClock.uptimeMillis() - t1} ms."
     }
-
-    private fun doProgram(program: String): JSONObject =
-        JSONObject(Core.nativeRun(AndroidHost.shared, JSONObject().put("op", "do").put("program", JSONObject(program)).toString()))
 
     private fun why(reply: JSONObject): String =
         (reply.optJSONObject("failure")?.toString() ?: reply.optString("error", "unknown")).take(160)
@@ -265,11 +264,5 @@ class SelfTestActivity : Activity() {
     private companion object {
         /** The row of the hearing check, which shows live what it hears. */
         const val HEARING = 4
-        const val OPEN_SETTINGS = """{"version":1,"steps":[{"open":"com.android.settings"},
-            {"wait_until":{"test":{"window":"com.android.settings"},"timeout_ms":8000,"stable_ms":300}}],
-            "goal":{"window":"com.android.settings"}}"""
-        const val GO_HOME = """{"version":1,"steps":[{"key":{"window":"com.android.settings","chord":"Home"}},
-            {"wait_until":{"test":{"not":{"window":"com.android.settings"}},"timeout_ms":8000,"stable_ms":300}}],
-            "goal":{"not":{"window":"com.android.settings"}}}"""
     }
 }

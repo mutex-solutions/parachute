@@ -422,7 +422,7 @@ class AssistantService : Service(), TaskRunner.Listener {
             },
         )
 
-        /** Quiet and ongoing: the state as its title, opens the app on tap; actions Stop (while working) and Close. */
+        /** Quiet and ongoing: the state as its title, opens the app on tap; actions Stop (while working), Open and Close. */
         private fun notification(c: Context, title: String, working: Boolean): Notification {
             val open = PendingIntent.getActivity(c, 10, Intent(c, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
             fun service(code: Int, action: String) = PendingIntent.getService(
@@ -432,6 +432,7 @@ class AssistantService : Service(), TaskRunner.Listener {
                 .setContentTitle(title).setContentText("Parachute is open. Close it to turn the microphone off.")
                 .setOngoing(true).setOnlyAlertOnce(true).setContentIntent(open)
             if (working) b.addAction(Notification.Action.Builder(null, "Stop", service(12, ACTION_STOP)).build())
+            b.addAction(Notification.Action.Builder(null, "Open", open).build())
             b.addAction(Notification.Action.Builder(null, "Close", service(11, ACTION_CLOSE)).build())
             return b.build()
         }
