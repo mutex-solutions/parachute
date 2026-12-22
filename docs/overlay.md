@@ -1,0 +1,128 @@
+# The pill, the glow and the marks (Omarchy / Hyprland)
+
+`parachute-overlay` is what you see while Parachute listens and works: a small
+pill at the top centre of the screen, a soft glow around the screen edge while
+the agent is in charge, and a mark at every place it clicks or types.
+
+It is plain Rust on Wayland layer-shell (smithay-client-toolkit), drawn on the
+CPU (tiny-skia, cosmic-text). It needs no GPU, no toolkit and no config file.
+
+## Try it
+
+```sh
+parachute overlay --demo        # every state in 37 s; no model, no microphone
+parachute overlay --shots DIR   # a PNG of every state, in your current theme
+parachute run --ui "Open LibreOffice Writer and type: hello"   # a task with the pill
+parachute assistant toggle      # open the assistant; run it again to close it
+parachute stop                  # stop the work in progress (what Esc does)
+```
+
+`PARACHUTE_UI=1` shows the pill for every `parachute run`; `PARACHUTE_UI=0`
+never shows it.
+
+## What the pill shows
+
+| State | What you see |
+|---|---|
+| listening | "Listening…"; the smoke follows your voice |
+| heard | your words in quotes |
+| plan check | the plan in a card, **Cancel** / **Start** |
+| thinking, working | what it is doing now (bold), the task, the step number, an `Esc` key cap, **Stop**. The pill keeps one width for the whole task, so Stop never moves. A clock appears only when a step stalls for 10 s |
+| approval | a countdown ring, the literal action in a box, buttons that say the action (`Don't delete` / `Delete`). No answer means no. The countdown pauses while the pointer is over the card |
+| done | a check mark and the result; it stays 4 s plus 40 ms a character |
+| error | a short sentence in plain words |
+| idle | only the mark, with a green dot while the microphone is open |
+
+While the agent is in charge the screen edge glows on every monitor; during an
+approval the glow turns amber and stops moving. Every click, key and typed text
+leaves a short mark where it happened.
+
+## Keys
+
+Bind one key to the assistant. On Omarchy (`~/.config/hypr/bindings.lua`):
+
+```lua
+o.bind("SUPER + ALT + SPACE", "Parachute", "parachute assistant toggle")
+```
+
+On a hyprlang config:
+
+```
+bind = SUPER ALT, SPACE, exec, parachute assistant toggle
+```
+
+`parachute setup bindings` writes this for you.
+
+**Escape** stops the work. The overlay binds Escape in Hyprland only while there
+is work to stop (and for 2.5 s after it ends), then gives it back, so your apps
+get Escape as usual the rest of the time. Nothing is written to your config. If
+the overlay is ever gone while the binding is still there, the next Escape
+removes it.
+
+## It does not get in the way
+
+- Clicks go through everything except the pill itself (the input region is the
+  pill's rectangle; the glow and the marks have an empty input region).
+- It never takes the keyboard (`keyboard_interactivity = none`).
+- The agent does not see it: layer surfaces are not windows, so
+  `parachute tree` and `parachute windows` never list it.
+- Cost on a Ryzen 9 7945HX, one core: about 6 % while listening, 9–12 % while
+  working with the glow on, 0 % once an idle pill has settled.
+  `cargo run --release -p parachute-overlay --example bench` times a frame.
+
+## Look
+
+Colours come from the current Omarchy theme
+(`~/.local/state/omarchy/current/theme/colors.toml`) and change with it while
+the pill is open. Without Omarchy it uses a built-in dark or light palette. The
+font is the desktop's monospace font.
+
+The body is blurred glass. The overlay asks Hyprland for this itself when it
+starts; to make it part of your config instead:
+
+```lua
+hl.layer_rule({ match = { namespace = "^parachute-pill$" }, blur = true, ignore_alpha = 0.3 })
+hl.layer_rule({ match = { namespace = "^(parachute-pill|parachute-aura|parachute-marks)$" }, no_anim = true })
+```
+
+`PARACHUTE_REDUCE_MOTION=1`, or Hyprland animations switched off, gives a still
+pill: no drifting smoke, no morphs, states cross-fade.
+
+## How the parts talk
+
+The overlay listens on `$XDG_RUNTIME_DIR/parachute/ui.sock`
+(`PARACHUTE_UI_SOCK` overrides). The agent sends one JSON object per line; the
+overlay answers the same way. The types are in
+`crates/parachute-core/src/ui_event.rs`.
+
+```jsonc
+// agent -> overlay
+{"type":"open"} {"type":"listening"} {"type":"level","level":0.42}
+{"type":"heard","text":"Empty the trash"}
+{"type":"plan_check","id":1,"tldr":"I will …","timeout_ms":60000}
+{"type":"working","task":"Empty the trash"}
+{"type":"step","index":2,"title":"Go to Trash"}
+{"type":"action","label":"click Empty","kind":"click","rect":[812,560,96,36]}
+{"type":"approval","id":2,"what":"click \"Empty Trash\"","timeout_ms":20000}
+{"type":"checking"} {"type":"done","ok":true,"summary":"Trash is empty."}
+{"type":"error","message":"I could not reach the model."}
+{"type":"idle"} {"type":"dismiss"} {"type":"stop_request"} {"type":"ping"}
+// overlay -> agent
+{"type":"approval_reply","id":2,"allow":true} {"type":"plan_reply","id":1,"ok":true}
+{"type":"stop"} {"type":"dismissed"} {"type":"status","phase":"working"}
+```
+
+`rect` is in global logical pixels (Hyprland's layout coordinates). Unknown
+types are ignored on both sides, so old and new versions can talk.
+
+If the agent's connection closes in the middle of a task, the pill says so
+("The task ended without a result.") instead of pretending to work.
+
+## Testing it by hand
+
+```sh
+cargo test -p parachute-overlay                              # state machine, layout, theme, events
+cargo run -p parachute-overlay --example shots -- out/       # PNGs without a compositor
+cargo run --release -p parachute-overlay --example poke click   # a real click where the pointer is
+PARACHUTE_OVERLAY_DEBUG=1 parachute overlay --open           # logs pointer events
+```
