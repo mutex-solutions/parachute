@@ -21,12 +21,13 @@ pub enum ConfigCmd {
         #[arg(long)]
         reveal: bool,
     },
-    /// Change one setting, after checking the value
+    /// Change one setting, after checking the value. Leave the value of a secret out: it is
+    /// then asked for (or read from a pipe), and stays out of your shell history
     Set {
         /// For example model.name
         key: String,
         /// The new value. Empty ("") clears it.
-        value: String,
+        value: Option<String>,
     },
     /// Remove one setting, so its default applies
     Unset { key: String },
@@ -85,6 +86,20 @@ pub fn run(cmd: ConfigCmd) -> Result<()> {
             );
         }
         ConfigCmd::Set { key, value } => {
+            let secret = schema::key(&key).with_context(|| unknown(&key))?.is_secret();
+            let value = match value {
+                Some(v) => {
+                    if secret && !v.is_empty() {
+                        eprintln!(
+                            "note: this key may now be in your shell history. Next time leave it out \
+                             and you are asked for it: parachute config set {key}"
+                        );
+                    }
+                    v
+                }
+                None if secret => read_secret(&key)?,
+                None => bail!("say what to set it to: parachute config set {key} VALUE"),
+            };
             store::init(&Paths::discover())?;
             let mut c = Config::load()?;
             c.set(&key, &value)?;
@@ -163,6 +178,33 @@ pub fn run(cmd: ConfigCmd) -> Result<()> {
     Ok(())
 }
 
+/// A key from the terminal (not shown while typed or pasted), or the first line of a pipe.
+fn read_secret(key: &str) -> Result<String> {
+    use rustix::termios::{LocalModes, OptionalActions, tcgetattr, tcsetattr};
+    use std::io::Write;
+    let stdin = std::io::stdin();
+    let mut line = String::new();
+    // Only a terminal has these.
+    if let Ok(before) = tcgetattr(&stdin) {
+        eprint!("{key} (not shown): ");
+        let _ = std::io::stderr().flush();
+        let mut quiet = before.clone();
+        quiet.local_modes.remove(LocalModes::ECHO);
+        quiet.local_modes.insert(LocalModes::ECHONL);
+        tcsetattr(&stdin, OptionalActions::Flush, &quiet).context("cannot hide what you type")?;
+        let read = stdin.read_line(&mut line);
+        let _ = tcsetattr(&stdin, OptionalActions::Now, &before);
+        read?;
+    } else {
+        stdin.read_line(&mut line).context("cannot read the key")?;
+    }
+    let value = line.trim();
+    if value.is_empty() {
+        bail!("no key given; nothing changed (to remove it: parachute config unset {key})");
+    }
+    Ok(value.to_string())
+}
+
 fn unknown(key: &str) -> String {
     format!("unknown setting `{key}` (list them with `parachute config schema`)")
 }
@@ -235,11 +277,9 @@ fn edit(secrets: bool) -> Result<()> {
             let Some(bin) = parts.next() else {
                 bail!("EDITOR is empty")
             };
-            std::process::Command::new(bin).args(parts).arg(file).status()
+            store::command(bin).args(parts).arg(file).status()
         }
-        None => std::process::Command::new("omarchy-launch-editor")
-            .arg(file)
-            .status(),
+        None => store::command("omarchy-launch-editor").arg(file).status(),
     }
     .with_context(|| format!("cannot start an editor; open {} yourself", file.display()))?;
     if !status.success() {
@@ -272,8 +312,7 @@ fn migrate(retire: bool) -> Result<()> {
         println!("left  {name} (not a Parachute setting; it still applies from the env file)");
     }
     if retire && unknown.is_empty() {
-        let to = c.paths.legacy_env.with_extension("migrated");
-        std::fs::rename(&c.paths.legacy_env, &to)?;
+        let to = c.retire_legacy()?;
         println!("renamed the env file to {}", to.display());
     } else if retire {
         println!("kept the env file: it has variables Parachute does not know");

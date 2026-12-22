@@ -28,6 +28,7 @@ serde_json.workspace = true
 rmcp = { version = "3.16", features = ["server", "transport-io", "client"] }
 tokio = { version = "1.55.0", features = ["rt-multi-thread", "macros", "io-std", "sync"] }
 schemars = "1.2.3"
+rustix = { version = "1", features = ["termios"] }
 ureq = { version = "2", features = ["json"] }
 
 [lints]

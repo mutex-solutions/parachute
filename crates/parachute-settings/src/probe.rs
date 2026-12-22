@@ -3,6 +3,7 @@
 //! key passed on stdin so it never shows in the process list.
 
 use parachute_config::Config;
+use parachute_core::agent::model::HttpModel;
 use std::io::Write;
 use std::process::{Command, Stdio};
 
@@ -16,53 +17,21 @@ pub struct Probe {
     pub model: String,
 }
 
-/// Build the probe from the values Parachute would really use (environment included).
-pub fn plan(cfg: &Config) -> Probe {
-    let eff = |k: &str| cfg.effective(k).0.trim().to_string();
-    let (provider, base, key, model) = (
-        eff("model.provider"),
-        eff("model.base_url"),
-        eff("secrets.api_key"),
-        eff("model.name"),
-    );
-    plan_from(&provider, &base, &key, &model)
+/// Build the probe from the values a run would use (environment included), with the resolver
+/// runs use: the key goes where a run would send it. The error says what is missing.
+pub fn plan(cfg: &Config) -> Result<Probe, String> {
+    plan_from(|name| cfg.var(name))
 }
 
-/// The same from plain values.
-pub fn plan_from(provider: &str, base: &str, key: &str, model: &str) -> Probe {
-    let anthropic = provider == "anthropic" || (provider != "openai" && base.contains("anthropic"));
-    let base = base.trim_end_matches('/');
-    if anthropic {
-        let base = if base.is_empty() {
-            "https://api.anthropic.com"
-        } else {
-            base
-        };
-        let base = base.trim_end_matches("/v1");
-        Probe {
-            url: format!("{base}/v1/models"),
-            headers: vec![
-                format!("x-api-key: {key}"),
-                "anthropic-version: 2023-06-01".into(),
-            ],
-            model: model.into(),
-        }
-    } else {
-        let base = if base.is_empty() {
-            "https://api.openai.com/v1"
-        } else {
-            base
-        };
-        let mut headers = Vec::new();
-        if !key.is_empty() {
-            headers.push(format!("Authorization: Bearer {key}"));
-        }
-        Probe {
-            url: format!("{base}/models"),
-            headers,
-            model: model.into(),
-        }
-    }
+/// The same from any source of variables.
+pub fn plan_from(var: impl Fn(&str) -> Option<String>) -> Result<Probe, String> {
+    let model = HttpModel::resolve(&var, None).map_err(|e| e.to_string())?;
+    let (url, headers) = model.models_request();
+    Ok(Probe {
+        url,
+        headers: headers.iter().map(|(n, v)| format!("{n}: {v}")).collect(),
+        model: var("PARACHUTE_MODEL").unwrap_or_default(),
+    })
 }
 
 /// The outcome, in words for the row.
@@ -166,21 +135,30 @@ pub fn read(stdout: &str, stderr: &str, model: &str) -> Outcome {
 mod tests {
     use super::*;
 
+    fn planned(vars: &[(&str, &str)]) -> Result<Probe, String> {
+        plan_from(|n| vars.iter().find(|(k, _)| *k == n).map(|(_, v)| v.to_string()))
+    }
+
+    #[test]
+    fn a_generic_key_goes_to_no_vendor_by_default() {
+        let e = planned(&[("PARACHUTE_API_KEY", "made-up")]).unwrap_err();
+        assert!(e.contains("model.provider"), "{e}");
+    }
+
     #[test]
     fn plans() {
-        let p = plan_from("auto", "", "sk-1", "m");
+        let p = planned(&[("PARACHUTE_API", "openai"), ("PARACHUTE_API_KEY", "sk-1")]).unwrap();
         assert_eq!(p.url, "https://api.openai.com/v1/models");
-        assert_eq!(p.headers, ["Authorization: Bearer sk-1"]);
-        let p = plan_from("openai", "http://localhost:11434/v1/", "", "");
-        assert_eq!(p.url, "http://localhost:11434/v1/models");
-        assert!(p.headers.is_empty());
-        let p = plan_from("anthropic", "https://gw.example/v1", "k", "");
+        assert_eq!(p.headers, ["authorization: Bearer sk-1"]);
+        let p = planned(&[
+            ("PARACHUTE_API", "anthropic"),
+            ("PARACHUTE_BASE_URL", "https://gw.example/v1/"),
+            ("PARACHUTE_API_KEY", "k"),
+        ])
+        .unwrap();
         assert_eq!(p.url, "https://gw.example/v1/models");
         assert_eq!(p.headers[0], "x-api-key: k");
-        assert_eq!(
-            plan_from("auto", "https://api.anthropic.com", "k", "").url,
-            "https://api.anthropic.com/v1/models"
-        );
+        assert!(planned(&[]).unwrap_err().contains("no model key"));
     }
 
     #[test]
