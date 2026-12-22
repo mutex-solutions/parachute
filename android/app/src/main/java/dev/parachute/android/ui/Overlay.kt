@@ -40,8 +40,14 @@ object Overlay : UiBus.StateListener, OverlayHooks, Aura.Host {
     private var aura: Aura? = null
     private var marks: TapMarkView? = null
     private val marksBounds = Rect()
-    private var touch: TouchView? = null
+    /** The touch windows, one per control of the pill; the pill's text takes no touches. */
+    private val touches = ArrayList<TouchView>()
+    /** The pill's final rectangle on the screen. */
     private val touchBounds = Rect()
+    /** How far the pill sits below its usual place, so a question does not cover the control it is about. */
+    private var drop = 0
+    private var dropNow = 0
+    private var dropAnim: android.animation.ValueAnimator? = null
     private var stopTapped = false
     private var spare: View? = null
     private var hiddenForShot = false
@@ -92,6 +98,7 @@ object Overlay : UiBus.StateListener, OverlayHooks, Aura.Host {
                 // A question outlines the control it is about until it is answered.
                 val t = (state as? UiState.Approval)?.target?.takeIf { it.size == 4 }
                 if (t != null) mark(null, Rect(t[0], t[1], t[2], t[3])) else marks?.release()
+                setDrop(if (t != null) clearOf(p, Rect(t[0], t[1], t[2], t[3])) else 0)
                 placeTouch()
             }
         }
@@ -151,14 +158,46 @@ object Overlay : UiBus.StateListener, OverlayHooks, Aura.Host {
         main.removeCallbacks(shrink)
         if (need > pillHeight || (!growOnly && need < pillHeight)) {
             pillHeight = need
-            move(p, Rect(0, 0, screen(p.context).width(), need))
+            move(p, Rect(0, dropNow, screen(p.context).width(), dropNow + need))
         } else if (need < pillHeight) {
             main.postDelayed(shrink, 900)
         }
     }
 
+    /**
+     * How far down the pill has to sit so that its card does not cover [target], the control a question is about
+     * (and with it the row that names the thing): just under the control. Zero when the card is clear of it anyway.
+     */
+    private fun clearOf(p: PillView, target: Rect): Int {
+        val d = p.resources.displayMetrics.density
+        val card = p.targetBounds()
+        val keep = Rect(target).apply { inset((-12 * d).toInt(), (-12 * d).toInt()) }
+        if (card.isEmpty || !Rect.intersects(card, keep)) return 0
+        val down = keep.bottom + (12 * d).toInt() - card.top
+        return if (card.bottom + down <= screen(p.context).bottom - (64 * d).toInt()) down else 0
+    }
+
+    /** Slides the pill's window to [to] pixels below its usual place. The touch windows go to the final place at once. */
+    private fun setDrop(to: Int) {
+        if (to == drop) return
+        drop = to
+        dropAnim?.cancel()
+        val p = pill ?: return
+        if (Palette.reduceMotion(p.context)) { dropNow = to; move(p, Rect(0, to, screen(p.context).width(), to + pillHeight)); return }
+        dropAnim = android.animation.ValueAnimator.ofInt(dropNow, to).apply {
+            duration = 260
+            interpolator = android.view.animation.DecelerateInterpolator(1.8f)
+            addUpdateListener { a ->
+                dropNow = a.animatedValue as Int
+                pill?.let { move(it, Rect(0, dropNow, screen(it.context).width(), dropNow + pillHeight)) }
+            }
+            start()
+        }
+    }
+
     private fun remove() {
         main.removeCallbacks(shrink)
+        dropAnim?.cancel(); dropAnim = null; drop = 0; dropNow = 0
         removeTouch()
         aura?.remove(); aura = null
         unwindow(marks); marks = null
@@ -167,31 +206,38 @@ object Overlay : UiBus.StateListener, OverlayHooks, Aura.Host {
     }
 
     private fun removeTouch() {
-        unwindow(touch)
-        touch = null
+        touches.forEach { unwindow(it) }
+        touches.clear()
         touchBounds.setEmpty()
     }
 
-    /** Puts the touch window exactly over the pill's final rectangle. */
+    /**
+     * Puts one touch window over each control of the pill: the mark at the left (tap to talk, hold for Settings,
+     * swipe up to close), the round control at the right, and each answer button. The text between them takes no
+     * touches, so a tap there reaches the app underneath. Each window has its own name for a screen reader.
+     */
     private fun placeTouch() {
         val p = pill ?: return
         val b = p.targetBounds()
         if (b.isEmpty || !p.visible) return
+        b.offset(0, drop)
         touchBounds.set(b)
-        val existing = touch
-        if (existing == null) {
-            val v = TouchView(p.context, p)
-            if (window(v, b, "Parachute pill", touchable = true)) touch = v
-        } else {
-            existing.offX = 0; existing.offY = 0
-            move(existing, b)
+        val zones = p.touchZones()
+        while (touches.size > zones.size) unwindow(touches.removeAt(touches.size - 1))
+        zones.forEachIndexed { i, z ->
+            val r = Rect(b.left + z.rect.left, b.top + z.rect.top, b.left + z.rect.right, b.top + z.rect.bottom)
+            val v = touches.getOrNull(i) ?: TouchView(p.context, p).also { n -> if (window(n, r, "Parachute pill", touchable = true)) touches.add(n) else return@forEachIndexed }
+            v.offX = z.rect.left; v.offY = z.rect.top
+            v.body = z.body
+            v.action = z.action
+            v.home.set(r)
+            v.contentDescription = z.label
+            move(v, r)
         }
-        touch?.contentDescription = p.describe()
     }
 
-    private fun setTouchable(on: Boolean) {
-        val v = touch ?: return
-        val p = v.layoutParams as WindowManager.LayoutParams
+    private fun setTouchable(v: TouchView, on: Boolean) {
+        val p = v.layoutParams as? WindowManager.LayoutParams ?: return
         p.flags = if (on) p.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv() else p.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
         runCatching { wm(v.context).updateViewLayout(v, p) }
     }
@@ -224,21 +270,18 @@ object Overlay : UiBus.StateListener, OverlayHooks, Aura.Host {
     /** A gesture of the agent that starts under the pill goes through it: the touch window steps aside for it. */
     override suspend fun <T> passThrough(starts: List<Pair<Int, Int>>, block: suspend () -> T): T {
         val under = withContext(Dispatchers.Main.immediate) {
-            val hit = touch != null && starts.any { (x, y) -> touchBounds.contains(x, y) }
+            val hit = touches.isNotEmpty() && starts.any { (x, y) -> touchBounds.contains(x, y) }
             if (hit) {
-                // The pill steps back and lets the touch through; Stop stays solid and live unless the tap is under it.
+                // The pill steps back so the app shows through; only a control right over the tap is switched off.
                 pill?.ghost = true
-                val stop = pill?.stopBounds()
-                val v = touch
-                if (stop != null && v != null && starts.none { (x, y) -> stop.contains(x, y) }) {
-                    v.offX = stop.left - touchBounds.left; v.offY = stop.top - touchBounds.top
-                    move(v, stop)
-                } else {
+                val stop = pill?.stopBounds()?.apply { offset(0, drop) }
+                for (v in touches) {
+                    if (starts.none { (x, y) -> v.home.contains(x, y) }) continue
                     // The tap is under Stop itself: Stop is never given up, it moves to the bottom for this gesture.
                     // The pill's own Stop is switched off only once the spare one is up. If it cannot be shown the pill
                     // stays as it is and the agent's tap lands on Stop, which stops the task: the safe side.
-                    if (stop == null) setTouchable(false)
-                    else if (spareStop(starts)) { setTouchable(false); pill?.stopAway = true }
+                    if (stop != null && Rect.intersects(v.home, stop)) { if (spareStop(starts)) { setTouchable(v, false); pill?.stopAway = true } }
+                    else setTouchable(v, false)
                 }
             }
             hit
@@ -252,8 +295,7 @@ object Overlay : UiBus.StateListener, OverlayHooks, Aura.Host {
                 pill?.ghost = false
                 pill?.stopAway = false
                 unwindow(spare); spare = null
-                touch?.let { it.offX = 0; it.offY = 0; if (!touchBounds.isEmpty) move(it, touchBounds) }
-                setTouchable(true)
+                touches.forEach { setTouchable(it, true) }
             }
         }
     }
@@ -304,8 +346,14 @@ object Overlay : UiBus.StateListener, OverlayHooks, Aura.Host {
     @SuppressLint("ViewConstructor")
     private class TouchView(context: Context, private val pill: PillView) : View(context) {
         private var down: PillView.Hit? = null
-        /** Where this window is inside the pill's rectangle (not zero while only Stop takes touches). */
+        /** Where this window is inside the pill's rectangle. */
         var offX = 0; var offY = 0
+        /** Where this window is on the screen. */
+        val home = Rect()
+        /** True for the window over the pill's mark: only there a long press opens Settings. */
+        var body = false
+        /** What a screen reader's double tap does here. */
+        var action: UiAction? = null
         private var downY = 0f
         private var swiped = false
         /** True while the finger went down on the pill's body, not on a button: only there a long press means Settings. */
@@ -318,7 +366,13 @@ object Overlay : UiBus.StateListener, OverlayHooks, Aura.Host {
             }
         }
 
-        init { contentDescription = "Parachute" }
+        init { contentDescription = "Parachute"; isClickable = true }
+
+        override fun performClick(): Boolean {
+            super.performClick()
+            action?.let { if (it is UiAction.Stop) stopTapped = true; UiBus.act(it) }
+            return true
+        }
 
         @SuppressLint("ClickableViewAccessibility")
         override fun onTouchEvent(e: MotionEvent): Boolean {
@@ -327,7 +381,7 @@ object Overlay : UiBus.StateListener, OverlayHooks, Aura.Host {
                     downY = e.y
                     swiped = false
                     val at = pill.hitAt(e.x + offX, e.y + offY)
-                    onBody = (at == null || at.action is UiAction.TapToTalk) && offX == 0 && offY == 0
+                    onBody = body
                     down = at?.takeIf { pill.accepts(it) }
                     pill.setPressed(down?.id ?: -1)
                     removeCallbacks(longPress)

@@ -87,7 +87,10 @@ internal class PillView(context: Context) : ViewGroup(context) {
     private val askPaint = text(17f, MEDIUM)
     private val bodyPaint = text(14f, REGULAR)
     private val buttonPaint = text(14f, MEDIUM).apply { textAlign = Paint.Align.CENTER }
-    private val ringPaint = text(12f, Typeface.create("sans-serif", Typeface.BOLD)).apply { fontFeatureSettings = "tnum"; textAlign = Paint.Align.CENTER }
+    // The seconds sit inside a ring of fixed size, so they grow with the font setting only as far as the ring allows.
+    private val ringPaint = text(12f, Typeface.create("sans-serif", Typeface.BOLD)).apply {
+        fontFeatureSettings = "tnum"; textAlign = Paint.Align.CENTER; textSize = 12f * dp * min(resources.configuration.fontScale, 1.15f)
+    }
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND }
     private val path = Path()
@@ -312,6 +315,27 @@ internal class PillView(context: Context) : ViewGroup(context) {
         return Rect(b.left + hit.rect.left.toInt(), b.top + hit.rect.top.toInt(), b.left + hit.rect.right.toInt(), b.top + hit.rect.bottom.toInt())
     }
 
+    /** A part of the pill that takes touches: [rect] in pixels from the pill's top-left corner, its [label] for a screen reader. */
+    class Zone(val rect: Rect, val label: String, val action: UiAction?, val body: Boolean)
+
+    /**
+     * The parts of the pill that take touches: the mark at the left, the round control, the answer buttons. The
+     * text is not among them, so a touch on it goes to the app under the pill.
+     */
+    fun touchZones(): List<Zone> {
+        val s = scene ?: return emptyList()
+        fun r(f: RectF) = Rect(f.left.toInt(), f.top.toInt(), ceil(f.right).toInt(), ceil(f.bottom).toInt())
+        val out = ArrayList<Zone>()
+        val head = min(s.headerH, 56 * dp)
+        val control = s.hits.firstOrNull { it.id == ID_CONTROL }?.takeIf { s.control != Control.NONE }
+        val markRight = min(56 * dp, control?.rect?.left ?: s.w)
+        out.add(Zone(Rect(0, 0, markRight.toInt(), head.toInt()), describe(), s.hits.firstOrNull { it.id == ID_BODY }?.action, true))
+        control?.let { out.add(Zone(r(it.rect), if (it.action is UiAction.Stop) "Stop" else "Close Parachute", it.action, false)) }
+        s.hits.firstOrNull { it.id == ID_NO }?.let { out.add(Zone(r(it.rect), s.buttons.getOrNull(0)?.first ?: "No", it.action, false)) }
+        s.hits.firstOrNull { it.id == ID_YES }?.let { out.add(Zone(r(it.rect), s.buttons.getOrNull(1)?.first ?: "Yes", it.action, false)) }
+        return out
+    }
+
     fun setPressed(id: Int) { if (pressed != id) { pressed = id; invalidate() } }
 
     private fun build(state: UiState): Scene? {
@@ -343,7 +367,8 @@ internal class PillView(context: Context) : ViewGroup(context) {
                 if (state.step.isBlank()) row(Kind.WORKING, state, "Thinking…", if (task.isEmpty()) null else "“$task”", Glyph.THINK, Control.STOP, UiAction.Stop, null, busy, busy, 1, DriftPreset.THINK, variant = 2)
                 else row(
                     Kind.WORKING, state, state.step.trim(), sub.ifEmpty { null }, Glyph.WORK, Control.STOP,
-                    UiAction.Stop, null, busy, busy, 1, DriftPreset.WORK, variant = phase,
+                    // With large type the step may take two lines, so it is read whole.
+                    UiAction.Stop, null, busy, busy, if (resources.configuration.fontScale > 1.3f) 2 else 1, DriftPreset.WORK, variant = phase,
                 )
             }
             is UiState.Done -> {
