@@ -112,6 +112,9 @@ struct Repair {
 #[derive(Debug)]
 pub struct Patch(Repair);
 
+/// The longest string a program may hold, in UTF-8 bytes.
+const MAX_STRING: usize = 1024;
+
 // Serde structs also accept positional arrays. Reject these and explicit nulls
 // before typed decoding; decode the original text so duplicate fields still fail.
 fn shape(v: &Value, key: &str, depth: usize) -> Result<(), String> {
@@ -130,9 +133,13 @@ fn shape(v: &Value, key: &str, depth: usize) -> Result<(), String> {
             }
         }
         Value::Array(_) | Value::Null => return Err(format!("unexpected array or null at {key}")),
-        Value::String(s) if s.len() > 1024 || s.contains('\0') => {
-            return Err("invalid string length or NUL".into());
+        Value::String(s) if s.len() > MAX_STRING => {
+            return Err(format!(
+                "the string at {key} is {} bytes long; at most {MAX_STRING} are allowed. Split a longer text over several steps",
+                s.len()
+            ));
         }
+        Value::String(s) if s.contains('\0') => return Err(format!("NUL character at {key}")),
         _ => {}
     }
     Ok(())
@@ -225,7 +232,11 @@ fn validate(steps: &[Step], depth: u32, remaining: &mut usize) -> Result<(), Str
                 }
                 Step::Type { window, text } => {
                     nonempty(window)?;
-                    nonempty(text)
+                    // White space is text like any other.
+                    if text.is_empty() {
+                        return Err("empty text".into());
+                    }
+                    Ok(())
                 }
                 Step::Open(s) | Step::Switch(s) | Step::Call(s) | Step::Shell(s) => nonempty(s),
                 Step::Assert(p) => p.validate(1),

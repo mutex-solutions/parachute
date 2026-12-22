@@ -188,7 +188,9 @@ impl HttpModel {
         )?;
         let model = model_override
             .map(String::from)
-            .or_else(|| get(&["PARACHUTE_MODEL", "ANTHROPIC_MODEL"]))
+            .or_else(|| get(&["PARACHUTE_MODEL"]))
+            // Claude Code's variable, and a Claude model: not for another vendor's endpoint.
+            .or_else(|| get(&["ANTHROPIC_MODEL"]).filter(|_| api == Api::Anthropic))
             .unwrap_or_else(|| default_model.into());
         Ok(Self::new(api, &base, &key, &model))
     }
@@ -413,7 +415,9 @@ impl Model for HttpModel {
             // One retry after a network blip, only while nothing of the reply has been used
             // (freefall's rule): a step that already ran must never run twice.
             Err(e) if !got_text && !rejected(&e) => {
+                let lost = start.elapsed().as_millis() as u64;
                 let mut reply = self.stream_once(system, messages, on_text, &mut got_text)?;
+                reply.first_text_ms = reply.first_text_ms.map(|t| t + lost);
                 reply.ms = start.elapsed().as_millis() as u64;
                 Ok(reply)
             }
@@ -428,7 +432,11 @@ impl Model for HttpModel {
 /// up on a model for good.
 fn rejected(e: &anyhow::Error) -> bool {
     let text = format!("{e:#}");
-    text.contains("HTTP 4") && !text.contains("HTTP 429") && !text.contains("HTTP 408")
+    // Only the status of the answer itself, which comes first: the body after it may quote another.
+    let code = text
+        .split_once("HTTP ")
+        .and_then(|(_, rest)| rest.get(..3)?.parse::<u16>().ok());
+    code.is_some_and(|c| (400..500).contains(&c) && c != 429 && c != 408)
 }
 
 /// A faster model for the final "is it done?" check, for endpoints where one is known.
@@ -493,19 +501,38 @@ impl Model for Fallback {
 
 /// Pull the first JSON object out of a reply that may have prose or code fences around it.
 pub fn extract_json(text: &str) -> Option<Value> {
-    let start = text.find('{')?;
-    // Try progressively shorter endings so trailing prose doesn't break parsing.
-    let mut end = text.len();
-    while let Some(pos) = text[..end].rfind('}') {
-        if pos < start {
-            break;
+    serde_json::from_str(json_object(text)?).ok()
+}
+
+/// The source text of that object. A `{` without a quoted key after it is prose ("the {role}
+/// query"); a `{` with one is the reply, so when it is broken nothing further in is taken instead.
+pub fn json_object(text: &str) -> Option<&str> {
+    let mut empty = None;
+    for (start, _) in text.match_indices('{') {
+        let rest = &text[start..];
+        let mut values = serde_json::Deserializer::from_str(rest).into_iter::<&serde_json::value::RawValue>();
+        let whole = match values.next() {
+            Some(Ok(v)) => Some(v.get()),
+            _ => None,
+        };
+        let inner = rest[1..].trim_start();
+        if inner.starts_with('}') {
+            empty = empty.or(whole);
+        } else if starts_with_key(inner) {
+            return whole;
         }
-        if let Ok(v) = serde_json::from_str::<Value>(&text[start..=pos]) {
-            return Some(v);
-        }
-        end = pos;
     }
-    None
+    empty
+}
+
+/// True when `text` starts with a JSON string and a colon.
+fn starts_with_key(text: &str) -> bool {
+    let mut key = serde_json::Deserializer::from_str(text).into_iter::<String>();
+    text.starts_with('"')
+        && match key.next() {
+            Some(Ok(_)) => text[key.byte_offset()..].trim_start().starts_with(':'),
+            _ => false,
+        }
 }
 
 #[cfg(test)]
@@ -570,6 +597,7 @@ mod tests {
             "model call failed: HTTP 404: no such model"
         )));
         for passing in [
+            "HTTP 503: upstream HTTP 400 from a misconfigured route",
             "HTTP 429: slow down",
             "HTTP 408: timeout",
             "HTTP 503: busy",

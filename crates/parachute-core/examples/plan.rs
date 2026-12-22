@@ -37,7 +37,7 @@ fn main() -> anyhow::Result<()> {
         .map(String::from);
     let map = app
         .as_deref()
-        .and_then(maps::for_app)
+        .and_then(|a| maps::for_app(a, platform))
         .unwrap_or_else(|| "(none)".into());
     let targets: Vec<String> = maps::for_task(task, platform, app.as_deref())
         .iter()

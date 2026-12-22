@@ -13,12 +13,21 @@ use super::{End, Outcome, STOPPED};
 pub const CANCELLED: &str = "Cancelled. Nothing was changed.";
 
 /// First words of an order ("Open Settings ...") rather than an answer ("Settings is open.").
-const ORDERS: [&str; 52] = [
+const ORDERS: [&str; 49] = [
     "open", "navigate", "go", "click", "tap", "press", "type", "enter", "select", "choose", "find", "search",
     "scroll", "swipe", "launch", "start", "switch", "set", "enable", "disable", "turn", "toggle", "use",
     "wait", "check", "verify", "look", "read", "close", "bring", "focus", "move", "create", "write", "save",
-    "run", "fill", "pick", "try", "continue", "then", "next", "now", "ensure", "confirm", "locate",
-    "activate", "change", "add", "remove", "delete", "send",
+    "run", "fill", "pick", "try", "continue", "ensure", "confirm", "locate", "activate", "change", "add",
+    "remove", "delete", "send",
+];
+
+/// Words that open an order as well as an answer: "Next, open Settings", "Next meeting is at 3".
+const LINKS: [&str; 3] = ["then", "next", "now"];
+
+/// Verbs that make the words before them a subject: "Search results show 3 flights".
+const STATES: [&str; 14] = [
+    "is", "are", "was", "were", "has", "had", "shows", "says", "costs", "starts", "ends", "opens", "closes",
+    "finished",
 ];
 
 /// Starts of a plan in the first person ("I will open ...", "Let me check ...").
@@ -37,15 +46,55 @@ const PLANS: [&str; 9] = [
 /// True when `text` reads like the planner's order to itself or a plan, not like an answer.
 pub fn is_instruction(text: &str) -> bool {
     let text = text.trim_start();
-    let first: String = text
-        .chars()
-        .take_while(|c| c.is_alphabetic() || *c == '\'' || *c == '’')
-        .collect();
-    if ORDERS.iter().any(|v| first.eq_ignore_ascii_case(v)) {
+    let order = |text: &str| {
+        let first: String = text
+            .chars()
+            .take_while(|c| c.is_alphabetic() || *c == '\'' || *c == '’')
+            .collect();
+        ORDERS.iter().any(|v| first.eq_ignore_ascii_case(v)) && !has_subject(text, first.len())
+    };
+    if order(text) {
+        return true;
+    }
+    if let Some((first, rest)) = text.split_once([' ', ','])
+        && LINKS.iter().any(|v| first.eq_ignore_ascii_case(v))
+        && order(rest.trim_start_matches([' ', ',']))
+    {
         return true;
     }
     let low = text.to_lowercase();
     PLANS.iter().any(|p| low.starts_with(p))
+}
+
+/// True when `text`, whose first word (`len` bytes) could be an order, uses it as part of a name or
+/// a subject: "Check-in is at 2 pm", "Open until 9 pm", "Go 1.25 is installed".
+fn has_subject(text: &str, len: usize) -> bool {
+    let rest = &text[len..];
+    if rest.starts_with(['-', ':', '\'', '’']) {
+        return true;
+    }
+    let words: Vec<String> = rest
+        .split_whitespace()
+        .take(3)
+        .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase())
+        .collect();
+    if words.first().is_some_and(|w| w == "until") {
+        return true;
+    }
+    for (i, w) in words.iter().enumerate() {
+        // "Check whether it is on" is still an order.
+        if matches!(
+            w.as_str(),
+            "it" | "that" | "whether" | "if" | "what" | "which" | "there" | "this" | "and" | "until"
+        ) {
+            return false;
+        }
+        let plural_before = i > 0 && words[i - 1].ends_with('s');
+        if STATES.contains(&w.as_str()) || plural_before && matches!(w.as_str(), "show" | "have" | "cost") {
+            return true;
+        }
+    }
+    false
 }
 
 /// The planner's `done` text as an answer for the person: white space collapsed, and empty when
@@ -58,21 +107,32 @@ pub fn answer(text: &str) -> String {
     text
 }
 
+/// Words that end in a full stop in the middle of a sentence.
+const TITLES: [&str; 8] = ["dr", "mr", "mrs", "ms", "prof", "st", "vs", "approx"];
+/// The same, before a number only: "Mon. 4 Jan. 2027", "No. 5".
+const BEFORE_NUMBERS: [&str; 20] = [
+    "mon", "tue", "wed", "thu", "fri", "sat", "sun", "jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep",
+    "sept", "oct", "nov", "dec", "no",
+];
+
 /// The first `sentences` sentences of `text`, at most `max` characters, cut at a word. A full
-/// stop inside a number or right after one letter ("3.5", "p.m.") does not end a sentence.
+/// stop inside a number, right after one letter ("3.5", "p.m."), after a title ("Dr. Smith") or
+/// before a small letter does not end a sentence.
 pub fn brief(text: &str, sentences: usize, max: usize) -> String {
     let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let chars: Vec<char> = text.chars().collect();
     let mut end = chars.len();
     let mut seen = 0;
     for (i, c) in chars.iter().enumerate() {
-        let closes = matches!(c, '.' | '!' | '?') && chars.get(i + 1).is_none_or(|n| n.is_whitespace());
+        let closes = matches!(c, '.' | '!' | '?') && chars.get(i + 1).is_none_or(|n| n.is_whitespace())
+            || matches!(c, '。' | '！' | '？');
         // "p.m. today" and "e.g. this": one letter before the stop is an abbreviation.
         let abbreviation = *c == '.'
             && i >= 1
             && chars[i - 1].is_alphabetic()
             && (i < 2 || !chars[i - 2].is_alphabetic())
-            && i + 1 < chars.len();
+            && i + 1 < chars.len()
+            || *c == '.' && stops_short(&chars, i);
         if closes && !abbreviation {
             seen += 1;
             if seen == sentences {
@@ -91,6 +151,22 @@ pub fn brief(text: &str, sentences: usize, max: usize) -> String {
         out.push('…');
     }
     out
+}
+
+/// True when the full stop at `i` belongs to a short form, going by the word before it and by
+/// what follows.
+fn stops_short(chars: &[char], i: usize) -> bool {
+    let Some(next) = chars[i + 1..].iter().find(|c| !c.is_whitespace()) else {
+        return false;
+    };
+    let start = chars[..i]
+        .iter()
+        .rposition(|c| !c.is_alphabetic())
+        .map_or(0, |p| p + 1);
+    let word = chars[start..i].iter().collect::<String>().to_lowercase();
+    next.is_lowercase()
+        || TITLES.contains(&word.as_str())
+        || next.is_ascii_digit() && BEFORE_NUMBERS.contains(&word.as_str())
 }
 
 impl Outcome {
@@ -142,14 +218,29 @@ impl Outcome {
     }
 }
 
-/// `text` as a sentence: a capital first, a full stop last.
+/// `text` as a sentence: a capital first, a full stop last. A name that must stay as written
+/// ("myProject.rs", "/etc/hosts", "iPhone 15 …") gets no capital, and no full stop when it is all
+/// there is.
 fn sentence(text: &str) -> String {
+    let text = text.trim();
+    let first = text.split_whitespace().next().unwrap_or_default();
+    let literal = first
+        .trim_end_matches(['.', ',', '!', '?', ':', ';'])
+        .chars()
+        .skip(1)
+        .any(|c| c.is_uppercase() || c.is_ascii_digit() || "./\\_@:".contains(c));
+    if literal && first == text {
+        return text.to_string();
+    }
     let mut chars = text.chars();
     let mut out: String = match chars.next() {
+        Some(c) if literal => std::iter::once(c).chain(chars).collect(),
         Some(c) => c.to_uppercase().chain(chars).collect(),
         None => return String::new(),
     };
-    if !out.ends_with(['.', '!', '?', '…', '"', '”', ')']) {
+    if !out.ends_with([
+        '.', '!', '?', '…', '"', '”', ')', '。', '！', '？', '」', '』', '）',
+    ]) {
         out.push('.');
     }
     out
@@ -163,18 +254,7 @@ fn gave_up(why: &str) -> String {
     }
     let low = why.to_lowercase();
     // A reason that already speaks in the first person needs no second "I can't".
-    if [
-        "i can",
-        "i could not",
-        "i couldn't",
-        "i don't",
-        "i do not",
-        "i need",
-        "sorry",
-    ]
-    .iter()
-    .any(|p| low.starts_with(p))
-    {
+    if ["i ", "i'", "i’", "sorry"].iter().any(|p| low.starts_with(p)) {
         return sentence(&why);
     }
     format!("I can't do that. {}", sentence(&why))

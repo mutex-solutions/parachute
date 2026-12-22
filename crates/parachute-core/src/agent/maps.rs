@@ -60,12 +60,20 @@ pub fn all() -> Vec<AppMap> {
     maps
 }
 
-/// The map for an app id (case-insensitive, user maps first).
-pub fn for_app(app: &str) -> Option<String> {
+/// Is `m` for this platform (or for every one)?
+fn fits(m: &AppMap, platform: &str) -> bool {
+    m.platform.as_deref().is_none_or(|p| p == platform)
+}
+
+/// The map for an app id on `platform` (case-insensitive, user maps first).
+pub fn for_app(app: &str, platform: &str) -> Option<String> {
+    pick_app(all(), app, platform)
+}
+
+fn pick_app(maps: Vec<AppMap>, app: &str, platform: &str) -> Option<String> {
     let a = app.to_lowercase();
-    all()
-        .into_iter()
-        .find(|m| m.apps.iter().any(|x| x.to_lowercase() == a))
+    maps.into_iter()
+        .find(|m| fits(m, platform) && m.apps.iter().any(|x| x.to_lowercase() == a))
         .map(|m| m.map)
 }
 
@@ -73,6 +81,10 @@ pub fn for_app(app: &str) -> Option<String> {
 /// `current`, for this platform; at most two. Shown before the first segment so the model knows
 /// the app's first screen (or its deep link) and can keep going after opening it.
 pub fn for_task(task: &str, platform: &str, current: Option<&str>) -> Vec<(String, String)> {
+    pick_task(all(), task, platform, current)
+}
+
+fn pick_task(maps: Vec<AppMap>, task: &str, platform: &str, current: Option<&str>) -> Vec<(String, String)> {
     let words: Vec<String> = task
         .to_lowercase()
         .split(|c: char| !c.is_alphanumeric() && c != '.' && c != '-')
@@ -84,16 +96,17 @@ pub fn for_task(task: &str, platform: &str, current: Option<&str>) -> Vec<(Strin
         !parts.is_empty() && words.windows(parts.len()).any(|w| w == parts.as_slice())
     };
     let current = current.map(str::to_lowercase);
-    let mut out = Vec::new();
-    for m in all() {
-        if m.platform.as_deref().is_some_and(|p| p != platform)
-            || m.apps.iter().any(|a| Some(a.to_lowercase()) == current)
-        {
+    let mut out: Vec<(String, String)> = Vec::new();
+    // Apps that have a map already: a user's own map replaces the built-in one.
+    let mut taken: Vec<String> = Vec::new();
+    for m in maps {
+        if !fits(&m, platform) || m.apps.iter().any(|a| Some(a.to_lowercase()) == current) {
             continue;
         }
         if let Some(name) = m.apps.iter().find(|a| names(a))
-            && !out.iter().any(|(_, map): &(String, String)| *map == m.map)
+            && !m.apps.iter().any(|a| taken.contains(&a.to_lowercase()))
         {
+            taken.extend(m.apps.iter().map(|a| a.to_lowercase()));
             out.push((name.clone(), m.map));
         }
         if out.len() == 2 {
@@ -132,6 +145,27 @@ mod tests {
     }
 
     #[test]
+    fn a_map_is_for_its_platform_and_a_users_map_replaces_the_built_in_one() {
+        let map = |src: &str| serde_json::from_str::<super::AppMap>(src).unwrap();
+        let maps = || {
+            vec![
+                map(r#"{"apps":["firefox"],"map":"mine"}"#),
+                map(r#"{"apps":["Files"],"platform":"android","map":"Android Files"}"#),
+                map(r#"{"apps":["Firefox","org.mozilla.firefox"],"map":"built in"}"#),
+                map(r#"{"apps":["spotify"],"map":"music"}"#),
+            ]
+        };
+        assert_eq!(super::pick_app(maps(), "Files", "linux"), None);
+        assert_eq!(
+            super::pick_app(maps(), "files", "android").as_deref(),
+            Some("Android Files")
+        );
+        let named = super::pick_task(maps(), "Use Firefox and Spotify", "linux", None);
+        let texts: Vec<&str> = named.iter().map(|(_, m)| m.as_str()).collect();
+        assert_eq!(texts, ["mine", "music"]);
+    }
+
+    #[test]
     fn builtin_maps_parse() {
         assert_eq!(
             super::BUILTIN.len(),
@@ -144,6 +178,6 @@ mod tests {
         for t in super::BUILTIN {
             serde_json::from_str::<super::AppMap>(t).expect("map parses");
         }
-        assert!(super::for_app("gnome-text-editor").is_some());
+        assert!(super::for_app("gnome-text-editor", "linux").is_some());
     }
 }

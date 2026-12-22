@@ -40,12 +40,12 @@ pub fn anthropic(data: &Value) -> Result<Vec<Event>> {
             _ => vec![Event::Other],
         },
         "message_start" => vec![Event::Usage {
-            input: data["message"]["usage"]["input_tokens"].as_u64(),
+            input: anthropic_input(&data["message"]["usage"]),
             output: None,
         }],
         "message_delta" => {
             let mut out = vec![Event::Usage {
-                input: data["usage"]["input_tokens"].as_u64(),
+                input: anthropic_input(&data["usage"]),
                 output: data["usage"]["output_tokens"].as_u64(),
             }];
             if data["delta"]["stop_reason"].as_str() == Some("max_tokens") {
@@ -60,6 +60,15 @@ pub fn anthropic(data: &Value) -> Result<Vec<Event>> {
         ),
         _ => vec![Event::Other],
     })
+}
+
+/// Input tokens of one call: the API counts those read from or written to its cache apart.
+fn anthropic_input(usage: &Value) -> Option<u64> {
+    let cached = ["cache_read_input_tokens", "cache_creation_input_tokens"]
+        .iter()
+        .filter_map(|k| usage[*k].as_u64())
+        .fold(0u64, u64::saturating_add);
+    Some(usage["input_tokens"].as_u64()?.saturating_add(cached))
 }
 
 /// Decodes one `data:` payload of an OpenAI chat-completions stream.

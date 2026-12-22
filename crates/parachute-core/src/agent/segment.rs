@@ -50,10 +50,13 @@ pub struct Live {
     /// Texts the segment before this one typed (the keys were delivered) before it failed.
     /// Typing one of them again is stopped once: see [`Live::retyped`].
     pub no_retype: Vec<String>,
-    /// Texts whose keys this segment delivered with `type` steps, in order.
+    /// Texts whose keys this segment delivered (or may have, when the acknowledgement was lost)
+    /// with `type` steps, in order.
     pub typed: Vec<String>,
     /// A step was stopped because it typed such a text again.
     pub retype_blocked: bool,
+    /// Effects that were delivered.
+    pub delivered: u32,
     /// The reply's note was passed on as a `plan N:` line.
     note_said: bool,
     /// The number of this segment in the run (1-based), for the `plan N:` line.
@@ -80,6 +83,7 @@ impl Live {
             no_retype: Vec::new(),
             retype_blocked: false,
             typed: Vec::new(),
+            delivered: 0,
             note_said: false,
             turn: 0,
         }
@@ -98,13 +102,7 @@ impl Live {
             _ => None,
         })?;
         self.retype_blocked = true;
-        Some(format!(
-            "this types the same {} characters the last segment already typed, and those keys were delivered: \
-             only that segment's later step or goal failed, not the typing. Nothing was typed now. \
-             Look at the VIEW: if the text is there, do not type it again and fix the goal; \
-             if it is really missing, send the step again and it will run",
-            text.chars().count()
-        ))
+        Some(typed_already(text))
     }
 
     /// Waits (up to 3 s) for the early check, once. True when it confirmed the task is done.
@@ -210,36 +208,95 @@ impl Live {
         if self.files.len() != before {
             platform.watch_files(self.files.clone());
         }
-        let mut guarded = Guarded {
+        // Inside the policy: what counts is when an effect was sent, not when the user was asked.
+        let mut sent = Sent {
             inner: &mut *platform,
+            first: &mut self.first_effect,
+            delivered: &mut self.delivered,
+        };
+        let mut guarded = Guarded {
+            inner: &mut sent,
             approver: &mut *approver,
             refused: Vec::new(),
             cancel: opts.cancel.as_deref(),
         };
-        let timed = Timed {
+        let mut again = None;
+        let typing = Typing {
             inner: &mut guarded,
-            first: &mut self.first_effect,
             typed: &mut self.typed,
+            no_retype: &self.no_retype,
+            again: &mut again,
         };
-        let mut session = Session::part(&part, timed, offset, goal_last);
+        let mut session = Session::part(&part, typing, offset, goal_last);
         let r = match session.run() {
             Ok(_) => Ok(()),
             Err(f) => Err(serde_json::to_value(f).unwrap_or_default()),
         };
         drop(session);
         self.refused.extend(guarded.refused);
+        if let Some(text) = again {
+            self.retype_blocked = true;
+            return Err(serde_json::json!({ "reason": typed_already(&text) }));
+        }
         r
     }
 }
 
-/// Notes when the first effect that was delivered was sent, and which texts were typed.
-struct Timed<'a, B: Backend + ?Sized> {
-    inner: &'a mut B,
-    first: &'a mut Option<Instant>,
-    typed: &'a mut Vec<String>,
+/// Why typing `text` is refused, once.
+fn typed_already(text: &str) -> String {
+    format!(
+        "this types the same {} characters the last segment already typed, and those keys were delivered \
+         or may have been: only something after the typing is known to have failed. Nothing was typed now. \
+         Look at the VIEW: if the text is there, do not type it again and fix the goal; \
+         if it is really missing, send the step again and it will run",
+        text.chars().count()
+    )
 }
 
-impl<B: Backend + ?Sized> Backend for Timed<'_, B> {
+/// Notes when the first effect that was delivered was sent, and how many were.
+struct Sent<'a, B: Backend + ?Sized> {
+    inner: &'a mut B,
+    first: &'a mut Option<Instant>,
+    delivered: &'a mut u32,
+}
+
+impl<B: Backend + ?Sized> Backend for Sent<'_, B> {
+    fn now(&self) -> u64 {
+        self.inner.now()
+    }
+    fn refresh(&mut self) {
+        self.inner.refresh()
+    }
+    fn snapshot(&self) -> &Ui {
+        self.inner.snapshot()
+    }
+    fn advance(&mut self, until: u64) {
+        self.inner.advance(until)
+    }
+    fn dispatch(&mut self, effect: Effect) -> Result<(), DispatchError> {
+        // An `open` now lasts until the app's window is up: the action is on screen from the
+        // moment it is sent, so that moment is the "first action", not the return.
+        let sent = Instant::now();
+        let r = self.inner.dispatch(effect);
+        if r.is_ok() {
+            self.first.get_or_insert(sent);
+            *self.delivered += 1;
+        }
+        r
+    }
+}
+
+/// Notes which texts were typed, and stops one that the segment before already typed, wherever in
+/// the program the step is (an `if` or `while` decides only now what it runs).
+struct Typing<'a, B: Backend + ?Sized> {
+    inner: &'a mut B,
+    typed: &'a mut Vec<String>,
+    no_retype: &'a [String],
+    /// The text that was stopped.
+    again: &'a mut Option<String>,
+}
+
+impl<B: Backend + ?Sized> Backend for Typing<'_, B> {
     fn now(&self) -> u64 {
         self.inner.now()
     }
@@ -257,12 +314,13 @@ impl<B: Backend + ?Sized> Backend for Timed<'_, B> {
             Effect::Type { text, .. } => Some(text.clone()),
             _ => None,
         };
-        // An `open` now lasts until the app's window is up: the action is on screen from the
-        // moment it is sent, so that moment is the "first action", not the return.
-        let sent = Instant::now();
+        if let Some(text) = typed.as_ref().filter(|t| self.no_retype.contains(t)) {
+            *self.again = Some(text.clone());
+            return Err(DispatchError::Denied);
+        }
         let r = self.inner.dispatch(effect);
-        if r.is_ok() {
-            self.first.get_or_insert(sent);
+        // A lost acknowledgement does not mean that nothing was typed.
+        if matches!(r, Ok(()) | Err(DispatchError::Indeterminate)) {
             self.typed.extend(typed);
         }
         r
