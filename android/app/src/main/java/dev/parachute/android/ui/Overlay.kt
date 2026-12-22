@@ -177,6 +177,7 @@ object Overlay : UiBus.StateListener, OverlayHooks, Aura.Host {
             val v = TouchView(p.context, p)
             if (window(v, b, "Parachute pill", touchable = true)) touch = v
         } else {
+            existing.offX = 0; existing.offY = 0
             move(existing, b)
         }
         touch?.contentDescription = p.describe()
@@ -217,7 +218,18 @@ object Overlay : UiBus.StateListener, OverlayHooks, Aura.Host {
     override suspend fun <T> passThrough(starts: List<Pair<Int, Int>>, block: suspend () -> T): T {
         val under = withContext(Dispatchers.Main.immediate) {
             val hit = touch != null && starts.any { (x, y) -> touchBounds.contains(x, y) }
-            if (hit) { setTouchable(false); if (!hiddenForShot) pill?.alpha = 0.4f }
+            if (hit) {
+                // The pill steps back and lets the touch through; Stop stays solid and live unless the tap is under it.
+                pill?.ghost = true
+                val stop = pill?.stopBounds()
+                val v = touch
+                if (stop != null && v != null && starts.none { (x, y) -> stop.contains(x, y) }) {
+                    v.offX = stop.left - touchBounds.left; v.offY = stop.top - touchBounds.top
+                    move(v, stop)
+                } else {
+                    setTouchable(false)
+                }
+            }
             hit
         }
         if (!under) return block()
@@ -225,7 +237,11 @@ object Overlay : UiBus.StateListener, OverlayHooks, Aura.Host {
         try {
             return block()
         } finally {
-            withContext(NonCancellable + Dispatchers.Main.immediate) { setTouchable(true); if (!hiddenForShot) pill?.alpha = 1f }
+            withContext(NonCancellable + Dispatchers.Main.immediate) {
+                pill?.ghost = false
+                touch?.let { it.offX = 0; it.offY = 0; if (!touchBounds.isEmpty) move(it, touchBounds) }
+                setTouchable(true)
+            }
         }
     }
 
@@ -257,6 +273,8 @@ object Overlay : UiBus.StateListener, OverlayHooks, Aura.Host {
     @SuppressLint("ViewConstructor")
     private class TouchView(context: Context, private val pill: PillView) : View(context) {
         private var down: PillView.Hit? = null
+        /** Where this window is inside the pill's rectangle (not zero while only Stop takes touches). */
+        var offX = 0; var offY = 0
         private var downY = 0f
         private var swiped = false
         private val longPress = Runnable {
@@ -276,7 +294,7 @@ object Overlay : UiBus.StateListener, OverlayHooks, Aura.Host {
                 MotionEvent.ACTION_DOWN -> {
                     downY = e.y
                     swiped = false
-                    down = pill.hitAt(e.x, e.y)?.takeIf { pill.accepts(it) }
+                    down = pill.hitAt(e.x + offX, e.y + offY)?.takeIf { pill.accepts(it) }
                     pill.setPressed(down?.id ?: -1)
                     removeCallbacks(longPress)
                     postDelayed(longPress, 550)
@@ -287,7 +305,7 @@ object Overlay : UiBus.StateListener, OverlayHooks, Aura.Host {
                         swiped = true
                         cancel()
                         UiBus.act(UiAction.Dismiss)
-                    } else if (down != null && pill.hitAt(e.x, e.y)?.id != down?.id) {
+                    } else if (down != null && pill.hitAt(e.x + offX, e.y + offY)?.id != down?.id) {
                         cancel()
                     }
                 }

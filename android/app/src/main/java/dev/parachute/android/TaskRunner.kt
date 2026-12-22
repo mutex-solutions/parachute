@@ -70,6 +70,8 @@ object TaskRunner {
         fun answer(yes: Boolean) { if (latch.count > 0) { allowed = yes; latch.countDown() } }
     }
     @Volatile private var pending: Pending? = null
+    /** Why the last risky step of this task did not happen, in the pill's words; null when none was refused. */
+    @Volatile private var refusal: String? = null
     private var nextApproval = 1L
     @Volatile private var wired = false
 
@@ -169,6 +171,7 @@ object TaskRunner {
         title = task.trim().replaceFirstChar { it.uppercase() }.take(80)
         step = "Starting…"
         stepsDone = 0
+        refusal = null
         startedAt = startAt
         publishWorking()
         var ackAt = 0L
@@ -220,6 +223,7 @@ object TaskRunner {
                 when {
                     stopped -> UiState.Done(false, STOPPED)
                     outcome == null -> UiState.Error(summary.take(200))
+                    !ok && refusal != null && summary.contains("did not approve") -> UiState.Done(false, "Not done. $refusal")
                     else -> UiState.Done(ok, summary.take(240))
                 }.also { shown ->
                     // A good result stays long enough to read, then the pill goes back to waiting; a failure stays
@@ -337,8 +341,10 @@ object TaskRunner {
             val p = Pending(synchronized(TaskRunner) { nextApproval++ })
             pending = p
             UiBus.publish(UiState.Approval(p.id, what, SystemClock.uptimeMillis() + APPROVAL_MS))
-            p.latch.await(APPROVAL_MS, TimeUnit.MILLISECONDS)
+            val answered = p.latch.await(APPROVAL_MS, TimeUnit.MILLISECONDS)
             p.answer(false)
+            if (!p.allowed && !stopped) refusal = if (answered) "You said no, so I left it alone." else "No answer, so I left it alone."
+
             pending = null
             publishWorking()
             return p.allowed

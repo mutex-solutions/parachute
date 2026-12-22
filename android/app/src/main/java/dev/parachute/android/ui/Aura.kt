@@ -152,7 +152,7 @@ internal class Aura(private val context: Context, private val host: Host) {
         for (i in 0 until 12) pal[i] = Smoke.follow(pal[i], want[i], dt, 0.16f)
         modeReach = Smoke.follow(modeReach, mode.reach, dt, 0.25f)
         modeAlpha = Smoke.follow(modeAlpha, mode.alpha, dt, 0.25f)
-        alpha = (if (palette.dark) 0.76f else 0.92f) * modeAlpha * minOf(1.15f, boost)
+        alpha = (if (palette.dark) 0.76f else 0.78f) * modeAlpha * minOf(1.15f, boost)
         if (!showing && strips.isNotEmpty()) strips[0].post { if (!showing) remove() }
     }
 
@@ -215,6 +215,8 @@ internal class Aura(private val context: Context, private val host: Host) {
             s.setFloatUniform("u_g", g)
             s.setFloatUniform("u_alpha", alpha)
             s.setFloatUniform("u_boost", boost)
+            s.setFloatUniform("u_poolMin", if (palette.dark) 0.50f else 0.38f)
+            s.setFloatUniform("u_wide", if (palette.dark) 0.15f else 0.10f)
             s.setFloatUniform("u_p0", pal[0], pal[1], pal[2])
             s.setFloatUniform("u_p1", pal[3], pal[4], pal[5])
             s.setFloatUniform("u_p2", pal[6], pal[7], pal[8])

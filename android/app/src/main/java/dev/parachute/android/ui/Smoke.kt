@@ -72,6 +72,8 @@ internal object Smoke {
         uniform float u_aout;
         uniform float u_alpha;
         uniform float u_shadow;
+        uniform float u_trav;
+        uniform float u_travA;
         uniform float3 u_p0;
         uniform float3 u_p1;
         uniform float3 u_p2;
@@ -84,8 +86,9 @@ internal object Smoke {
             float sd = sdRoundRect(pos - hs, hs, u_rad);
             if (sd > 38.0) { return half4(0.0); }
             // The pill's shadow: soft, a little below, only outside the body.
-            float ss = max(sdRoundRect(pos - hs - float2(0.0, 4.0), hs, u_rad), 0.0);
-            float shadow = u_shadow * exp(-ss * ss / 200.0) * smoothstep(-0.5, 1.0, sd) * u_alpha;
+            float s1 = max(sdRoundRect(pos - hs - float2(0.0, 2.0), hs, u_rad), 0.0);
+            float s2 = max(sdRoundRect(pos - hs - float2(0.0, 7.0), hs, u_rad), 0.0);
+            float shadow = u_shadow * (0.22 * exp(-s1 * s1 / 18.0) + 0.16 * exp(-s2 * s2 / 200.0)) * smoothstep(-0.5, 1.0, sd) * u_alpha;
             float xn = pos.x / u_pill.z;
             float2 uv = pos / u_H;
             float2 p = uv * float2(0.18, 0.29) + float2(-u_fl, 0.0);
@@ -99,7 +102,7 @@ internal object Smoke {
             col = mix(col, u_p3, 0.35 * smoothstep(0.60, 1.00, d));
             col *= mix(1.0 + 0.40 * d, 1.0 - 0.08 * d, u_light);
             float lum = dot(col, float3(0.2126, 0.7152, 0.0722));
-            col = max(mix(float3(lum), col, mix(1.16, 1.12, u_light)), 0.0);
+            col = max(mix(float3(lum), col, mix(1.16, 1.24, u_light)), 0.0);
             float wisp = smoothstep(0.05, 0.95, d);
             // ATMOSPHERE: brightest just above and behind the dome.
             float2 dm = pos - (u_mark + float2(0.0, -0.10 * u_H));
@@ -113,7 +116,7 @@ internal object Smoke {
             float expand = clamp((u_pill.w - u_H) / 30.0, 0.0, 1.0);
             // A second luminous end behind the control (rows only).
             float endc = exp(-max(u_pill.z - pos.x, 0.0) / (1.1 * u_H)) * (1.0 - expand);
-            float body = max(knot * 0.9, plume * bandm * lower * (1.0 + 0.5 * endc));
+            float body = max(knot * 0.9, plume * bandm * lower * (1.0 + 0.22 * endc));
             // Quiet centre: smoke hugs the edges, almost none behind the text.
             float floorA = mix(0.24, 0.07, expand);
             float rimw = mix(1.0, floorA + (1.0 - floorA) * exp(sd / (0.36 * u_H)), u_calm);
@@ -121,11 +124,31 @@ internal object Smoke {
             float textQuiet = mix(1.0, mix(0.50, 1.0, smoothstep(0.0, 26.0, length(tq))), u_calm);
             float aIn = u_int * body * max(rimw, 0.55 * endc * plume) * textQuiet * (0.35 + 0.65 * wisp) * u_ain;
             aIn = max(aIn, u_int * knot * 0.72 * u_ain * (0.6 + 0.4 * wisp));
-            // LIGHT: a thin rim, luminous only where the plume folds.
+            // FOLD: the one recognisable gesture. The canopy releases a ribbon of smoke that runs along the lower
+            // edge and dissolves; a fainter one runs along the top.
+            float sx = (pos.x - u_mark.x) / u_H;
+            float Lf = mix(1.6, 2.4, 0.5 + 0.5 * q.y) * clamp(u_reach + 0.35, 0.0, 1.2);
+            float yc = u_pill.w - 0.24 * u_H + 0.07 * u_H * r.x;
+            float thk = mix(0.20, 0.11, clamp(sx / max(Lf, 0.01), 0.0, 1.0)) * u_H;
+            float fy = (pos.y - yc) / thk;
+            float fold = exp(-fy * fy) * smoothstep(-0.2, 0.5, sx) * (1.0 - smoothstep(0.55 * Lf, Lf, sx));
+            float yc2 = 0.20 * u_H + 0.05 * u_H * q.x;
+            float fy2 = (pos.y - yc2) / (0.11 * u_H);
+            float sx2 = sx - 0.5;
+            float fold2 = 0.35 * exp(-fy2 * fy2) * smoothstep(0.0, 0.6, sx2) * (1.0 - smoothstep(0.5 * Lf, 0.9 * Lf, sx2));
+            float foldA = (fold + fold2) * (1.0 - 0.8 * expand) * u_calm * min(u_int, 1.1) * (0.55 + 0.45 * wisp) * mix(0.62, 0.50, u_light);
+            aIn = max(aIn, foldA * u_ain);
+            // LIGHT: a thin rim, luminous only where the plume folds; while working a crest travels along the lower
+            // rim from the canopy and dissolves before Stop.
             float rim = smoothstep(1.1, 0.15, abs(sd + 0.7));
             float crest = 0.22 + 0.78 * smoothstep(0.50, 0.85, d);
+            float tc = u_mark.x + u_trav * (0.80 * u_pill.z - u_mark.x);
+            float tx = (pos.x - tc) / (0.055 * u_pill.z);
+            crest = min(1.0, crest + u_travA * 1.1 * exp(-tx * tx) * sin(3.14159265 * u_trav) * smoothstep(0.35, 0.9, pos.y / u_pill.w));
             aIn = max(aIn, rim * crest * mix(0.80, 0.60, u_light) * min(u_int, 1.0) * max(knot, plume));
             float aOut = u_int * max(knot, plume * bandm) * (0.45 + 0.55 * wisp) * u_aout * exp(-max(sd, 0.0) / 9.0);
+            // Less halo under the middle: the pill must not look welded to the app below.
+            aOut *= 1.0 - 0.30 * smoothstep(0.5, 0.8, pos.y / u_pill.w) * smoothstep(0.20, 0.30, xn) * (1.0 - smoothstep(0.70, 0.80, xn));
             float inside = smoothstep(0.5, -0.5, sd);
             float a = clamp(mix(aOut, aIn, inside), 0.0, 1.0) * u_alpha;
             return half4(half3(toSrgb(col) * a), half(a + shadow * (1.0 - a)));
@@ -149,6 +172,8 @@ internal object Smoke {
         uniform float u_g;
         uniform float u_alpha;
         uniform float u_boost;
+        uniform float u_poolMin;
+        uniform float u_wide;
         uniform float3 u_p0;
         uniform float3 u_p1;
         uniform float3 u_p2;
@@ -174,9 +199,9 @@ internal object Smoke {
             float n1 = fbm2(ring * 1.6 + float2(0.13 * u_ph, -0.09 * u_ph));
             float n2 = snoise(pos * 0.011 + float2(0.07 * u_ph, -0.05 * u_ph));
             float reach = T * (0.55 + 0.45 * (0.5 + 0.5 * n1));
-            float pools = 0.50 + 0.50 * smoothstep(-0.25, 0.55, n1);
+            float pools = u_poolMin + (1.0 - u_poolMin) * smoothstep(-0.25, 0.55, n1);
             // The core line is 2.6 dp wide, not the reference's 1.8: this layer has a quarter of the resolution.
-            float I = 0.90 * exp(-dIn / 2.6) + (0.60 * exp(-dIn / (0.26 * reach)) + 0.15 * exp(-dIn / (0.62 * reach))) * pools;
+            float I = 0.90 * exp(-dIn / 2.6) + (0.60 * exp(-dIn / (0.26 * reach)) + u_wide * exp(-dIn / (0.62 * reach))) * pools;
             float2 cq = abs(pos - c) / c;
             I *= 1.0 - 0.18 * smoothstep(0.80, 1.0, min(cq.x, cq.y));
             I *= smoothstep(T * 1.6, T * 0.6, dIn);
@@ -216,6 +241,8 @@ internal class DriftDriver {
         private set
     var intensity = 0f; var reach = 0f; var warp = 0.45f; var flow = 0f; var speed = 0.3f; var band = 0f; var calm = 1f
     var ph = (Math.random() * 40).toFloat(); var fl = 0f; var bandp = 0f
+    /** The crest that travels along the rim while working: its place (0..1) and how much of it shows. */
+    var trav = 0f; var travA = 0f
     /** Fast and slow followers of the voice level. */
     var level = 0f; var levelSlow = 0f
     var raw = 0f
@@ -265,6 +292,8 @@ internal class DriftDriver {
         flow = Smoke.follow(flow, tf, dt, TAU); speed = Smoke.follow(speed, ts, dt, TAU)
         band = Smoke.follow(band, tb, dt, TAU); calm = Smoke.follow(calm, tc, dt, TAU)
         ph += dt * speed; fl += dt * flow; bandp += dt / 2.4f
+        if (!reduce) trav = (trav + dt / 3.2f) % 1f
+        travA = Smoke.follow(travA, if (preset == DriftPreset.WORK && !reduce) 1f else 0f, dt, 0.3f)
         val want = FloatArray(12)
         for (i in 0 until 4) Smoke.linear(colors[i], want, i * 3)
         if (!palReady) { want.copyInto(pal); palReady = true }

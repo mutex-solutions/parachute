@@ -44,7 +44,9 @@ class Palette(context: Context) {
         val body: Int
         val raw: IntArray
         if (dark) {
-            body = sys(android.R.color.system_neutral1_900, 0xFF16161E.toInt())
+            // A step lighter than the darkest neutral: dark apps use that one as their background, and the pill
+            // must stand off them.
+            body = mix(sys(android.R.color.system_neutral1_900, 0xFF16161E.toInt()), sys(android.R.color.system_neutral1_800, 0xFF2A2A33.toInt()), 0.6f)
             onSurface = sys(android.R.color.system_neutral1_50, 0xFFECEBF5.toInt())
             raw = intArrayOf(
                 sys(android.R.color.system_accent1_300, DUSK_DARK[0]), sys(android.R.color.system_accent3_300, DUSK_DARK[1]),
@@ -61,7 +63,7 @@ class Palette(context: Context) {
         surface = withAlpha(body, 0.97f)
         onSurface2 = withAlpha(onSurface, 0.86f)
         onSurface3 = withAlpha(onSurface, 0.76f)
-        hairline = withAlpha(onSurface, if (dark) 0.12f else 0.14f)
+        hairline = withAlpha(onSurface, 0.17f)
         fill = withAlpha(onSurface, 0.09f)
         fillPress = withAlpha(onSurface, 0.22f)
         primary = onSurface
