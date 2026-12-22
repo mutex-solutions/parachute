@@ -443,6 +443,8 @@ impl Model {
                     && now - a.shown_at >= CLICK_GUARD
                 {
                     self.answer_ask(true, &mut out);
+                    // The wait for the answer is not a stalled step.
+                    self.progress_at = now;
                     self.enter(Phase::Working, now);
                 }
             }
@@ -450,6 +452,7 @@ impl Model {
                 if let Some(a) = &self.ask {
                     let plan = a.plan;
                     self.answer_ask(false, &mut out);
+                    self.progress_at = now;
                     self.enter(
                         match (plan, self.persistent) {
                             (true, true) => Phase::Idle,

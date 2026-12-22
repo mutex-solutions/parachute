@@ -200,7 +200,7 @@ impl Anim {
             }
             moving |= !s.resting();
         }
-        if self.prev.is_some() && now - self.swap_at > 0.09 {
+        if self.prev.is_some() && now - self.swap_at > 0.18 {
             self.prev = None;
         }
         let swapping = now - self.swap_at < 0.24;

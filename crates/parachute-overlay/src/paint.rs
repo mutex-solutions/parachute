@@ -452,10 +452,8 @@ impl Painter {
             }
         }
 
-        // 5. Content: the outgoing words fade under the incoming ones.
-        if let Some((c, l, (a, dy))) = f.prev {
-            self.content(px, f, c, l, a, dy, fonts);
-        }
+        // 5. Content. New words replace the old at once, a quarter visible, and come up to full:
+        // two texts are never drawn over each other.
         self.content(px, f, f.content, f.layout, f.content_in.0, f.content_in.1, fonts);
 
         // 6. The end control on its own layer: it never fades or moves while the words swap.
