@@ -122,6 +122,9 @@ impl Route {
 /// Types any character, through the compositor's virtual keyboard with a keymap of its own.
 const WTYPE: &str = "wtype";
 /// Characters per `wtype` call; the window in front is checked before each.
+/// Every call brings a new keymap. Measured with fcitx5: with 1 character per call keys arrive
+/// under the wrong keymap (as Escape), with 4 up to 0.7 s late, with 16 whole and at once; more
+/// than about 60 different characters in one call lose some.
 const WTYPE_CHUNK: usize = 16;
 
 fn has_wtype() -> bool {
