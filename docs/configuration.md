@@ -124,6 +124,7 @@ The model that plans the work, and where it is served.
 | `model.stream` | boolean | `true` | `PARACHUTE_STREAM` | Run each step as soon as the model has written it, instead of waiting for the whole reply. | `stream = true` |
 | `model.prewarm` | boolean | `true` | `PARACHUTE_PREWARM` | Connect to the model and the checker before the first call, to save a handshake. | `prewarm = true` |
 | `model.target_maps` | boolean | `true` | `PARACHUTE_TARGET_MAPS` | Show the model Parachute's hints for the apps a task names. | `target_maps = true` |
+| `model.plan_model` | string | (unset) | `PARACHUTE_PLAN_MODEL` | A (faster) model for the sentence of the plan check. Empty: the planning model. | `plan_model = "deepseek-v41-flash"` |
 
 ### `[checker]` — Checker (config.toml)
 
@@ -171,8 +172,8 @@ How Parachute decides you have finished speaking. Pick a preset; raw values over
 |---|---|---|---|---|---|
 | `turn.preset` | "patient" \| "normal" \| "fast" | `normal` | `PARACHUTE_TURN` | `patient` waits longer before it decides you are done, `fast` answers sooner. | `preset = "patient"` |
 | `turn.smart` | "auto" \| "text" \| "model" \| "off" | `auto` | `PARACHUTE_TURN_SMART` | Judge from the words whether a request sounds finished: by rules (`text`), with a model (`model`), both when available (`auto`), or silence only (`off`). | `smart = "auto"` |
-| `turn.silence_ms` | integer 100..20000 | (unset) | `PARACHUTE_TURN_SILENCE_MS` | Silence that ends a turn when nothing else is known, in ms. Empty: from the preset. | `silence_ms = 700` |
-| `turn.min_silence_ms` | integer 100..20000 | (unset) | `PARACHUTE_TURN_MIN_SILENCE_MS` | Silence that ends a turn when the request sounds finished, in ms. Empty: from the preset. | `min_silence_ms = 300` |
+| `turn.silence_ms` | integer 100..10000 | (unset) | `PARACHUTE_TURN_SILENCE_MS` | Silence that ends a turn when nothing else is known, in ms. Empty: from the preset. | `silence_ms = 700` |
+| `turn.min_silence_ms` | integer 100..10000 | (unset) | `PARACHUTE_TURN_MIN_SILENCE_MS` | Silence that ends a turn when the request sounds finished, in ms. Empty: from the preset. | `min_silence_ms = 300` |
 | `turn.max_silence_ms` | integer 100..20000 | (unset) | `PARACHUTE_TURN_MAX_SILENCE_MS` | Silence that ends a turn when the request sounds unfinished, in ms. Empty: from the preset. | `max_silence_ms = 1500` |
 | `turn.merge_ms` | integer 0..30000 | `2500` | `PARACHUTE_TURN_MERGE_MS` | If it started too early and you go on talking within this long, in ms, both parts are joined into one request. 0: never join. | `merge_ms = 4000` |
 | `turn.barge_in` | boolean | `true` | `PARACHUTE_BARGE_IN` | Start talking while it speaks and it stops speaking and listens. Off: it ignores what it hears while it speaks. | `barge_in = false` |

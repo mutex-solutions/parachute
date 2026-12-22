@@ -99,7 +99,11 @@ fn bar_status(ev: &UiEvent) -> Option<crate::shell::state::Status> {
         UiEvent::Dismiss => (State::Idle, String::new()),
         _ => return None,
     };
-    Some(Status { state, detail })
+    Some(Status {
+        state,
+        detail,
+        open: false,
+    })
 }
 
 /// The run's cancel flag. There always is one, so that every model call can be stopped (and
@@ -256,21 +260,60 @@ pub fn tap_level(rx: Receiver<Vec<i16>>) -> Receiver<Vec<i16>> {
     out
 }
 
+/// Tell a `parachute listen` that runs without a pill to stop: its work, or the recording
+/// (which is then thrown away, not carried out). False: there is none, or it does nothing.
+fn stop_listener() -> bool {
+    use parachute_voice::control::{send, socket_path};
+    let Ok(path) = socket_path() else {
+        return false;
+    };
+    let ask = |msg: &str| send(&path, msg).ok().flatten().unwrap_or_default();
+    let status = ask("status");
+    let reply = match status.split(' ').next().unwrap_or("") {
+        "listening" => ask("dismiss"),
+        "working" | "confirming" => ask("stop"),
+        _ => return false,
+    };
+    !reply.is_empty() && reply != "idle"
+}
+
 /// `parachute stop`: end the current work. `key` marks the Escape binding.
 pub fn stop(key: bool) -> i32 {
-    match parachute_overlay::client::control(&UiEvent::StopRequest { from_key: key }) {
-        Some(phase) => {
-            eprintln!("parachute: stop sent (overlay: {phase})");
-            0
-        }
-        None => {
-            // No overlay: if a crashed one left Escape bound to us, give the key back.
-            if key {
-                parachute_overlay::hypr::unbind_escape();
-            }
-            eprintln!("parachute: nothing is running");
-            1
-        }
+    let pill = parachute_overlay::client::control(&UiEvent::StopRequest { from_key: key });
+    // The pill knows whether an Escape came from the user or from the agent itself, so with
+    // a pill the key is its business alone.
+    let runs = if key && pill.is_some() {
+        0
+    } else {
+        crate::runs::stop_all()
+    };
+    let voice = pill.is_none() && stop_listener();
+    if let Some(phase) = pill {
+        eprintln!("parachute: stop sent (overlay: {phase})");
+        return 0;
+    }
+    // No overlay: if a crashed one left Escape bound to us, give the key back.
+    if key {
+        parachute_overlay::hypr::unbind_escape();
+    }
+    if runs > 0 || voice {
+        eprintln!("parachute: stop sent");
+        return 0;
+    }
+    eprintln!("parachute: nothing is running");
+    1
+}
+
+/// The menu's Quit: close the pill or the listening session, and stop what runs without one.
+pub fn quit() {
+    let pill = parachute_overlay::client::control(&UiEvent::Dismiss).is_some();
+    let runs = crate::runs::stop_all();
+    let voice = !pill
+        && parachute_voice::control::socket_path()
+            .is_ok_and(|p| matches!(parachute_voice::control::send(&p, "dismiss"), Ok(Some(_))));
+    // What was stopped writes its own end. A state nobody owns any more is cleared.
+    if !pill && runs == 0 && !voice {
+        let _ = std::fs::remove_file(crate::shell::state::state_file());
     }
 }
 
@@ -321,7 +364,7 @@ pub fn overlay(
     shots: Option<std::path::PathBuf>,
 ) -> anyhow::Result<()> {
     if let Some(dir) = shots {
-        let mut theme = parachute_overlay::theme::load();
+        let mut theme = parachute_overlay::theme::current();
         theme.font = parachute_overlay::hypr::mono_font();
         for f in parachute_overlay::shots::write(&dir, &theme, 2.0)? {
             println!("{}", f.display());

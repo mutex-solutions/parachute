@@ -86,6 +86,12 @@ impl Key {
         if v.contains('\0') {
             return Err(format!("{} has a NUL character in it", self.path));
         }
+        if v.contains(char::is_control) {
+            return Err(format!(
+                "{} must be one line, without control characters",
+                self.path
+            ));
+        }
         if self.is_url() && public_url(v) != v {
             return Err(format!(
                 "{} must not hold a user name, a password or a `?query`: keys belong in secrets.toml",
@@ -238,9 +244,10 @@ const fn k(
     }
 }
 
+/// The bounds of `parachute_voice::turn`.
 const MS: Kind = Kind::Int {
     min: 100,
-    max: 20_000,
+    max: 10_000,
 };
 
 /// All settings, in the order they appear in the file, the docs and the Settings window.
@@ -308,6 +315,15 @@ pub const KEYS: &[Key] = &[
         "App maps",
         "Show the model Parachute's hints for the apps a task names.",
         "true",
+    ),
+    k(
+        "model.plan_model",
+        Kind::Text,
+        "",
+        Some("PARACHUTE_PLAN_MODEL"),
+        "Plan model",
+        "A (faster) model for the sentence of the plan check. Empty: the planning model.",
+        "deepseek-v41-flash",
     ),
     // --- checker
     k(
@@ -507,7 +523,10 @@ pub const KEYS: &[Key] = &[
     ),
     k(
         "turn.max_silence_ms",
-        MS,
+        Kind::Int {
+            min: 100,
+            max: 20_000,
+        },
         "",
         Some("PARACHUTE_TURN_MAX_SILENCE_MS"),
         "Silence when unfinished",

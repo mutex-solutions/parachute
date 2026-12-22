@@ -1882,6 +1882,7 @@ dependencies = [
  "anyhow",
  "cosmic-text",
  "evdev",
+ "parachute-config",
  "parachute-core",
  "rustix 1.1.6",
  "serde_json",

@@ -73,10 +73,13 @@ pub fn join_command(words: &[String]) -> String {
     words
         .iter()
         .map(|w| {
-            if w.is_empty() || w.contains(char::is_whitespace) {
+            if !w.is_empty() && !w.contains(|c: char| c.is_whitespace() || c == '"' || c == '\'') {
+                w.clone()
+            } else if !w.contains('"') {
                 format!("\"{w}\"")
             } else {
-                w.clone()
+                // Double quotes go into single ones, and single quotes into double ones.
+                format!("'{}'", w.replace('\'', "'\"'\"'"))
             }
         })
         .collect::<Vec<_>>()
@@ -96,5 +99,13 @@ mod tests {
         );
         assert_eq!(split_command(&join_command(&words)), words);
         assert!(split_command("   ").is_empty());
+        for words in [
+            &["player", "Sam's", "--paused"][..],
+            &["sh", "-c", "echo \"hi there\"", ""],
+            &["a", "both \" and '", "'", "\"", "tab\there"],
+        ] {
+            let words: Vec<String> = words.iter().map(|w| (*w).to_string()).collect();
+            assert_eq!(split_command(&join_command(&words)), words);
+        }
     }
 }

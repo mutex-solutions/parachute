@@ -35,14 +35,19 @@ timing: end of speech -> transcript 770 ms (endpoint 499 ms + stt 270 ms, early 
 | Piece | Command | What you get |
 |---|---|---|
 | Bar item | `parachute setup bar` | Parachute's mark in the top bar, showing idle / listening / thinking / working / asking / done / error. Left click opens Settings; right click opens a menu (Talk to Parachute, Stop while it works, Settings, Self-test, Help, Quit); middle click talks. On Omarchy 4 it is a shell plugin (`~/.config/omarchy/plugins/mutex-solutions.parachute` plus one entry in `~/.config/omarchy/shell.json`); with Waybar it is a `custom/parachute` module that runs `parachute bar --watch`. |
-| Key bindings | `parachute setup bindings` | Writes `~/.config/hypr/parachute.lua` from `[keys]` in the config and one marked block in `~/.config/hypr/bindings.lua` that loads it (`parachute.conf` and a `source =` line on a hyprlang config). |
+| Key bindings | `parachute setup bindings` | Writes `~/.config/hypr/parachute.lua` from `[keys]` in the config and one marked block in `~/.config/hypr/bindings.lua` that loads it (in `hyprland.lua` when that file does not load `bindings.lua`; without Omarchy's helpers the file uses Hyprland's own functions; `parachute.conf` and a `source =` line on a hyprlang config). |
 | Settings window | `parachute settings` | Every setting, a model test, the key bindings, the self-test. It edits the same files as `parachute config`. |
 | Menu | `parachute menu` | The same menu as the right click, drawn by Omarchy's own menu. `parachute menu talk|stop|settings|selftest|help|quit` runs one entry. |
 
 Each `setup` command shows the exact change as a diff, asks before it writes, keeps a
 backup of every file of yours it touches (`bindings.lua.bak.<time>`), and undoes itself
 with `--remove`. `--yes` skips the question, `--dry-run` only shows the diff, and
-`parachute setup status` says what is installed.
+`parachute setup status` says what is installed. `--remove` also takes out a bar item of the
+other bar, and works with a broken `config.toml`.
+
+`parachute stop` (and Stop in the menu, and the stop key) ends the work of the assistant,
+of a `parachute listen` without a pill, and of every `parachute run` and MCP task that is
+running as you.
 
 The bar item asks the assistant on screen for its state (a `{"type":"ping"}` line on
 `$XDG_RUNTIME_DIR/parachute/ui.sock` is answered with `{"type":"status","phase":"working"}`),
@@ -151,7 +156,8 @@ it out again.
 
 Hyprland starts commands without your shell's environment. That no longer matters: the
 settings come from the config files, and the bindings call `parachute` by its full path.
-(The wrapper script of older setups, `~/.local/bin/parachute-listen`, keeps working.)
+(The wrapper script of older setups, `~/.local/bin/parachute-listen`, keeps working; it
+only starts `parachute listen`.)
 
 To write bindings by hand instead:
 
