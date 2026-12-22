@@ -318,7 +318,13 @@ impl Model {
                 self.stopping = false;
                 self.work_started = now;
                 self.progress_at = now;
-                self.go(Phase::Working, now);
+                // New work does not wait for an old result to be read: the result must
+                // never stand beside the new task's name. (What was heard keeps its moment.)
+                if matches!(self.phase, Phase::Done | Phase::Error) {
+                    self.enter(Phase::Working, now);
+                } else {
+                    self.go(Phase::Working, now);
+                }
             }
             UiEvent::Step { index, title } => {
                 self.step_index = *index;
@@ -700,6 +706,23 @@ mod tests {
         assert_eq!(m.phase, Phase::Dismissing);
         assert_eq!(m.tick(2.5, false), vec![Out::Quit]);
         assert_eq!(m.phase, Phase::Hidden);
+    }
+
+    #[test]
+    fn new_work_replaces_a_result_that_is_still_held() {
+        let mut m = Model::new();
+        working(&mut m, 0.0);
+        m.apply(
+            &UiEvent::Done {
+                ok: true,
+                summary: "Done".into(),
+                ms: 1,
+            },
+            1.0,
+        );
+        assert_eq!(m.phase, Phase::Done);
+        m.apply(&UiEvent::Working { task: "next".into() }, 1.5);
+        assert_eq!(m.phase, Phase::Working);
     }
 
     #[test]

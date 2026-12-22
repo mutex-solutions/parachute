@@ -81,16 +81,51 @@ fn stop_command() -> String {
     format!("{} stop --key", exe.unwrap_or_else(|| "parachute".into()))
 }
 
-/// Give Escape to Parachute: it runs `parachute stop --key`. Only called while work is going on.
-pub fn bind_escape() -> bool {
-    let cmd = stop_command();
-    eval(&format!("hl.bind(\"ESCAPE\", hl.dsp.exec_cmd(\"{cmd}\"))"))
-        || ok(hyprctl(&["keyword", "bind", &format!(",escape,exec,{cmd}")]))
+/// The Lua global that holds our Escape binding, so that only ours is ever removed.
+const ESC_HANDLE: &str = "PARACHUTE_ESC_BIND";
+
+/// Does `binds` (the text of `hyprctl binds`) hold a plain Escape binding (no modifier)?
+fn has_plain_escape(binds: &str) -> bool {
+    binds.split("\n\n").any(|b| {
+        let field = |name: &str| {
+            b.lines()
+                .find_map(|l| l.trim().strip_prefix(name))
+                .map(|v| v.trim().to_ascii_lowercase())
+        };
+        field("key:").as_deref() == Some("escape") && field("modmask:").as_deref() == Some("0")
+    })
 }
 
-/// Give Escape back to the apps.
+/// Give Escape to Parachute: it runs `parachute stop --key`. Only called while work is going on.
+/// The user's own Escape bindings stay as they are: ours is added beside them and kept by handle.
+pub fn bind_escape() -> bool {
+    let cmd = stop_command();
+    if eval(&format!(
+        "if not {ESC_HANDLE} then {ESC_HANDLE} = hl.bind(\"ESCAPE\", hl.dsp.exec_cmd(\"{cmd}\")) end"
+    )) {
+        return true;
+    }
+    // Hyprland without the Lua config can only unbind a key as a whole. Then Escape is taken
+    // only when nobody else has it; otherwise Stop on the pill is the way.
+    if hyprctl(&["binds"]).is_none_or(|b| has_plain_escape(&b)) {
+        return false;
+    }
+    ok(hyprctl(&["keyword", "bind", &format!(",escape,exec,{cmd}")]))
+}
+
+/// Give Escape back to the apps: removes our binding and no other.
 pub fn unbind_escape() -> bool {
-    eval("hl.unbind(\"ESCAPE\")") || ok(hyprctl(&["keyword", "unbind", ",escape"]))
+    if eval(&format!(
+        "if {ESC_HANDLE} then {ESC_HANDLE}:remove() {ESC_HANDLE} = nil end"
+    )) {
+        return true;
+    }
+    let ours = stop_command();
+    match hyprctl(&["binds"]) {
+        // Only when the plain Escape binding is ours.
+        Some(b) if b.contains(&ours) => ok(hyprctl(&["keyword", "unbind", ",escape"])),
+        _ => false,
+    }
 }
 
 /// The monospace family of the desktop (what `omarchy-font-current` prints).
@@ -118,6 +153,14 @@ mod tests {
         );
         assert!(anim.contains("^(parachute-pill|parachute-aura|parachute-marks)$"));
         assert!(!anim.contains("blur"));
+    }
+
+    #[test]
+    fn a_plain_escape_binding_is_found_and_one_with_a_modifier_is_not() {
+        let with_mod = "bind\n\tmodmask: 64\n\tkey: ESCAPE\n\tdescription: System menu\n";
+        let plain = "bind\n\tmodmask: 0\n\tsubmap: \n\tkey: Escape\n\tdescription: Superwhisper: cancel\n";
+        assert!(!has_plain_escape(with_mod));
+        assert!(has_plain_escape(&format!("{with_mod}\n{plain}")));
     }
 
     #[test]
