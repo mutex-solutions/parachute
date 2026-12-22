@@ -1,0 +1,51 @@
+#!/bin/sh
+# Builds the Linux release tarball: dist/parachute-<version>-<arch>-linux.tar.gz
+#
+#   scripts/package-linux.sh                 cargo build --release, then package
+#   scripts/package-linux.sh --binary PATH   package a binary that is already built
+#   scripts/package-linux.sh --out DIR       write there instead of dist/
+#
+# The tarball unpacks to parachute-<version>-<arch>-linux/ with the binary,
+# install.sh, LICENSE, NOTICE, README.md and docs/omarchy.md. Used by
+# .github/workflows/release.yml and for local test releases (docs/releasing.md).
+set -eu
+ROOT="$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)"
+BINARY='' OUT="$ROOT/dist"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --binary) BINARY=$2; shift ;;
+    --out) OUT=$2; shift ;;
+    *) echo "usage: scripts/package-linux.sh [--binary PATH] [--out DIR]" >&2; exit 2 ;;
+  esac
+  shift
+done
+case "$(uname -m)" in
+  x86_64 | amd64) ARCH=x86_64 ;;
+  arm64 | aarch64) ARCH=aarch64 ;;
+  *) echo "package-linux.sh: unsupported architecture $(uname -m)" >&2; exit 1 ;;
+esac
+VERSION=$("$ROOT/scripts/version.sh")
+if [ -z "$BINARY" ]; then
+  (cd "$ROOT" && cargo build --release --locked -p parachute-agent)
+  BINARY=${CARGO_TARGET_DIR:-$ROOT/target}/release/parachute
+fi
+[ -x "$BINARY" ] || { echo "package-linux.sh: no binary at $BINARY" >&2; exit 1; }
+built=$("$BINARY" --version)
+[ "$built" = "parachute $VERSION" ] || {
+  echo "package-linux.sh: the binary says '$built', Cargo.toml says $VERSION" >&2; exit 1; }
+
+NAME=parachute-$VERSION-$ARCH-linux
+mkdir -p "$OUT"
+STAGE=$(mktemp -d "$OUT/.package.XXXXXX")
+trap 'rm -rf "$STAGE"' 0
+mkdir -p "$STAGE/$NAME/docs"
+cp "$BINARY" "$STAGE/$NAME/parachute"
+strip "$STAGE/$NAME/parachute" 2>/dev/null || true
+chmod 755 "$STAGE/$NAME/parachute"
+cp "$ROOT/install.sh" "$ROOT/LICENSE" "$ROOT/NOTICE" "$ROOT/README.md" "$STAGE/$NAME/"
+cp "$ROOT/docs/omarchy.md" "$STAGE/$NAME/docs/"
+chmod 755 "$STAGE/$NAME/install.sh"
+# Stable order, owner and dates, so the same source gives the same tarball.
+tar --sort=name --owner=0 --group=0 --numeric-owner --mtime='2026-01-01 00:00:00Z' \
+  -C "$STAGE" -cf - "$NAME" | gzip -n -9 > "$OUT/$NAME.tar.gz"
+echo "$OUT/$NAME.tar.gz"

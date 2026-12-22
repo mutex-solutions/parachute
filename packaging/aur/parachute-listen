@@ -1,0 +1,11 @@
+#!/bin/sh
+# Starts `parachute listen` with the settings in ~/.config/parachute/env, for key
+# bindings (a compositor starts commands without your shell's environment).
+env_file="${XDG_CONFIG_HOME:-$HOME/.config}/parachute/env"
+if [ -r "$env_file" ]; then
+    set -a
+    # shellcheck disable=SC1090 # the user's own settings file
+    . "$env_file"
+    set +a
+fi
+exec /usr/bin/parachute listen "$@"

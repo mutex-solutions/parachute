@@ -2,3 +2,5 @@
 *.apk
 *.keystore
 /android/build
+*.jks
+/dist
