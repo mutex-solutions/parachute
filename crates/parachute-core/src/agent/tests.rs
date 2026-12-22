@@ -394,3 +394,13 @@ fn verbose_runs_log_the_planner_reply() {
     let logged = lines.iter().find(|l| l.starts_with("--- turn 1 reply ---"));
     assert!(logged.is_some_and(|l| l.contains(KEY)), "{lines:?}");
 }
+
+#[test]
+fn only_a_goal_that_needs_a_file_skips_the_checker() {
+    let needs = |goal: &str| requires_file(&crate::Predicate::parse(goal).unwrap());
+    assert!(needs(r#"{"file":"~/notes.txt"}"#));
+    assert!(needs(r#"{"all":[{"window":"w"},{"file":"~/notes.txt"}]}"#));
+    assert!(!needs(r#"{"exists":{"role":"button","name":"file"}}"#));
+    assert!(!needs(r#"{"any":[{"file":"~/notes.txt"},{"window":"w"}]}"#));
+    assert!(!needs(r#"{"not":{"file":"~/notes.txt"}}"#));
+}

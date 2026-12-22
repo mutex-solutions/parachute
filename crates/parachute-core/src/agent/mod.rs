@@ -579,7 +579,8 @@ pub fn run_task<P: Platform + ?Sized>(
                         answer["program"]["goal"]
                     );
                     // A file that exists on disk is proof the view cannot show; accept it.
-                    let has_file = answer["program"]["goal"].to_string().contains("\"file\"")
+                    let has_file = crate::Predicate::parse(&answer["program"]["goal"].to_string())
+                        .is_ok_and(|goal| requires_file(&goal))
                         && !answer["program"]["steps"].to_string().contains("\"shell\"");
                     if has_file {
                         log("check (runtime): file goal held on disk");
@@ -620,6 +621,16 @@ pub fn run_task<P: Platform + ?Sized>(
         tin,
         tout,
     )
+}
+
+/// True if `goal` can only hold when a file exists: a `file` test, or an `all` with one in it.
+/// A node that is merely named "file", or a file as one choice of an `any`, is no such proof.
+fn requires_file(goal: &crate::Predicate) -> bool {
+    match goal {
+        crate::Predicate::File(_) => true,
+        crate::Predicate::All(ps) => ps.iter().any(requires_file),
+        _ => false,
+    }
 }
 
 /// Opens the connections of `model` and `decider` on a background thread and returns at once.
