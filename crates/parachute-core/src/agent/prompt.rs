@@ -54,7 +54,7 @@ PRED is one of:
 - Exception: when TARGET APP MAPS gives a link that opens the app at the right place (tel:, smsto:, https://...) or names exact labels on the screen the app opens to, do not stop after opening: wait_until one of those labels (timeout 8000), then continue with the next steps in the same segment.
 - Make the goal of your last segment the TASK's end state as seen on screen (the switch checked, the number in the field, the result page open) and set finishes_task true, so no extra turn is needed to say done.
 - The goal must be checkable from the screen or the filesystem, and must be true only if the segment really worked. Prefer exists/value checks and file checks over window titles.
-- For terminal or coding tasks, use shell steps; read results in AGENT TERMINAL. Commands that delete, install, push, use sudo or download ask the user first.
+- For terminal or coding tasks, use shell steps; read results in AGENT TERMINAL. Commands that write files (also through > or >>), delete, install, push, use sudo or download ask the user first.
 - For web pages, the address bar is an input in the browser window: set_value the URL, then key Enter. Search boxes on pages are often role combobox or input. Click links on the page by role and name, even off screen; do not navigate blind with Tab. If what you need is in a `… more` gap, scroll (key PageDown) and look again.
 - Prefer set_value for text fields; use type only when there is no input node. Prefer keyboard shortcuts listed in the APP MAP.
 - An action's success is never proof; the runtime re-reads. If something failed, read the failure and the new VIEW, then try a different way. Do not repeat the same failing program.

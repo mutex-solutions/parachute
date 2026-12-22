@@ -1,0 +1,21 @@
+post_install() {
+  udevadm control --reload-rules 2>/dev/null || true
+  modprobe uinput 2>/dev/null || true
+  udevadm trigger /dev/uinput 2>/dev/null || true
+  cat <<'MSG'
+==> Parachute is installed. To finish:
+    1. Keys on Hyprland go through /dev/uinput. Join the group, then log out and in:
+         sudo usermod -aG input "$USER"
+    2. Put your model key in ~/.config/parachute/env (plain NAME=value lines, chmod 600):
+         PARACHUTE_API=anthropic
+         PARACHUTE_API_KEY=...
+         PARACHUTE_MODEL=...
+    3. Check the setup:   parachute doctor
+       Watch it work:     parachute demo
+    Voice key bindings for Omarchy and Hyprland: /usr/share/doc/parachute-bin/omarchy.md
+MSG
+}
+
+post_upgrade() {
+  udevadm control --reload-rules 2>/dev/null || true
+}

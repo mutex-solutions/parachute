@@ -96,9 +96,33 @@ pub struct Turn {
     pub actions: Vec<String>,
 }
 
+/// How a run ended, so a front end can show and say the right thing without reading `summary`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum End {
+    /// The task is done and a check confirmed it (the only end with `ok` true).
+    Done,
+    /// The planner said done, but no checker could confirm it. The task may well be complete.
+    Unverified,
+    /// The user did not approve a risky step (or nobody could be asked).
+    Refused,
+    /// The user pressed Stop.
+    Stopped,
+    /// The planner answered `fail`: impossible, unsafe, or it needs something from the user.
+    GaveUp,
+    /// Three segments in a row were invalid or failed.
+    Failed,
+    /// The model could not be reached or answered with an error.
+    ModelError,
+    /// The turn limit was reached.
+    OutOfTurns,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Outcome {
     pub ok: bool,
+    /// Why the run ended; `ok` is true only for [`End::Done`].
+    pub end: End,
     pub summary: String,
     pub verdict: Option<Verdict>,
     pub turns: Vec<Turn>,
@@ -112,6 +136,34 @@ pub struct Outcome {
     pub model_first_text_ms: Vec<u64>,
     /// Where the time went, in milliseconds.
     pub timing: Timing,
+}
+
+impl Outcome {
+    /// One or two plain sentences for the person who asked, to show or to speak. The `summary`
+    /// of a run that went wrong is written for logs ("three failed segments in a row",
+    /// "model error: HTTP 401: {...}"); this says what happened and what to do next instead.
+    pub fn user_text(&self) -> String {
+        let said = self.summary.trim();
+        match self.end {
+            End::Done if said.is_empty() => "Done.".into(),
+            End::Done => said.to_string(),
+            End::Unverified => format!("I think this is done, but I could not confirm it. {said}"),
+            End::Refused => "I stopped before a step that needs your OK.".into(),
+            End::Stopped => "Stopped.".into(),
+            End::GaveUp => format!("I can't do that. {said}"),
+            End::Failed => "I got stuck: the app did not react the way I expected.".into(),
+            End::ModelError if said.contains("HTTP 401") || said.contains("HTTP 403") => {
+                "The model refused my key. Check the model settings.".into()
+            }
+            End::ModelError if said.contains("HTTP 429") => {
+                "The model is busy right now. Try again in a moment.".into()
+            }
+            End::ModelError => {
+                "I could not reach the model. Check the connection and the model settings.".into()
+            }
+            End::OutOfTurns => "I ran out of steps before finishing.".into(),
+        }
+    }
 }
 
 /// Wall time per phase. `harness_ms` is everything that is not a model or checker call.
@@ -187,6 +239,8 @@ pub fn run_task<P: Platform + ?Sized>(
     let mut turns = Vec::new();
     let (mut calls, mut tin, mut tout) = (0u32, 0u64, 0u64);
     let mut failures_in_a_row = 0;
+    // The view and steps of the last segment that ran, to notice a plan that goes in circles.
+    let mut last_plan: Option<(String, Vec<crate::Step>)> = None;
     // Evidence for an early "is it done?" after a segment that held but did not claim to finish.
     let mut ask_early: Option<String> = None;
     let call_ms: RefCell<Vec<u64>> = RefCell::new(Vec::new());
@@ -194,8 +248,9 @@ pub fn run_task<P: Platform + ?Sized>(
     let first_action: std::cell::Cell<Option<Instant>> = std::cell::Cell::new(None);
     let first_action_ms = |at: Option<Instant>| at.map_or(0, |a| a.duration_since(start).as_millis() as u64);
     let finish =
-        |ok: bool, summary: String, verdict: Option<Verdict>, turns: Vec<Turn>, calls, tin, tout| Outcome {
-            ok,
+        |end: End, summary: String, verdict: Option<Verdict>, turns: Vec<Turn>, calls, tin, tout| Outcome {
+            ok: end == End::Done,
+            end,
             summary,
             verdict,
             turns,
@@ -217,7 +272,7 @@ pub fn run_task<P: Platform + ?Sized>(
     for turn in 0..opts.max_turns {
         if opts.cancelled() {
             log(STOPPED);
-            return finish(false, STOPPED.into(), None, turns, calls, tin, tout);
+            return finish(End::Stopped, STOPPED.into(), None, turns, calls, tin, tout);
         }
         let (view_text, app) = observe(platform, opts.view_limit);
         let map = app.as_deref().and_then(maps::for_app).unwrap_or_default();
@@ -266,12 +321,12 @@ pub fn run_task<P: Platform + ?Sized>(
         let reply = match streamed {
             _ if opts.cancelled() => {
                 log(STOPPED);
-                return finish(false, STOPPED.into(), None, turns, calls, tin, tout);
+                return finish(End::Stopped, STOPPED.into(), None, turns, calls, tin, tout);
             }
             Ok(r) => r,
             Err(e) if live.ran.is_empty() && live.stop.is_none() => {
                 return finish(
-                    false,
+                    End::ModelError,
                     format!("model error: {e:#}"),
                     None,
                     turns,
@@ -302,6 +357,9 @@ pub fn run_task<P: Platform + ?Sized>(
         tin += reply.input_tokens;
         tout += reply.output_tokens;
         let streamed_steps = live.ran.len();
+        if opts.verbose {
+            log(&format!("--- turn {} reply ---\n{}", turn + 1, reply.text.trim()));
+        }
         let answer = extract_json(&reply.text);
         // The early check is due before anything of this reply runs, including a "done".
         let wants_gate = live.gate.is_some()
@@ -328,7 +386,15 @@ pub fn run_task<P: Platform + ?Sized>(
                         "nothing of the planner's next reply ran"
                     }
                 ));
-                return finish(true, summary, Some(Verdict::Confirmed), turns, calls, tin, tout);
+                return finish(
+                    End::Done,
+                    summary,
+                    Some(Verdict::Confirmed),
+                    turns,
+                    calls,
+                    tin,
+                    tout,
+                );
             }
         } else if live.gate.is_some() {
             log("early check not used (the reply had no program)");
@@ -363,7 +429,11 @@ pub fn run_task<P: Platform + ?Sized>(
                     continue;
                 }
                 return finish(
-                    v == Verdict::Confirmed,
+                    if v == Verdict::Confirmed {
+                        End::Done
+                    } else {
+                        End::Unverified
+                    },
                     done.to_string(),
                     Some(v),
                     turns,
@@ -374,7 +444,7 @@ pub fn run_task<P: Platform + ?Sized>(
             }
             if let Some(why) = answer["fail"].as_str() {
                 log(&format!("model gives up: {why}"));
-                return finish(false, why.to_string(), None, turns, calls, tin, tout);
+                return finish(End::GaveUp, why.to_string(), None, turns, calls, tin, tout);
             }
         }
         let answer = answer.unwrap_or_default();
@@ -412,7 +482,7 @@ pub fn run_task<P: Platform + ?Sized>(
                 failures_in_a_row += 1;
                 if failures_in_a_row >= 3 {
                     return finish(
-                        false,
+                        End::Failed,
                         "three invalid or failed segments in a row".into(),
                         None,
                         turns,
@@ -495,13 +565,13 @@ pub fn run_task<P: Platform + ?Sized>(
         });
         if opts.cancelled() {
             log(STOPPED);
-            return finish(false, STOPPED.into(), None, turns, calls, tin, tout);
+            return finish(End::Stopped, STOPPED.into(), None, turns, calls, tin, tout);
         }
         if !refused.is_empty() {
             let what = refused.join(", ");
             log(&format!("stopped: the user did not approve {what}"));
             return finish(
-                false,
+                End::Refused,
                 format!("stopped before a risky action the user did not approve: {what}"),
                 None,
                 turns,
@@ -522,7 +592,30 @@ pub fn run_task<P: Platform + ?Sized>(
             format!(" [{}]", did.join("; "))
         };
         history.push(format!("turn {}: {note}{did} -> {result_text}", turn + 1));
+        // The same steps on the same screen as last turn: they changed nothing then, and will not now.
+        let plan = program.as_ref().map(|p| (view_text.clone(), p.steps().to_vec()));
+        let circling = plan.is_some() && plan == last_plan;
+        last_plan = plan;
         match result {
+            Ok(_) if circling => {
+                failures_in_a_row += 1;
+                log("  no progress: the same steps ran on an unchanged screen");
+                if failures_in_a_row >= 3 {
+                    return finish(
+                        End::Failed,
+                        "no progress: the same steps on an unchanged screen, three times".into(),
+                        None,
+                        turns,
+                        calls,
+                        tin,
+                        tout,
+                    );
+                }
+                history.push(format!(
+                    "turn {}: you sent the same program for the same VIEW as the turn before, and the screen did not change. Do something different, or answer done or fail.",
+                    turn + 1
+                ));
+            }
             Ok(_) => {
                 failures_in_a_row = 0;
                 if !finishes && opts.early_check && opts.mode == Mode::Segments {
@@ -539,17 +632,18 @@ pub fn run_task<P: Platform + ?Sized>(
                         answer["program"]["goal"]
                     );
                     // A file that exists on disk is proof the view cannot show; accept it.
-                    let has_file = answer["program"]["goal"].to_string().contains("\"file\"")
+                    let has_file = crate::Predicate::parse(&answer["program"]["goal"].to_string())
+                        .is_ok_and(|goal| requires_file(&goal))
                         && !answer["program"]["steps"].to_string().contains("\"shell\"");
                     if has_file {
                         log("check (runtime): file goal held on disk");
-                        return finish(true, note, Some(Verdict::Confirmed), turns, calls, tin, tout);
+                        return finish(End::Done, note, Some(Verdict::Confirmed), turns, calls, tin, tout);
                     }
                     let (v, why) = verify(platform, decider, &evidence, opts, log);
                     match v {
-                        Verdict::Confirmed => return finish(true, note, Some(v), turns, calls, tin, tout),
+                        Verdict::Confirmed => return finish(End::Done, note, Some(v), turns, calls, tin, tout),
                         Verdict::Uncertain if decider.name() == "offline" => {
-                            return finish(true, format!("{note} (goal held; no independent checker)"), Some(v), turns, calls, tin, tout)
+                            return finish(End::Done, format!("{note} (goal held; no independent checker)"), Some(v), turns, calls, tin, tout)
                         }
                         _ => history.push(format!("turn {}: checker after the final segment: {why}. If the task is really complete answer done; otherwise continue.", turn + 1)),
                     }
@@ -559,7 +653,7 @@ pub fn run_task<P: Platform + ?Sized>(
                 failures_in_a_row += 1;
                 if failures_in_a_row >= 3 {
                     return finish(
-                        false,
+                        End::Failed,
                         "three failed segments in a row".into(),
                         None,
                         turns,
@@ -572,7 +666,7 @@ pub fn run_task<P: Platform + ?Sized>(
         }
     }
     finish(
-        false,
+        End::OutOfTurns,
         format!("not done after {} turns", opts.max_turns),
         None,
         turns,
@@ -580,6 +674,16 @@ pub fn run_task<P: Platform + ?Sized>(
         tin,
         tout,
     )
+}
+
+/// True if `goal` can only hold when a file exists: a `file` test, or an `all` with one in it.
+/// A node that is merely named "file", or a file as one choice of an `any`, is no such proof.
+fn requires_file(goal: &crate::Predicate) -> bool {
+    match goal {
+        crate::Predicate::File(_) => true,
+        crate::Predicate::All(ps) => ps.iter().any(requires_file),
+        _ => false,
+    }
 }
 
 /// Opens the connections of `model` and `decider` on a background thread and returns at once.

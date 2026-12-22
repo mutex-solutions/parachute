@@ -4,8 +4,12 @@ use parachute_core::{Backend, view};
 use parachute_linux::LinuxBackend;
 use std::time::Instant;
 
+mod demo;
+mod doctor;
+mod envfile;
 mod listen;
 mod mcp;
+mod report;
 
 #[derive(Parser)]
 #[command(
@@ -120,6 +124,24 @@ enum Cmd {
         #[arg(long, value_name = "FILE")]
         save_audio: Option<std::path::PathBuf>,
     },
+    /// Check this desktop: accessibility, keyboard, tmux, browser, microphone, model and
+    /// speech settings. Calls no model. Exits non-zero when a check fails
+    Doctor {
+        /// Print the checks as JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Run fixed programs with no model, to prove that reading and acting work here.
+    /// It only touches windows it opens itself
+    #[command(alias = "selftest")]
+    Demo {
+        /// Print the steps as JSON
+        #[arg(long)]
+        json: bool,
+        /// Leave a step out (repeat for more)
+        #[arg(long, value_enum)]
+        skip: Vec<demo::Step>,
+    },
     /// Serve Parachute's tools to other agents over MCP (stdio)
     Mcp {
         /// Approve risky actions (buy, send, delete...) without asking; otherwise they are refused
@@ -129,7 +151,17 @@ enum Cmd {
 }
 
 fn main() -> Result<()> {
+    // Settings from ~/.config/parachute/env, unless the environment already has them.
+    envfile::load();
     let cli = Cli::parse();
+    match &cli.cmd {
+        Cmd::Doctor { .. } | Cmd::Demo { .. } if cli.platform == Target::Android => {
+            anyhow::bail!("doctor and demo check the Linux desktop; the Android app has its own self-test");
+        }
+        Cmd::Doctor { json } => std::process::exit(doctor::run(*json)),
+        Cmd::Demo { json, skip } => std::process::exit(demo::run(*json, skip)),
+        _ => {}
+    }
     if let Cmd::Mcp { yes } = cli.cmd {
         return mcp::serve(cli.platform, cli.serial, yes);
     }
@@ -256,7 +288,9 @@ fn main() -> Result<()> {
         }
         Cmd::Terminal => parachute_linux::terminal::show()?,
         Cmd::Windows => print!("{}", mcp::linux_windows()?),
-        Cmd::Mcp { .. } | Cmd::Listen { .. } => unreachable!("handled above"),
+        Cmd::Mcp { .. } | Cmd::Listen { .. } | Cmd::Doctor { .. } | Cmd::Demo { .. } => {
+            unreachable!("handled above")
+        }
     }
     Ok(())
 }
@@ -464,7 +498,9 @@ fn android(cmd: Cmd, serial: Option<&str>) -> Result<()> {
         }
         Cmd::Windows => print!("{}", mcp::android_apps(&b)),
         Cmd::Terminal => anyhow::bail!("there is no agent terminal on Android"),
-        Cmd::Mcp { .. } | Cmd::Listen { .. } => unreachable!("handled in main"),
+        Cmd::Mcp { .. } | Cmd::Listen { .. } | Cmd::Doctor { .. } | Cmd::Demo { .. } => {
+            unreachable!("handled in main")
+        }
     }
     Ok(())
 }
