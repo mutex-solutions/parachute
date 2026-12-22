@@ -86,7 +86,12 @@ pub struct Content {
     pub keycap: String,
     /// A small dot on the mark: the microphone is live.
     pub live_dot: bool,
+    /// A long result or error: the words go under the header as a card without buttons.
+    pub card: bool,
 }
+
+/// Results up to this many characters stay on the pill's one line.
+const ONE_LINE: usize = 58;
 
 /// The verb of a risky action, for buttons that say what they do ("Send" / "Don't send").
 pub fn verb_of(what: &str) -> &'static str {
@@ -150,6 +155,7 @@ impl Content {
             below: String::new(),
             keycap: String::new(),
             live_dot: false,
+            card: false,
         };
         match m.phase {
             Phase::Hidden | Phase::Dismissing | Phase::Opening => c.end = End::None,
@@ -226,17 +232,43 @@ impl Content {
             }
             Phase::Error => {
                 c.glyph = Glyph::Bang;
-                c.title = shorten(&first_upper(&m.error), 60);
+                let text = first_upper(&m.error);
+                if text.chars().count() > ONE_LINE {
+                    c.title = "That did not work".into();
+                    c.body = shorten(&text, 400);
+                    c.card = true;
+                } else {
+                    c.title = text;
+                }
             }
             Phase::Done => {
                 c.glyph = if m.result_ok { Glyph::Check } else { Glyph::Canopy };
-                c.title = shorten(&first_upper(&m.result), 60);
-                if m.result.is_empty() {
+                let text = first_upper(&m.result);
+                if text.is_empty() {
                     c.title = "Done".into();
+                } else if text.chars().count() > ONE_LINE {
+                    // A long answer is read, not skimmed: give it lines.
+                    c.title = if m.result_ok { "Done" } else { "Stopped" }.into();
+                    c.body = shorten(&text, 400);
+                    c.card = true;
+                } else {
+                    c.title = text;
                 }
             }
         }
         c
+    }
+}
+
+impl Content {
+    /// Two rows: a card with a body under the header.
+    pub fn expanded(&self) -> bool {
+        self.phase.expanded() || self.card
+    }
+
+    /// How many lines the body may take.
+    pub fn body_lines(&self) -> usize {
+        if self.card { 6 } else { 3 }
     }
 }
 
@@ -321,31 +353,32 @@ pub fn layout(c: &Content, m: &mut dyn Measure) -> Layout {
         Phase::Listening => 228.0,
         Phase::PlanCheck | Phase::Approval => EXPANDED_W,
         Phase::Working if c.end == End::Stop => EXPANDED_W,
+        _ if c.card => EXPANDED_W,
         _ => (TEXT_X + l.title_w + l.detail_w + right.max(14.0)).clamp(MIN_FIT, MAX_FIT),
     };
     l.text_w = (l.w - TEXT_X - right.max(14.0)).max(0.0);
-    if c.phase.expanded() {
+    if c.expanded() {
         let inner = l.w - 32.0;
-        let (pad, size) = if c.body_in_well {
-            (10.0, TEXT_SIZE)
-        } else {
-            (0.0, TEXT_SIZE)
-        };
-        let text_h = m.wrapped_height(&c.body, size, inner - 2.0 * pad, 3);
+        let pad = if c.body_in_well { 10.0 } else { 0.0 };
+        let text_h = m.wrapped_height(&c.body, TEXT_SIZE, inner - 2.0 * pad, c.body_lines());
         l.body = Rect::new(16.0 + pad, H + 4.0 + pad, inner - 2.0 * pad, text_h);
         l.well = if c.body_in_well {
             Rect::new(16.0, H + 4.0, inner, text_h + 2.0 * pad)
         } else {
             Rect::default()
         };
-        let by = H + 4.0 + text_h + 2.0 * pad + 12.0;
-        let pw = m.width(&c.primary, TEXT_SIZE, true) + 32.0;
-        let sw = m.width(&c.secondary, TEXT_SIZE, true) + 32.0;
-        l.primary = (16.0 + pw, by, pw);
-        l.secondary = (16.0 + pw + 8.0 + sw, by, sw);
-        l.hint_y = by + BUTTON_H / 2.0;
-        l.h = by + BUTTON_H + 14.0;
         l.radius = 22.0;
+        if c.card {
+            l.h = H + 4.0 + text_h + 16.0;
+        } else {
+            let by = H + 4.0 + text_h + 2.0 * pad + 12.0;
+            let pw = m.width(&c.primary, TEXT_SIZE, true) + 32.0;
+            let sw = m.width(&c.secondary, TEXT_SIZE, true) + 32.0;
+            l.primary = (16.0 + pw, by, pw);
+            l.secondary = (16.0 + pw + 8.0 + sw, by, sw);
+            l.hint_y = by + BUTTON_H / 2.0;
+            l.h = by + BUTTON_H + 14.0;
+        }
     }
     l
 }
@@ -493,6 +526,29 @@ pub(crate) mod tests {
         assert!(l.text_w < l.title_w + l.detail_w);
         let right = 12.0 + l.meta_w + l.key_w + 4.0 + 8.0 + 28.0 + 6.0;
         assert!((TEXT_X + l.text_w + right - l.w).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_long_result_gets_a_card_and_a_short_one_stays_on_the_pill() {
+        let done = |summary: &str| {
+            model(&[UiEvent::Done {
+                ok: true,
+                summary: summary.into(),
+                ms: 1,
+            }])
+        };
+        let c = Content::of(&done("Documents is open."), 1.0);
+        assert!(!c.card && c.title == "Documents is open.");
+        assert_eq!(layout(&c, &mut Mono).h, H);
+        let long = "Opened LibreOffice Writer, typed the sentence and checked that the document holds exactly one match.";
+        let c = Content::of(&done(long), 1.0);
+        assert!(c.card && c.title == "Done" && c.body == long);
+        let l = layout(&c, &mut Mono);
+        assert_eq!(l.w, EXPANDED_W);
+        assert!(l.h > H + 30.0 && l.h < 160.0, "{}", l.h);
+        // A card has no buttons to hit.
+        let d = Drawn::centred(l.w, l.h, 0.0);
+        assert!(controls(&c, &l, &d).iter().all(|(k, _)| *k == Control::End));
     }
 
     #[test]

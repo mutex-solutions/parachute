@@ -460,13 +460,8 @@ impl Painter {
             );
             let detail = (!c.detail.is_empty())
                 .then(|| fonts.mask(&format!(" · {}", c.detail), TEXT_SIZE * s, false, None, 1));
-            let dw = detail.as_ref().map_or(0.0, |m| m.w as f32);
-            // When both do not fit, the title keeps at least 60 % of the room.
-            let title_room = if title.w as f32 + dw > room {
-                (room - dw).max(room * 0.6)
-            } else {
-                room
-            };
+            // The headline comes first; the detail takes what is left, or leaves.
+            let title_room = room;
             let fade = 18.0 * s;
             blit(
                 px,
@@ -479,7 +474,7 @@ impl Painter {
                 fade,
             );
             x += (title.w as f32).min(title_room);
-            if let Some(m) = detail {
+            if let Some(m) = detail.filter(|_| text_right - x > 56.0 * s) {
                 blit(px, &m, x, cy - m.h as f32 / 2.0, on, 0.86 * a, text_right, fade);
             }
         }
@@ -590,7 +585,7 @@ impl Painter {
         }
 
         // Expanded: body text (in a well for approvals), hint and buttons.
-        if c.phase.expanded() && d.h > H + 30.0 {
+        if c.expanded() && d.h > H + 16.0 {
             // Fade the body in as the pill opens.
             let open = ((d.h - H) / (l.h - H).max(1.0)).clamp(0.0, 1.0);
             let a = a * open * open;
@@ -603,7 +598,7 @@ impl Painter {
                     0.07 * a,
                 );
             }
-            let m = fonts.mask(&c.body, TEXT_SIZE * s, false, Some(l.body.w * s), 3);
+            let m = fonts.mask(&c.body, TEXT_SIZE * s, false, Some(l.body.w * s), c.body_lines());
             blit(
                 px,
                 &m,
@@ -642,8 +637,10 @@ impl Painter {
                     0.0,
                 );
             };
-            button(px, fonts, l.primary, &c.primary, Control::Primary);
-            button(px, fonts, l.secondary, &c.secondary, Control::Secondary);
+            if c.phase.expanded() {
+                button(px, fonts, l.primary, &c.primary, Control::Primary);
+                button(px, fonts, l.secondary, &c.secondary, Control::Secondary);
+            }
             if !c.hint.is_empty() {
                 let m = fonts.mask(&c.hint, META_SIZE * s, false, None, 1);
                 let clip = right - (l.secondary.0 + 10.0) * s;
@@ -653,7 +650,7 @@ impl Painter {
                     left + 16.0 * s,
                     top + l.hint_y * s - m.h as f32 / 2.0,
                     on,
-                    0.52 * a,
+                    0.76 * a,
                     clip,
                     14.0 * s,
                 );
