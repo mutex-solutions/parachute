@@ -374,7 +374,7 @@ fn build(
     sidebar.append(&nav_scroll);
     let foot = gtk::Label::builder()
         .label(format!(
-            "v{} · config.toml\nsaved on every change\nused the next time it starts",
+            "v{} · saved as you change\nused the next time it starts",
             env!("CARGO_PKG_VERSION")
         ))
         .xalign(0.0)
