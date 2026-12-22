@@ -68,6 +68,13 @@ pub fn risky_label(ui: &Ui, effect: &Effect) -> Option<String> {
         }
         Effect::Key { chord, .. } if chord.eq_ignore_ascii_case("Shift+Delete") => "permanent delete".into(),
         Effect::Shell(cmd) => return risky_shell(cmd).then(|| format!("run `{cmd}`")),
+        // A line break in typed text presses Enter in the middle of it.
+        Effect::Type { text, .. } if text.contains(['\n', '\r']) && sends_on_enter(ui) => {
+            return Some(format!(
+                "type text with a line break in {} (may send a message)",
+                ui.app.as_deref().unwrap_or("a chat app")
+            ));
+        }
         Effect::Key { chord, .. } if is_enter(chord) && sends_on_enter(ui) => {
             return Some(format!(
                 "press {chord} in {} (may send a message)",
@@ -357,6 +364,13 @@ mod tests {
         assert!(risky_label(&chat, &key("Ctrl+Enter")).is_some());
         assert!(risky_label(&chat, &key("Tab")).is_none());
         assert!(risky_label(&browser, &key("Enter")).is_none());
+        let typed = |t: &str| Effect::Type {
+            window: "w".into(),
+            text: t.into(),
+        };
+        assert!(risky_label(&chat, &typed("on my way\n")).is_some());
+        assert!(risky_label(&chat, &typed("on my way")).is_none());
+        assert!(risky_label(&browser, &typed("a\nb")).is_none());
     }
 
     #[test]
