@@ -37,14 +37,24 @@ impl Paths {
     }
 
     /// From the environment: `PARACHUTE_CONFIG_DIR`, else `XDG_CONFIG_HOME/parachute`,
-    /// else `~/.config/parachute`.
+    /// else `~/.config/parachute`. `PARACHUTE_ENV_FILE` names another legacy env file; set to
+    /// nothing, none is read.
     pub fn discover() -> Self {
         let var = |n: &str| std::env::var_os(n).filter(|v| !v.is_empty()).map(PathBuf::from);
         let dir = var("PARACHUTE_CONFIG_DIR")
             .or_else(|| var("XDG_CONFIG_HOME").map(|d| d.join("parachute")))
             .or_else(|| var("HOME").map(|h| h.join(".config/parachute")))
             .unwrap_or_else(|| PathBuf::from(".config/parachute"));
-        Self::in_dir(dir)
+        let mut paths = Self::in_dir(dir);
+        if let Some(file) = std::env::var_os("PARACHUTE_ENV_FILE") {
+            paths.legacy_env = PathBuf::from(file);
+        }
+        paths
+    }
+
+    /// Where `parachute config migrate --retire` leaves the legacy env file.
+    pub fn retired_env(&self) -> PathBuf {
+        self.legacy_env.with_extension("migrated")
     }
 }
 
@@ -242,14 +252,20 @@ impl Config {
             self.check_item(&format!("secrets.{name}"), value, &mut out);
         }
         #[cfg(unix)]
-        if let Ok(meta) = std::fs::metadata(&self.paths.secrets) {
+        for file in [
+            &self.paths.secrets,
+            &self.paths.legacy_env,
+            &self.paths.retired_env(),
+        ] {
             use std::os::unix::fs::PermissionsExt;
+            let Ok(meta) = std::fs::metadata(file) else {
+                continue;
+            };
             let mode = meta.permissions().mode() & 0o777;
-            if mode & 0o077 != 0 {
+            if meta.is_file() && mode & 0o077 != 0 {
                 out.push(format!(
-                    "{} is readable by others (mode {mode:o}); run: chmod 600 {}",
-                    self.paths.secrets.display(),
-                    self.paths.secrets.display()
+                    "{0} is readable by others (mode {mode:o}); run: chmod 600 {0}",
+                    file.display()
                 ));
             }
         }
@@ -304,9 +320,40 @@ impl Config {
         out.into_iter().collect()
     }
 
+    /// The value a run started now would see in the variable `name`: from the user's
+    /// environment, else from the files. What the files said when this process started does
+    /// not count, so the Settings window sees its own edits.
+    pub fn var(&self, name: &str) -> Option<String> {
+        if env_overrides(name) {
+            return std::env::var(name).ok();
+        }
+        self.env_pairs()
+            .into_iter()
+            .find_map(|(n, v)| (n == name).then_some(v))
+    }
+
     /// True when the legacy env file has settings (so `parachute config migrate` has work).
     pub fn has_legacy(&self) -> bool {
         !self.legacy.is_empty()
+    }
+
+    /// How many variables the legacy env file sets.
+    pub fn legacy_count(&self) -> usize {
+        self.legacy.len()
+    }
+
+    /// Rename the legacy env file to `env.migrated`, readable only by the user: the keys are
+    /// still in it. Returns the new path.
+    pub fn retire_legacy(&self) -> Result<PathBuf> {
+        let (from, to) = (&self.paths.legacy_env, self.paths.retired_env());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(from, std::fs::Permissions::from_mode(0o600))
+                .with_context(|| format!("cannot make {} private", from.display()))?;
+        }
+        std::fs::rename(from, &to).with_context(|| format!("cannot rename {}", from.display()))?;
+        Ok(to)
     }
 
     /// Copy the legacy env file's settings into `config.toml` and `secrets.toml` (keys the
@@ -349,10 +396,44 @@ pub fn env_overrides(name: &str) -> bool {
     std::env::var_os(name).is_some_and(|v| !v.is_empty()) && !from_files().iter().any(|n| n == name)
 }
 
-fn from_files() -> Vec<String> {
+/// The names noted in [`FROM_FILES_VAR`].
+pub fn from_files() -> Vec<String> {
     std::env::var(FROM_FILES_VAR)
-        .map(|v| v.split(',').map(str::to_string).collect())
+        .map(|v| {
+            v.split(',')
+                .filter(|n| !n.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
         .unwrap_or_default()
+}
+
+/// A command for a program that has no use for Parachute's keys (an editor, an app, a shell):
+/// it does not inherit the ones that came from the settings files. Keys the user exported
+/// are the user's environment and stay.
+pub fn command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
+    let mut cmd = std::process::Command::new(program);
+    let (keys, rest): (Vec<_>, Vec<_>) = from_files().into_iter().partition(|n| holds_key(n));
+    for name in &keys {
+        cmd.env_remove(name);
+    }
+    // A key exported in there later is the user's own.
+    cmd.env(FROM_FILES_VAR, rest.join(","));
+    cmd
+}
+
+/// True for the variable of a secret setting, and for one Parachute does not define (from the
+/// legacy env file) that is named like a credential.
+fn holds_key(name: &str) -> bool {
+    match schema::KEYS.iter().find(|k| k.env == Some(name)) {
+        Some(key) => key.is_secret(),
+        None => {
+            let name = name.to_ascii_uppercase();
+            ["KEY", "TOKEN", "SECRET", "PASS", "AUTH"]
+                .iter()
+                .any(|w| name.contains(w))
+        }
+    }
 }
 
 /// The starting `config.toml`: every key commented out with its meaning, so the file
@@ -618,6 +699,17 @@ mod tests {
         assert!(c.env_pairs().iter().any(|(k, _)| k == "TYPESAFE_API_KEY"));
         c.set("checker.jev", "false").unwrap();
         assert!(!c.env_pairs().iter().any(|(k, _)| k == "TYPESAFE_API_KEY"));
+        assert!(c.env_pairs().contains(&("PARACHUTE_JEV".into(), "0".into())));
+    }
+
+    #[test]
+    fn knows_which_variables_hold_keys() {
+        for name in ["PARACHUTE_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY"] {
+            assert!(holds_key(name), "{name}");
+        }
+        for name in ["PARACHUTE_MODEL", "PARACHUTE_API", "FOO"] {
+            assert!(!holds_key(name), "{name}");
+        }
     }
 
     #[test]

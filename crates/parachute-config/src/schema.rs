@@ -210,7 +210,7 @@ pub const KEYS: &[Key] = &[
         "auto",
         Some("PARACHUTE_API"),
         "API style",
-        "Which API the endpoint speaks. `openai` covers every OpenAI-compatible server (OpenRouter, Ollama, llama.cpp, vLLM, LiteLLM). `auto` picks from the keys that are set.",
+        "Which API the endpoint speaks. `openai` covers every OpenAI-compatible server (OpenRouter, Ollama, llama.cpp, vLLM, LiteLLM). `auto` goes by the endpoint and the key, and asks you to choose when they do not say whose key it is.",
         "openai",
     ),
     k(
@@ -290,9 +290,9 @@ pub const KEYS: &[Key] = &[
         "checker.jev",
         Kind::Bool,
         "true",
-        None,
+        Some("PARACHUTE_JEV"),
         "Use TypeSafe Jev",
-        "Ask TypeSafe Jev first when `secrets.typesafe_api_key` is set. Off: the key is not passed on, so only the check model decides.",
+        "Ask TypeSafe Jev first when `secrets.typesafe_api_key` is set. Off: Jev is never asked, wherever its key is set; only the check model decides.",
         "true",
     ),
     k(
