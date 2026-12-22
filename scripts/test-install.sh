@@ -43,11 +43,24 @@ else
 fi
 pass "fresh install (Settings window in the tarball: $HAS_SETTINGS)"
 
+# The tarball carries the licence notices of the crates compiled into the binaries.
+for f in "$WORK"/release/parachute-*-linux.tar.gz; do
+  tar -xOzf "$f" --wildcards '*/THIRD-PARTY-LICENSES' > "$WORK/notices" 2>/dev/null || fail "no THIRD-PARTY-LICENSES in $(basename "$f")"
+  for crate in rustls ureq zbus cosmic-text tiny-skia smithay-client-toolkit evdev; do
+    grep -q "^  - $crate [0-9]" "$WORK/notices" || fail "THIRD-PARTY-LICENSES does not name $crate"
+  done
+  if tar -tzf "$f" | grep -q '/parachute-settings$'; then
+    grep -q '^  - gtk4 [0-9]' "$WORK/notices" || fail "THIRD-PARTY-LICENSES does not name gtk4"
+  fi
+  grep -q 'Permission is hereby granted' "$WORK/notices" || fail "THIRD-PARTY-LICENSES has no licence texts"
+done
+pass "third-party notices in the tarball"
+
 # 2. The settings file is read, and the environment wins over it.
 printf 'PARACHUTE_API=openai\nPARACHUTE_API_KEY=from-file\nPARACHUTE_MODEL=file-model\nPARACHUTE_BASE_URL=http://127.0.0.1:9\n' >> "$ENV"
 run "$BIN/parachute" doctor > "$WORK/doctor" 2>&1 || true
-grep -q 'file-model, openai API at 127.0.0.1:9' "$WORK/doctor" || { cat "$WORK/doctor"; fail "doctor did not read the settings file"; }
-run env PARACHUTE_MODEL=env-model "$BIN/parachute" doctor 2>&1 | grep -q 'env-model, openai' || fail "the environment did not win"
+grep -q 'file-model, OpenAI API' "$WORK/doctor" || { cat "$WORK/doctor"; fail "doctor did not read the settings file"; }
+run env PARACHUTE_MODEL=env-model "$BIN/parachute" doctor 2>&1 | grep -q 'env-model, OpenAI' || fail "the environment did not win"
 grep -q 'from-file' "$WORK/doctor" && fail "doctor printed the key"
 pass "settings file"
 
@@ -131,4 +144,35 @@ grep -q 'log out and in again' "$WORK/log10" || fail "no hint to log in again"
 grep -q '^udev_rule=1$' "$WORK/home/.local/state/parachute/install.state" || fail "the udev rule was not remembered for uninstall"
 run env PATH="$WORK/fakebin:$PATH" sh "$ROOT/install.sh" --no-packages --no-bindings < /dev/null > "$WORK/log11" 2>&1 || true
 pass "uinput setup asks for the right root commands"
+
+# 10. It says what group input really gives, before it asks.
+warned() { # warned log: the warning is there, and comes before the question
+  awk '/can read every keyboard/ { seen = 1 } /yes \(--yes\)$/ && /uinput now|to group/ { exit !seen } END { exit !seen }' "$1"
+}
+warned "$WORK/log10" || { cat "$WORK/log10"; fail "no word that group input can read every keyboard"; }
+grep -q 'can read every keyboard' "$ROOT/packaging/aur/parachute-bin.install" || fail "the AUR package does not say it either"
+pass "says that group input can read every keyboard"
+
+# 11. A download that stops half-way (curl | sh) does nothing at all, wherever it stops.
+size=$(wc -c < "$ROOT/install.sh")
+start=$(grep -b '^main() {$' "$ROOT/install.sh" | cut -d: -f1)
+[ -n "$start" ] || start=$size
+end=$((size - $(tail -n 1 "$ROOT/install.sh" | wc -c))) # where the call of main starts
+cut_at() { # cut_at shell bytes
+  rm -rf "$WORK/cut"; mkdir "$WORK/cut"
+  code=0
+  head -c "$2" "$ROOT/install.sh" | run env HOME="$WORK/cut" "$1" -s -- --yes --no-packages --no-uinput --no-bindings \
+    > "$WORK/log12" 2>&1 || code=$?
+  [ -z "$(ls -A "$WORK/cut")" ] || { find "$WORK/cut" -type f; fail "$1: the first $2 of $size bytes installed something (exit $code)"; }
+  # Before main() starts and right after its last brace the script is whole, and does nothing.
+  [ "$2" -le $((start + 8)) ] || [ "$2" = "$end" ] || [ "$2" = $((end - 1)) ] || [ "$code" != 0 ] || fail "$1: the first $2 of $size bytes report success"
+}
+for shell in sh bash; do
+  command -v "$shell" >/dev/null 2>&1 || continue
+  n=500
+  while [ "$n" -lt $((size - 40)) ]; do cut_at "$shell" "$n"; n=$((n + 997)); done
+  n=$((size - 40))
+  while [ "$n" -lt $((size - 1)) ]; do cut_at "$shell" "$n"; n=$((n + 1)); done
+done
+pass "a cut-off download does nothing"
 echo "test-install: all passed"

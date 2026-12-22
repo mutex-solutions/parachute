@@ -278,10 +278,19 @@ pub fn assistant(action: &str) -> anyhow::Result<i32> {
             // The pill leaves at once when its listening session cannot start (no speech
             // set up, no microphone). A key press must never end in nothing at all.
             if !crate::shell::menu::came_up() {
-                crate::shell::menu::tell(
-                    "Parachute could not start listening",
-                    "Set up speech in Settings → Voice, or run `parachute doctor`.",
-                );
+                // Name the cause when it is known: no speech service is the usual one.
+                let (title, body) = if parachute_voice::stt::from_env().is_err() {
+                    (
+                        "Parachute cannot hear you yet",
+                        "Add a speech service on the Voice page.",
+                    )
+                } else {
+                    (
+                        "Parachute could not start listening",
+                        "Check the microphone and the speech service on the Voice page.",
+                    )
+                };
+                crate::shell::menu::tell(title, body, Some("voice"));
                 return Ok(1);
             }
         }

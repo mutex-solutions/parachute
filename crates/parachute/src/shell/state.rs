@@ -13,8 +13,9 @@
 
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// The states the bar item can show.
@@ -149,10 +150,23 @@ fn now() -> u64 {
 /// How long `done` and `error` stay on the bar before it goes back to idle.
 const LINGER_S: u64 = 4;
 
+/// Create `dir` if needed and close it to other users, also when an older version left it open.
+pub fn private_dir(dir: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+}
+
+/// Open (or create) a file only the user can read, also when it was readable by others before.
+pub fn open_private(opts: &mut std::fs::OpenOptions, path: &Path) -> std::io::Result<std::fs::File> {
+    let file = opts.create(true).mode(0o600).open(path)?;
+    file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    Ok(file)
+}
+
 /// Write the state file (atomically). `pid` is the process whose life the state is tied to.
 pub fn write(status: &Status, pid: Option<u32>) -> std::io::Result<()> {
     let dir = runtime_dir();
-    std::fs::create_dir_all(&dir)?;
+    private_dir(&dir)?;
     let body = serde_json::json!({
         "state": status.state.name(),
         "detail": status.detail,
@@ -160,7 +174,8 @@ pub fn write(status: &Status, pid: Option<u32>) -> std::io::Result<()> {
         "at": now(),
     });
     let tmp = dir.join(format!("state.json.{}", std::process::id()));
-    std::fs::write(&tmp, body.to_string())?;
+    let mut opts = std::fs::OpenOptions::new();
+    open_private(opts.write(true).truncate(true), &tmp)?.write_all(body.to_string().as_bytes())?;
     std::fs::rename(tmp, state_file())
 }
 

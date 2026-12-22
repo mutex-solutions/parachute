@@ -134,15 +134,13 @@ impl Tts for OpenAiTts {
         if let Some(key) = &self.api_key {
             req = req.set("Authorization", &format!("Bearer {key}"));
         }
-        let resp = req
-            .send_json(serde_json::json!({
-                "model": self.model,
-                "input": text,
-                "voice": self.voice,
-                "response_format": "pcm",
-            }))
-            .map_err(http::describe)
-            .context("text-to-speech request failed")?;
+        let resp = http::answer(req.send_json(serde_json::json!({
+            "model": self.model,
+            "input": text,
+            "voice": self.voice,
+            "response_format": "pcm",
+        })))
+        .context("text-to-speech request failed")?;
         stream_pcm(resp.into_reader(), self.pcm_rate, out)
     }
 }
@@ -186,12 +184,8 @@ impl Tts for ElevenLabsTts {
             self.base_url.trim_end_matches('/'),
             self.voice
         );
-        let resp = self
-            .agent
-            .post(&url)
-            .set("xi-api-key", &self.api_key)
-            .send_json(serde_json::json!({"text": text, "model_id": self.model}))
-            .map_err(http::describe)
+        let req = self.agent.post(&url).set("xi-api-key", &self.api_key);
+        let resp = http::answer(req.send_json(serde_json::json!({"text": text, "model_id": self.model})))
             .context("ElevenLabs text-to-speech request failed")?;
         stream_pcm(resp.into_reader(), 16_000, out)
     }
@@ -442,5 +436,52 @@ mod tests {
             _ => None,
         };
         assert!(from_lookup(&off).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_key_echoed_by_the_speech_server_is_not_in_the_error() {
+        const KEY: &str = "synthetic-privacy-marker";
+        let echo = format!(r#"{{"detail":"bad key {KEY}"}}"#);
+        let (url, _seen) = serve(vec![Reply::json(401, &echo), Reply::json(401, &echo)]);
+        let local = OpenAiTts::new(&url, Some(KEY.into()), "tts-1", "alloy");
+        let mut eleven = ElevenLabsTts::new(KEY.into(), "m", "v1");
+        eleven.base_url = url;
+        for t in [&local as &dyn Tts, &eleven] {
+            let err = format!("{:#}", t.speak("hi", &mut |_, _| true).unwrap_err());
+            assert!(!err.contains(KEY), "{err}");
+            assert!(err.contains("HTTP 401"), "{err}");
+        }
+    }
+
+    #[test]
+    fn the_speech_key_does_not_follow_a_redirect() {
+        use std::io::{Read, Write};
+        // Answers one connection with `reply` and tells that it was reached.
+        let host = |reply: String| {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let (tx, reached) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let (mut s, _) = listener.accept().unwrap();
+                let _ = s.read(&mut [0; 65536]);
+                let _ = tx.send(());
+                let _ = s.write_all(reply.as_bytes());
+            });
+            (port, reached)
+        };
+        let end = "Content-Length: 0\r\nConnection: close\r\n\r\n";
+        let (other, other_reached) = host(format!("HTTP/1.1 200 OK\r\n{end}"));
+        let (port, _) = host(format!(
+            "HTTP/1.1 302 Found\r\nLocation: http://localhost:{other}/steal\r\n{end}"
+        ));
+        let mut t = ElevenLabsTts::new("synthetic-privacy-marker".into(), "m", "v1");
+        t.base_url = format!("http://127.0.0.1:{port}");
+        let result = t.speak("hi", &mut |_, _| true);
+        assert!(
+            other_reached.recv_timeout(Duration::from_millis(200)).is_err(),
+            "the key went to the redirect's host"
+        );
+        let err = format!("{:#}", result.unwrap_err());
+        assert!(err.contains("HTTP 302"), "{err}");
     }
 }

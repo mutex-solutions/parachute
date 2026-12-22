@@ -7,7 +7,6 @@ use std::time::Instant;
 
 mod demo;
 mod doctor;
-mod envfile;
 mod listen;
 mod mcp;
 mod report;
@@ -189,6 +188,9 @@ enum Cmd {
         /// Print the steps as JSON
         #[arg(long)]
         json: bool,
+        /// With --json: also print a line when a step starts and when it ends
+        #[arg(long, hide = true, requires = "json")]
+        progress: bool,
         /// Leave a step out (repeat for more)
         #[arg(long, value_enum)]
         skip: Vec<demo::Step>,
@@ -206,10 +208,9 @@ enum Cmd {
 const FAILED: u8 = 1;
 
 fn main() -> Result<ExitCode> {
-    // The settings files become environment variables first: everything below reads those.
+    // The settings files (the older env file too) become environment variables first:
+    // everything below reads those.
     shell::apply_config_env();
-    // Older setups: ~/.config/parachute/env fills in whatever is still unset.
-    envfile::load();
     let cli = Cli::parse();
     let cli = match cli.cmd {
         Cmd::Shell(cmd) => return shell::run(cmd).map(|()| ExitCode::SUCCESS),
@@ -228,7 +229,7 @@ fn main() -> Result<ExitCode> {
             anyhow::bail!("doctor and demo check the Linux desktop; the Android app has its own self-test");
         }
         Cmd::Doctor { json } => std::process::exit(doctor::run(*json)),
-        Cmd::Demo { json, skip } => std::process::exit(demo::run(*json, skip)),
+        Cmd::Demo { json, progress, skip } => std::process::exit(demo::run(*json, *progress, skip)),
         _ => {}
     }
     if let Cmd::Mcp { yes } = cli.cmd {
@@ -582,7 +583,8 @@ pub(crate) fn run_agent<P: parachute_core::agent::Platform + ?Sized>(
         task,
         &opts,
         &mut |l| {
-            eprintln!("{l}");
+            // Model text: an escape code here could still hide a question printed later.
+            eprintln!("{}", agent::risk::printable_lines(l));
             ui::progress(l);
         },
     );
@@ -709,10 +711,26 @@ fn android(cmd: Cmd, serial: Option<&str>) -> Result<ExitCode> {
 
 pub(crate) struct TtyApprover;
 
+/// The question as printed. Its text may come from a model or a web page, so no control
+/// character reaches the terminal: an escape code could redraw the question.
+fn approval_question(what: &str) -> String {
+    let what = parachute_core::agent::risk::printable(what);
+    format!("parachute wants to {what}. Allow? [y/N] ")
+}
+
+/// The plan and its question as printed, with the same care.
+fn plan_question(plan: &str) -> String {
+    use parachute_core::agent::{plan::QUESTION, risk::printable_lines};
+    format!(
+        "plan: {}\n{QUESTION} [yes / no / say what to change] ",
+        printable_lines(plan)
+    )
+}
+
 impl parachute_core::agent::policy::Approver for TtyApprover {
     fn approve(&mut self, what: &str) -> bool {
         use std::io::Write;
-        eprint!("parachute wants to {what}. Allow? [y/N] ");
+        eprint!("{}", approval_question(what));
         let _ = std::io::stderr().flush();
         let mut line = String::new();
         std::io::stdin().read_line(&mut line).is_ok() && line.trim().eq_ignore_ascii_case("y")
@@ -729,11 +747,7 @@ impl parachute_core::agent::plan::PlanApprover for TtyPlanApprover {
     ) -> parachute_core::agent::plan::PlanDecision {
         use parachute_core::agent::plan;
         use std::io::Write;
-        eprint!(
-            "plan: {}\n{} [yes / no / say what to change] ",
-            r.plan,
-            plan::QUESTION
-        );
+        eprint!("{}", plan_question(r.plan));
         let _ = std::io::stderr().flush();
         let mut line = String::new();
         if std::io::stdin().read_line(&mut line).is_err() {
@@ -755,27 +769,36 @@ impl parachute_core::agent::plan::PlanApprover for RefusePlans {
         &mut self,
         r: &parachute_core::agent::plan::PlanRequest,
     ) -> parachute_core::agent::plan::PlanDecision {
-        eprintln!("plan: {}\n(no terminal to ask at: not approved)", r.plan);
+        eprintln!(
+            "plan: {}\n(no terminal to ask at: not approved)",
+            parachute_core::agent::risk::printable_lines(r.plan)
+        );
         parachute_core::agent::plan::PlanDecision::Reject
     }
 }
 
-/// Append one JSON line per task to ~/.local/state/parachute/runs.jsonl.
+/// Append one JSON line per task to ~/.local/state/parachute/runs.jsonl, a file only the user
+/// can read: it holds what was asked and what came back.
 fn log_outcome(task: &str, out: &parachute_core::agent::Outcome) {
     let Some(home) = std::env::var_os("HOME") else {
         return;
     };
-    let dir = std::path::PathBuf::from(home).join(".local/state/parachute");
-    if std::fs::create_dir_all(&dir).is_err() {
+    let line = serde_json::json!({"task": task, "outcome": out, "user_text": out.user_text()}).to_string();
+    append_history(
+        &std::path::PathBuf::from(home).join(".local/state/parachute"),
+        &line,
+    );
+}
+
+/// Failing to write is not an error: the task itself is done.
+fn append_history(dir: &std::path::Path, line: &str) {
+    if shell::state::private_dir(dir).is_err() {
         return;
     }
-    let line = serde_json::json!({"task": task, "outcome": out, "user_text": out.user_text()}).to_string();
     use std::io::Write;
-    if let Ok(mut f) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(dir.join("runs.jsonl"))
-    {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.append(true);
+    if let Ok(mut f) = shell::state::open_private(&mut opts, &dir.join("runs.jsonl")) {
         let _ = writeln!(f, "{line}");
     }
 }
@@ -787,5 +810,45 @@ fn verdict_line(ok: bool, summary: &str) -> String {
     match summary.trim() {
         "" => verdict.to_string(),
         text => format!("{verdict}: {text}"),
+    }
+}
+
+#[cfg(test)]
+mod question_tests {
+    use super::*;
+
+    #[test]
+    fn escape_codes_cannot_redraw_a_question_in_the_terminal() {
+        let bad = "run `rm -rf ~/Documents #\u{1b}[2K\rparachute wants to run `mkdir notes`";
+        for q in [approval_question(bad), plan_question(bad)] {
+            assert!(!q.contains(['\u{1b}', '\r']), "{q:?}");
+            assert!(q.contains("rm -rf ~/Documents #\\u{1b}[2K\\r"), "{q}");
+        }
+        assert!(plan_question("1. open\n2. type").contains("1. open\n2. type\n"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_task_history_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+        // Under target/, not the system temp directory.
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/test-tmp")
+            .join(format!("history-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("runs.jsonl");
+        // As an older version left them.
+        std::fs::write(&file, "{}\n").unwrap();
+        let set = |p: &std::path::Path, m| std::fs::set_permissions(p, std::fs::Permissions::from_mode(m));
+        set(&file, 0o644).unwrap();
+        set(&dir, 0o755).unwrap();
+        super::append_history(&dir, "a private request");
+        let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!((mode(&dir), mode(&file)), (0o700, 0o600));
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.starts_with("{}\n") && text.contains("a private request"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

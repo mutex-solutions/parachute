@@ -55,7 +55,7 @@ already open uses the new values from its next start. Key bindings are the excep
 | `parachute config init` | Create both files with every key documented in comments (keeps existing files) |
 | `parachute config show` | Every key, the value in use and where it comes from (file, environment, legacy env file, default). Secrets are masked. `--json` for machines. |
 | `parachute config get KEY` | One value (`--reveal` to print a secret) |
-| `parachute config set KEY VALUE` | Check the value and write it, keeping the file's comments. Secrets: `parachute config set secrets.api_key sk-...` |
+| `parachute config set KEY VALUE` | Check the value and write it, keeping the file's comments. Secrets: leave VALUE out; the key is asked for, or read from stdin, so it stays out of the shell history |
 | `parachute config unset KEY` | Back to the default |
 | `parachute config check` | Validate both files; exit code 1 and one `problem:` line per fault |
 | `parachute config edit` | Open `config.toml` in `$EDITOR` (`--secrets` for the other file) |
@@ -98,7 +98,7 @@ An OpenAI-compatible endpoint (OpenAI, OpenRouter, LiteLLM, vLLM, llama.cpp, Oll
 parachute config set model.provider openai
 parachute config set model.base_url https://api.openai.com/v1
 parachute config set model.name gpt-6.1-terra
-parachute config set secrets.api_key "$THE_KEY_THE_USER_GAVE"
+parachute config set secrets.api_key < "$FILE_WITH_THE_KEY"
 ```
 
 Anthropic:
@@ -106,7 +106,7 @@ Anthropic:
 ```sh
 parachute config set model.provider anthropic
 parachute config set model.name claude-sonnet-5-6
-parachute config set secrets.api_key "$THE_KEY_THE_USER_GAVE"
+parachute config set secrets.api_key < "$FILE_WITH_THE_KEY"
 ```
 
 A local model with Ollama (no key needed; any text works as the key):
@@ -134,7 +134,7 @@ Voice with ElevenLabs:
 ```sh
 parachute config set voice.stt elevenlabs
 parachute config set voice.tts elevenlabs
-parachute config set secrets.elevenlabs_api_key "$THE_KEY_THE_USER_GAVE"
+parachute config set secrets.elevenlabs_api_key < "$FILE_WITH_THE_KEY"
 ```
 
 No spoken answers: `parachute config set voice.tts off`.
@@ -195,7 +195,7 @@ The model that plans the work, and where it is served.
 
 | Key | Type | Default | Environment | Meaning | Example |
 |---|---|---|---|---|---|
-| `model.provider` | "auto" \| "openai" \| "anthropic" | `auto` | `PARACHUTE_API` | Which API the endpoint speaks. `openai` covers every OpenAI-compatible server (OpenRouter, Ollama, llama.cpp, vLLM, LiteLLM). `auto` picks from the keys that are set. | `provider = "openai"` |
+| `model.provider` | "auto" \| "openai" \| "anthropic" | `auto` | `PARACHUTE_API` | Which API the endpoint speaks. `openai` covers every OpenAI-compatible server (OpenRouter, Ollama, llama.cpp, vLLM, LiteLLM). `auto` goes by the endpoint and the key, and asks you to choose when they do not say whose key it is. | `provider = "openai"` |
 | `model.base_url` | string | (unset) | `PARACHUTE_BASE_URL` | Base URL of the model server. Empty: the provider's own (api.openai.com or api.anthropic.com). | `base_url = "http://localhost:11434/v1"` |
 | `model.name` | string | (unset) | `PARACHUTE_MODEL` | Model id as the endpoint knows it. Empty: the provider default. | `name = "gpt-6.1-terra"` |
 | `model.max_turns` | integer 1..100 | `12` | `PARACHUTE_MAX_TURNS` | How many times the model may plan before Parachute gives up on a task. | `max_turns = 12` |
@@ -211,7 +211,7 @@ How Parachute checks that a task is really done.
 |---|---|---|---|---|---|
 | `checker.model` | string | (unset) | `PARACHUTE_CHECK_MODEL` | The model that checks a task is done. Empty: a fast model on the same endpoint. `planner`: the planning model itself. | `model = "gpt-6.3-astra"` |
 | `checker.early_check` | boolean | `true` | `PARACHUTE_EARLY_CHECK` | Check for done as soon as the screen could show it, without waiting for the planner to say so. | `early_check = true` |
-| `checker.jev` | boolean | `true` | — | Ask TypeSafe Jev first when `secrets.typesafe_api_key` is set. Off: the key is not passed on, so only the check model decides. | `jev = true` |
+| `checker.jev` | boolean | `true` | `PARACHUTE_JEV` | Ask TypeSafe Jev first when `secrets.typesafe_api_key` is set. Off: Jev is never asked, wherever its key is set; only the check model decides. | `jev = true` |
 | `checker.jev_model` | string | `jev-latest` | `PARACHUTE_JEV_MODEL` | The Jev model id. | `jev_model = "jev-latest"` |
 
 ### `[assistant]` — Assistant (config.toml)
@@ -309,7 +309,7 @@ Notes on keys:
   environment, else OpenAI style. Set it explicitly when you set `model.base_url`.
 - `checker.model = "planner"` checks with the planning model; empty picks a fast model on
   the same endpoint.
-- `checker.jev` only matters when `secrets.typesafe_api_key` is set.
+- `checker.jev` only matters when a TypeSafe key is set, here or in the environment.
 - Environment variables that Parachute also honours without a config key:
   `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL`, `OPENAI_API_KEY`,
   `OPENAI_BASE_URL` (used when the `PARACHUTE_*` ones and the files say nothing).

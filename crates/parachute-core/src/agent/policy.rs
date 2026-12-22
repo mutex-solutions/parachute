@@ -1,38 +1,9 @@
 //! Runtime policy: risky clicks and keys need the user's yes, whatever the model wrote.
-use crate::{Action, Backend, DispatchError, Effect, Ui};
+use super::private;
+use super::risk::{self, printable};
+use super::shell_line::{self, Word, has_control_char};
+use crate::{Action, Backend, DispatchError, Effect, Node, Ui};
 use std::sync::atomic::{AtomicBool, Ordering};
-
-const RISKY: &[&str] = &[
-    "delete",
-    "remove",
-    "erase",
-    "format",
-    "uninstall",
-    "install",
-    "send",
-    "post",
-    "publish",
-    "pay",
-    "buy",
-    "purchase",
-    "checkout",
-    "check out",
-    "place order",
-    "confirm and pay",
-    "commit to buy",
-    "bid",
-    "transfer",
-    "submit order",
-    "subscribe",
-    "allow",
-    "grant",
-    "call",
-    "empty trash",
-    "factory reset",
-    "sign out",
-    "log out",
-    "discard",
-];
 
 /// What to do when an action looks risky.
 pub trait Approver {
@@ -56,47 +27,127 @@ impl Approver for AllowAll {
     }
 }
 
+/// The question an effect earns ("click \"Buy It Now\""), or `None` if it may run without one.
+/// The text is safe to print: see [`risk::printable`].
 pub fn risky_label(ui: &Ui, effect: &Effect) -> Option<String> {
-    let text = match effect {
-        Effect::Act {
-            id,
-            action: Action::Click | Action::LongClick,
-            ..
-        } => {
-            let n = ui.nodes.iter().find(|n| n.id == *id)?;
-            format!("{} {}", n.name, n.value)
-        }
-        Effect::Key { chord, .. } if chord.eq_ignore_ascii_case("Shift+Delete") => "permanent delete".into(),
-        Effect::Shell(cmd) => return risky_shell(cmd).then(|| format!("run `{cmd}`")),
-        // A line break in typed text presses Enter in the middle of it.
-        Effect::Type { text, .. } if text.contains(['\n', '\r']) && sends_on_enter(ui) => {
-            return Some(format!(
-                "type text with a line break in {} (may send a message)",
-                ui.app.as_deref().unwrap_or("a chat app")
-            ));
-        }
-        Effect::Key { chord, .. } if is_enter(chord) && sends_on_enter(ui) => {
-            return Some(format!(
-                "press {chord} in {} (may send a message)",
-                ui.app.as_deref().unwrap_or("a chat app")
-            ));
-        }
-        _ => return None,
-    };
-    let lower = text.to_lowercase();
-    RISKY
-        .iter()
-        .any(|w| contains_word(&lower, w))
-        .then(|| match effect {
-            Effect::Act { .. } => format!("click \"{}\"", text.trim()),
-            Effect::Key { chord, .. } => format!("press {chord}"),
-            _ => unreachable!(),
-        })
+    let leak = private::leak(ui, effect).map(|l| printable(&l));
+    match (risky_action(ui, effect), leak) {
+        // One must not hide the other: a line run in a terminal can also carry a secret.
+        (Some(action), Some(leak)) => Some(format!("{action}, and {leak}")),
+        (action, leak) => action.or(leak),
+    }
 }
 
-fn is_enter(chord: &str) -> bool {
-    let c = chord.to_ascii_lowercase();
-    c == "enter" || c == "return" || c.ends_with("+enter") || c.ends_with("+return")
+/// What `effect` presses, runs or deletes, if that needs a yes.
+fn risky_action(ui: &Ui, effect: &Effect) -> Option<String> {
+    match effect {
+        Effect::Act { id, action, .. } => {
+            let node = ui.nodes.iter().find(|n| n.id == *id)?;
+            match action {
+                Action::Click | Action::LongClick => risky_press(ui, node),
+                Action::Focus => None,
+                // Where a value cannot be set, the platform focuses the node and types.
+                Action::SetValue(text) => risky_typing(ui, Some(node), text),
+            }
+        }
+        Effect::Key { chord, .. } => risky_key(ui, chord),
+        Effect::Type { text, .. } => risky_typing(ui, risk::focused(ui), text).or_else(|| {
+            // A line break in typed text presses Enter in the middle of it.
+            (text.contains(['\n', '\r']) && sends_on_enter(ui)).then(|| {
+                format!(
+                    "type text with a line break in {} (may send a message)",
+                    app_name(ui, "a chat app")
+                )
+            })
+        }),
+        Effect::Shell(cmd) => risky_shell(cmd).then(|| format!("run `{}`", printable(cmd))),
+        _ => None,
+    }
+}
+
+/// Whether a chord presses Enter, alone or with other keys.
+pub(super) fn is_enter(chord: &str) -> bool {
+    risk::keys(chord).contains("enter")
+}
+
+fn app_name(ui: &Ui, otherwise: &str) -> String {
+    printable(ui.app.as_deref().unwrap_or(otherwise))
+}
+
+/// Pressing `node`, by a click or with a key while it has the focus.
+fn risky_press(ui: &Ui, node: &Node) -> Option<String> {
+    risk::risky_node(ui, node).then(|| {
+        let label = printable(format!("{} {}", node.name, node.value).trim());
+        if label.is_empty() {
+            format!("click a {} without a name", printable(&node.role))
+        } else {
+            format!("click \"{label}\"")
+        }
+    })
+}
+
+fn risky_key(ui: &Ui, chord: &str) -> Option<String> {
+    let keys = risk::keys(chord);
+    let has = |k: &str| keys.contains(k);
+    let chord = printable(chord);
+    if has("shift") && has("delete") {
+        return Some(format!("press {chord} (deletes for good)"));
+    }
+    if risk::in_terminal(ui) && risk::runs_in_terminal(&keys) {
+        return Some(format!(
+            "press {chord} in {} (a terminal: runs what is typed there)",
+            app_name(ui, "a terminal")
+        ));
+    }
+    if has("enter") && sends_on_enter(ui) {
+        return Some(format!(
+            "press {chord} in {} (may send a message)",
+            app_name(ui, "a chat app")
+        ));
+    }
+    if !has("enter") && !has("space") {
+        return None;
+    }
+    if has("tab") {
+        return risky_press_after_tab(ui);
+    }
+    // Enter and Space press the button that has the focus.
+    let node = risk::focused(ui).filter(|n| !risk::takes_text(n))?;
+    risky_press(ui, node)
+}
+
+/// Typing `text` with the keyboard while `node` has the focus.
+fn risky_typing(ui: &Ui, node: Option<&Node>, text: &str) -> Option<String> {
+    // Always, also for a read-only command: the line may already hold something else.
+    if risk::in_terminal(ui) && risk::text_runs_in_terminal(text) {
+        return Some(format!(
+            "type `{}` in {} (a terminal: runs it)",
+            printable(text),
+            app_name(ui, "a terminal")
+        ));
+    }
+    let presses = |t: &str| t.contains(['\n', '\r', ' ']);
+    if presses(text)
+        && let Some(label) = node
+            .filter(|n| !risk::takes_text(n))
+            .and_then(|n| risky_press(ui, n))
+    {
+        return Some(label);
+    }
+    // After a Tab the focus may be on any button; words with spaces in the next field are
+    // ordinary, so only a press right after the Tab or a line break counts.
+    let (_, after) = text.split_once('\t')?;
+    let moved = after.contains(['\n', '\r']) || text.contains("\t ");
+    moved.then(|| risky_press_after_tab(ui)).flatten()
+}
+
+/// Tab and then Enter or Space in one effect: asks if any button it may reach is risky.
+fn risky_press_after_tab(ui: &Ui) -> Option<String> {
+    ui.nodes
+        .iter()
+        .filter(|n| !risk::takes_text(n))
+        .find_map(|n| risky_press(ui, n))
+        .map(|label| format!("move with Tab and press a button (it may {label})"))
 }
 
 /// Apps where Enter in a text field usually sends what was typed.
@@ -126,6 +177,7 @@ fn sends_on_enter(ui: &Ui) -> bool {
 }
 
 /// Read-only commands run without asking; anything else that changes the system asks.
+/// Programs that can start other programs (editors, pagers, `man`, `cargo`) do not belong here.
 const SAFE_SHELL: &[&str] = &[
     "ls",
     "pwd",
@@ -146,15 +198,11 @@ const SAFE_SHELL: &[&str] = &[
     "uptime",
     "ps",
     "which",
-    "env",
     "git status",
     "git log",
     "git diff",
     "git branch",
     "git show",
-    "cargo check",
-    "cargo build",
-    "cargo test",
     "cd",
     "mkdir",
     "touch",
@@ -163,25 +211,15 @@ const SAFE_SHELL: &[&str] = &[
     "tree",
     "stat",
     "file",
-    "less",
-    "nvim",
-    "vim",
     "clear",
     "history",
     "top",
     "btop",
     "htop",
-    "man",
 ];
 
 pub fn risky_shell(cmd: &str) -> bool {
-    // `2>&1` and `>/dev/null` only say where output goes; drop them before splitting at `&`.
-    let c = cmd
-        .replace("2>&1", " ")
-        .replace("2>/dev/null", " ")
-        .replace(">/dev/null", " ")
-        .replace("> /dev/null", " ");
-    let c = c.trim();
+    let c = cmd.trim();
     // Pipes into a shell, sudo, deletes and downloads always ask.
     let alarming = [
         "sudo",
@@ -210,71 +248,70 @@ pub fn risky_shell(cmd: &str) -> bool {
     if alarming.iter().any(|a| c.contains(a)) {
         return true;
     }
-    // A command inside another one is not seen by the word checks below, so it asks.
-    if c.contains("$(") || c.contains('`') || c.contains("<(") {
+    if private::reads_secret(c) {
         return true;
     }
-    if writes_a_file(c) {
-        return true;
+    // Every command of the line must be a read-only one. A line that writes a file, has a command
+    // inside another or cannot be followed exactly asks too.
+    !shell_line::commands(cmd).is_some_and(|all| all.iter().all(|words| safe_command(words)))
+}
+
+/// One simple command that only reads.
+fn safe_command(words: &[Word]) -> bool {
+    let Some(name) = SAFE_SHELL.iter().find(|s| {
+        let mut words = words.iter();
+        s.split(' ')
+            .all(|part| words.next().is_some_and(|w| w.text == part))
+    }) else {
+        return false;
+    };
+    let args = &words[name.split(' ').count()..];
+    let flag = |test: &dyn Fn(&str) -> bool| args.iter().any(|w| w.may_become_flag || test(&w.text));
+    // Short options can be written together: `-ao` is `-a -o`.
+    let short = |w: &str, letters: &[char]| w.starts_with('-') && !w.starts_with("--") && w.contains(letters);
+    match *name {
+        // `find` can delete, run programs and write files.
+        "find" => !flag(&|w| {
+            ["-delete", "-exec", "-ok", "-fprint", "-fls"]
+                .iter()
+                .any(|f| w.starts_with(f))
+        }),
+        // These run the program they name.
+        "rg" => !flag(&|w| w.starts_with("--pre") || w.starts_with("--hostname-bin")),
+        // These write a file: tree's `-o` and `-R`, file's `-C` (a compiled magic file).
+        "tree" => !flag(&|w| short(w, &['o', 'R']) || w.starts_with("--output")),
+        "file" => !flag(&|w| short(w, &['C']) || w.starts_with("--c")),
+        // `--output`; git accepts shortened options.
+        "git log" | "git diff" | "git show" => !flag(&|w| w.starts_with("--ou")),
+        "git branch" => !flag(&|w| !LISTS_BRANCHES.contains(&w)) || lists_matching_branches(args),
+        // `history 20` prints; its options write files or delete entries.
+        "history" => !flag(&|w| !w.chars().all(|c| c.is_ascii_digit())),
+        "python3 --version" | "node --version" => args.is_empty(),
+        _ => true,
     }
-    // Every command of the line must be a read-only one: also the lines after the first.
-    !c.split([';', '&', '|', '\n', '\r'])
-        .map(str::trim)
-        .filter(|p| !p.is_empty())
-        .all(safe_command)
 }
 
-/// One simple command (no `;`, `&`, `|` or line break in it) that only reads.
-fn safe_command(part: &str) -> bool {
-    let known = SAFE_SHELL
-        .iter()
-        .any(|s| part == *s || part.starts_with(&format!("{s} ")));
-    let words = || part.split_whitespace().skip(1);
-    known
-        && match part.split_whitespace().next() {
-            // `find` can delete and run programs.
-            Some("find") => !words().any(|w| {
-                matches!(
-                    w,
-                    "-delete" | "-exec" | "-execdir" | "-ok" | "-okdir" | "-fprint" | "-fprintf" | "-fls"
-                )
-            }),
-            // `env NAME=value command` runs the command; plain `env` only prints.
-            Some("env") => words().next().is_none(),
-            // Deleting, moving or forcing a branch changes the repository.
-            Some("git") if part.starts_with("git branch") => !words().any(|w| {
-                matches!(
-                    w,
-                    "-d" | "-D" | "-m" | "-M" | "-f" | "--delete" | "--move" | "--force"
-                )
-            }),
-            _ => true,
-        }
-}
+/// Options with which `git branch` only prints. Anything else creates, moves or deletes a branch.
+const LISTS_BRANCHES: &[&str] = &[
+    "-a",
+    "-r",
+    "-v",
+    "-vv",
+    "--all",
+    "--remotes",
+    "--verbose",
+    "--show-current",
+];
 
-/// True if the line redirects output into a file (`>`, `>>`), other than to `/dev/null` or to
-/// another descriptor (`2>&1`). Quoted text is not looked into, so a `>` inside quotes asks too.
-fn writes_a_file(cmd: &str) -> bool {
-    let mut rest = cmd;
-    while let Some(at) = rest.find('>') {
-        let after = rest[at + 1..].trim_start_matches('>').trim_start();
-        if !(after.starts_with('&') || after.starts_with("/dev/null")) {
-            return true;
-        }
-        rest = &rest[at + 1..];
-    }
-    false
-}
-
-fn contains_word(hay: &str, word: &str) -> bool {
-    hay.match_indices(word).any(|(i, _)| {
-        let before = hay[..i].chars().next_back().is_none_or(|c| !c.is_alphanumeric());
-        let after = hay[i + word.len()..]
-            .chars()
-            .next()
-            .is_none_or(|c| !c.is_alphanumeric());
-        before && after
-    })
+/// `git branch --list 'fix/*'`, `git branch -a --merged main`: a name after one of these is
+/// searched for, not created.
+fn lists_matching_branches(args: &[Word]) -> bool {
+    const SEARCHES: &[&str] = &["--list", "--contains", "--merged", "--no-merged"];
+    args.iter().any(|w| SEARCHES.contains(&w.text.as_str()))
+        && args.iter().all(|w| {
+            let known = LISTS_BRANCHES.contains(&w.text.as_str()) || SEARCHES.contains(&w.text.as_str());
+            !w.may_become_flag && (known || !w.text.starts_with('-'))
+        })
 }
 
 /// Wraps a backend; asks the approver before a risky effect is delivered.
@@ -310,6 +347,14 @@ impl<B: Backend + ?Sized> Backend for Guarded<'_, B> {
     }
     fn dispatch(&mut self, effect: Effect) -> Result<(), DispatchError> {
         if self.cancelled() {
+            return Err(DispatchError::Denied);
+        }
+        // Nobody can approve these: what runs would not be the text that was shown.
+        if let Effect::Shell(cmd) = &effect
+            && has_control_char(cmd)
+        {
+            self.refused
+                .push(format!("run {cmd:?} (it holds control characters)"));
             return Err(DispatchError::Denied);
         }
         if let Some(label) = risky_label(self.inner.snapshot(), &effect) {
@@ -476,10 +521,180 @@ mod tests {
             "ls -la 2>/dev/null | wc -l",
             "grep -c foo file; echo DONE-1",
             "find ~/x -name '*.rs' | wc -l",
-            "env",
             "git branch",
             "git log --oneline | head -5",
             "git diff -M main",
+        ] {
+            assert!(!risky_shell(cmd), "{cmd:?} only reads");
+        }
+    }
+
+    /// sec-deps-fable #2: programs that can start other programs are not read-only.
+    #[test]
+    fn shell_commands_that_can_run_other_programs_ask() {
+        for cmd in [
+            "vim -es -c ':!mv keep4 PWN4' -c q",
+            "nvim --headless +'!id' +q",
+            "vim notes.txt",
+            "less '+!id' f",
+            "git log | less",
+            "man -P 'mv keep6 PWN6 #' ls",
+            "cargo check --config 'build.rustc=\"./x2.sh\"'",
+            "cargo build",
+            "cargo test",
+            "rg --pre ./x.sh foo big",
+            "rg --pre=./x.sh foo big",
+            "rg '--pre' ./x.sh foo big",
+            "rg --hostname-bin ./x.sh foo",
+            // A file named `--pre=sh` would become a flag here.
+            "rg foo *",
+        ] {
+            assert!(risky_shell(cmd), "{cmd:?} must ask");
+        }
+        for cmd in ["rg -n foo src", "rg 'a|b; c' ./*.rs", "rg -g '*.rs' foo"] {
+            assert!(!risky_shell(cmd), "{cmd:?} only reads");
+        }
+    }
+
+    /// sec-deps-fable #3: flags are checked as the shell will see them.
+    #[test]
+    fn shell_flags_are_seen_through_quotes_escapes_and_expansions() {
+        for cmd in [
+            "find victim1 \"-delete\"",
+            "find victim1 '-delete'",
+            "find . \\-delete",
+            "find . -del\"ete\"",
+            "find . -del\\\nete",
+            "find . \\\n-delete",
+            "find keep2 \"-exec\" mv -t PWN2 {} +",
+            "find . '-exec' mv {} /x ';'",
+            "find . $'-delete'",
+            "find . $'\\x2ddelete'",
+            "find . {-delete,-print}",
+            "find . -{delete,print}",
+            "find . -del*",
+            "find . [-]delete",
+            "find . ${X:--delete}",
+            "find . $X",
+            "find . \"$X\"",
+            "find .<x -delete",
+            "find . 2>/dev/null -delete",
+            "find . -delete>/dev/null",
+            "git branch \"-D\" main",
+            "git branch -df main",
+            "git branch new",
+            "git \"diff\" '--output=x'",
+            // What the shell reads as a comment, here-document or history must not hide a command.
+            "ls # '\nmv a b\n# '",
+            "cat <<E\n'\nE\nmv a b\ncat <<E\n'\nE",
+            "echo !mv",
+            "echo \"!mv\"",
+            // Fish ends this quote later than bash does.
+            "echo 'x\\'' ; mv a b; echo '' '",
+            "ls 'unfinished",
+            "ls *(e:'mv a b':)",
+        ] {
+            assert!(risky_shell(cmd), "{cmd:?} must ask");
+        }
+        for cmd in [
+            "find . -name \"*.rs\"",
+            "find ~/x -type f ! -name '*.o' 2>/dev/null",
+            "grep 'a;b|c' f",
+            "echo \"it's done\"; ls *.rs",
+            "ls $HOME",
+            "git branch -a",
+            "git branch --list 'fix/*'",
+            "git branch --merged main",
+        ] {
+            assert!(!risky_shell(cmd), "{cmd:?} only reads");
+        }
+    }
+
+    /// sec-deps-fable #4: control characters are key presses for the shell's line editor.
+    #[test]
+    fn shell_control_characters_are_refused_even_with_a_yes() {
+        struct Screen(Ui, usize);
+        impl Backend for Screen {
+            fn now(&self) -> u64 {
+                0
+            }
+            fn snapshot(&self) -> &Ui {
+                &self.0
+            }
+            fn advance(&mut self, _: u64) {}
+            fn dispatch(&mut self, _: Effect) -> Result<(), DispatchError> {
+                self.1 += 1;
+                Ok(())
+            }
+        }
+        let deliver = |cmd: &str| {
+            let mut screen = Screen(Ui::default(), 0);
+            let mut guarded = Guarded {
+                inner: &mut screen,
+                approver: &mut AllowAll,
+                refused: Vec::new(),
+                cancel: None,
+            };
+            let result = guarded.dispatch(Effect::Shell(cmd.into()));
+            let refused = guarded.refused.len();
+            (result, refused, screen.1)
+        };
+        for cmd in [
+            "echo \u{15}mv keep10 PWN10",
+            "echo x\u{f}mv keep11 PWN11",
+            "echo x\u{3}mv keep12 PWN12",
+            "ls\u{b}mv a b",
+            "ls \u{1b}[201~",
+            "ls \u{7f}",
+            "ls \u{9b}",
+            "ls\rmv a b",
+        ] {
+            assert!(risky_shell(cmd), "{cmd:?} must ask");
+            assert_eq!(deliver(cmd), (Err(DispatchError::Denied), 1, 0), "{cmd:?}");
+        }
+        // A tab is allowed after a yes, but completes words in a plain line editor, so it asks.
+        assert!(risky_shell("find . -del\t"));
+        assert_eq!(deliver("printf 'a\tb'\nls"), (Ok(()), 0, 1));
+    }
+
+    /// sec-deps-fable #5: read-only commands with an option that writes a file.
+    #[test]
+    fn shell_read_only_commands_that_write_a_file_ask() {
+        for cmd in [
+            "git diff --no-index --output=PWN8 keep0 big",
+            "git diff --output PWN8",
+            "git log --outp=x -1",
+            "git show \"--output=x\"",
+            "find . -maxdepth 0 -fprint0 PWN3",
+            "find . -fprintf x %p",
+            "find . -fls x",
+            "history -w PWN9",
+            "history -c",
+            "tree -o out .",
+            "tree -ao out .",
+            "file -C -m x",
+            "file --compile -m x",
+            "echo data >&touch",
+            "echo data >& touch",
+            "echo data &>touch",
+            "echo data >&2x",
+            "echo \\2>&1foo",
+            "echo data >|x",
+            "echo data <>x",
+            "echo data > /dev/nullx",
+        ] {
+            assert!(risky_shell(cmd), "{cmd:?} must ask");
+        }
+        for cmd in [
+            "echo oops >&2",
+            "ls 2>&- | head",
+            "ls &>/dev/null",
+            "history",
+            "history 20",
+            "history | tail -5",
+            "tree -L 2 .",
+            "file a.txt",
+            "git log --oneline -5",
         ] {
             assert!(!risky_shell(cmd), "{cmd:?} only reads");
         }

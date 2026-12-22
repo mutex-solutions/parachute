@@ -34,7 +34,7 @@ timing: end of speech -> transcript 770 ms (endpoint 499 ms + stt 270 ms, early 
 
 | Piece | Command | What you get |
 |---|---|---|
-| Bar item | `parachute setup bar` | Parachute's mark in the top bar, showing idle / listening / thinking / working / asking / done / error. Left click opens Settings; right click opens a menu (Talk to Parachute, Stop, Settings…, Self-test, Help, Quit); middle click talks. On Omarchy 4 it is a shell plugin (`~/.config/omarchy/plugins/mutex-solutions.parachute` plus one entry in `~/.config/omarchy/shell.json`); with Waybar it is a `custom/parachute` module that runs `parachute bar --watch`. |
+| Bar item | `parachute setup bar` | Parachute's mark in the top bar, showing idle / listening / thinking / working / asking / done / error. Left click opens Settings; right click opens a menu (Talk to Parachute, Stop while it works, Settings, Self-test, Help, Quit); middle click talks. On Omarchy 4 it is a shell plugin (`~/.config/omarchy/plugins/mutex-solutions.parachute` plus one entry in `~/.config/omarchy/shell.json`); with Waybar it is a `custom/parachute` module that runs `parachute bar --watch`. |
 | Key bindings | `parachute setup bindings` | Writes `~/.config/hypr/parachute.lua` from `[keys]` in the config and one marked block in `~/.config/hypr/bindings.lua` that loads it (`parachute.conf` and a `source =` line on a hyprlang config). |
 | Settings window | `parachute settings` | Every setting, a model test, the key bindings, the self-test. It edits the same files as `parachute config`. |
 | Menu | `parachute menu` | The same menu as the right click, drawn by Omarchy's own menu. `parachute menu talk|stop|settings|selftest|help|quit` runs one entry. |
@@ -95,7 +95,7 @@ Settings live in two files that the Settings window, `parachute config` and you 
 ```sh
 parachute config init                      # both files, every key documented in comments
 parachute config set model.name gpt-6.1-terra
-parachute config set secrets.api_key sk-...
+parachute config set secrets.api_key       # asks for the key; it is not shown
 parachute config show                      # the values in use and where each comes from
 parachute config check                     # unknown keys, wrong types, loose permissions
 ```

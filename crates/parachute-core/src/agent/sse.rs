@@ -8,6 +8,7 @@
 //! The reader is tolerant in the same ways as freefall's: it accepts servers that omit the
 //! blank line between events and stops at `data: [DONE]`. Each `data:` payload is decoded as
 //! JSON and turned into an [`Event`] for the Anthropic Messages or OpenAI chat-completions shape.
+use super::http_error::known_words;
 use anyhow::{Result, bail};
 use serde_json::Value;
 use std::io::BufRead;
@@ -55,13 +56,7 @@ pub fn anthropic(data: &Value) -> Result<Vec<Event>> {
         "message_stop" => vec![Event::Done],
         "error" => bail!(
             "model API error: {}",
-            data["error"]["message"]
-                .as_str()
-                .or(data["error"]["type"].as_str())
-                .unwrap_or("unknown")
-                .chars()
-                .take(200)
-                .collect::<String>()
+            known_words(&data["error"].to_string(), "unknown")
         ),
         _ => vec![Event::Other],
     })
@@ -70,11 +65,7 @@ pub fn anthropic(data: &Value) -> Result<Vec<Event>> {
 /// Decodes one `data:` payload of an OpenAI chat-completions stream.
 pub fn openai(data: &Value) -> Result<Vec<Event>> {
     if let Some(err) = data.get("error") {
-        let msg = err["message"]
-            .as_str()
-            .map(String::from)
-            .unwrap_or_else(|| err.to_string());
-        bail!("model API error: {}", msg.chars().take(200).collect::<String>());
+        bail!("model API error: {}", known_words(&err.to_string(), "unknown"));
     }
     let mut out = Vec::new();
     for choice in data["choices"].as_array().into_iter().flatten() {

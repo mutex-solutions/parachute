@@ -21,7 +21,7 @@ pub enum Action {
     Selftest,
     /// Open the docs
     Help,
-    /// Close the assistant
+    /// Close the assistant (the same as Talk while it is open; for scripts)
     Quit,
 }
 
@@ -29,14 +29,11 @@ pub enum Action {
 const ROWS: &[(&str, &str, Action)] = &[
     ("\u{f036c}", "Talk to Parachute", Action::Talk),
     ("\u{f04db}", "Stop", Action::Stop),
-    ("\u{f0493}", "Settings…", Action::Settings),
+    ("\u{f0493}", "Settings", Action::Settings),
     ("\u{f0e1e}", "Self-test", Action::Selftest),
     ("\u{f02d7}", "Help", Action::Help),
     ("\u{f0156}", "Quit", Action::Quit),
 ];
-
-/// What the Talk row says while the assistant is open (the same action toggles it).
-const CLOSE_LABEL: &str = "Close assistant";
 
 const DOCS_URL: &str = "https://github.com/mutex-solutions/parachute#readme";
 
@@ -49,28 +46,39 @@ fn me() -> Command {
     Command::new(std::env::current_exe().unwrap_or_else(|_| "parachute".into()))
 }
 
+/// The rows to show, top to bottom. While it works, Stop is the first: the menu opens with
+/// its first row selected, so Enter stops. With the assistant open there is no Talk row: it
+/// already listens, and the same key closes it, which is what Quit does.
+fn rows(busy: bool, open: bool) -> Vec<(&'static str, &'static str, Action)> {
+    let mut rows: Vec<_> = ROWS
+        .iter()
+        .filter(|r| (busy || r.2 != Action::Stop) && (!open || r.2 != Action::Talk))
+        .copied()
+        .collect();
+    rows.sort_by_key(|r| r.2 != Action::Stop);
+    rows
+}
+
 /// Show the menu and return the chosen action. `None`: dismissed.
 fn pick() -> Result<Option<Action>> {
-    let by_label = |label: &str| {
-        if label.contains(CLOSE_LABEL) {
-            return Some(Action::Talk);
-        }
-        ROWS.iter().find(|r| label.contains(r.1)).map(|r| r.2)
-    };
+    let by_label = |label: &str| ROWS.iter().find(|r| label.contains(r.1)).map(|r| r.2);
     // The keys, as a hint beside the rows they belong to.
     let toggle = parachute_config::Config::load()
-        .map(|c| c.get("keys.toggle"))
+        .map(|c| parachute_config::keys::pretty(&c.get("keys.toggle")))
         .unwrap_or_default();
-    // Stop says so when there is nothing to stop.
+    // With nothing running there is nothing to stop: the row is left out.
     let busy = !matches!(
         super::state::current().state,
         super::state::State::Idle | super::state::State::Done | super::state::State::Error
     );
+    let open = super::state::ask_pill().is_some();
     let hint = |a: Action| match a {
         Action::Talk => toggle.as_str(),
+        Action::Quit if open => toggle.as_str(),
         Action::Stop => "Esc",
         _ => "",
     };
+    let rows = rows(busy, open);
     if on_path("omarchy-menu-select") {
         let mut cmd = Command::new("omarchy-menu-select");
         // The shell's menu shows the prompt as its filter field's hint and appends "…"
@@ -81,18 +89,7 @@ fn pick() -> Result<Option<Action>> {
         if std::env::var_os("OMARCHY_PATH").is_none() {
             cmd.env("OMARCHY_PATH", "/usr/share/omarchy");
         }
-        // With the assistant open, the first row closes it: say so.
-        let open = super::state::ask_pill().is_some();
-        // While it works, Stop is the first row: the menu opens with its first row
-        // selected, so Enter stops. (The menu has no way to preselect or dim a row.)
-        // With nothing running there is nothing to stop: the row is left out.
-        let mut rows: Vec<_> = ROWS.iter().filter(|r| busy || r.2 != Action::Stop).collect();
-        rows.sort_by_key(|r| r.2 != Action::Stop);
-        for (glyph, label, action) in rows {
-            let label = match action {
-                Action::Talk if open => CLOSE_LABEL,
-                _ => label,
-            };
+        for (glyph, label, action) in &rows {
             match hint(*action) {
                 "" => cmd.arg(format!("{glyph}\t{label}")),
                 h => cmd.arg(format!("{glyph}\t{label}\t{h}")),
@@ -123,7 +120,7 @@ fn pick() -> Result<Option<Action>> {
         .stderr(Stdio::null())
         .spawn()?;
     if let Some(mut stdin) = child.stdin.take() {
-        for (glyph, label, _) in ROWS {
+        for (glyph, label, _) in &rows {
             writeln!(stdin, "{glyph}  {label}")?;
         }
     }
@@ -157,14 +154,49 @@ pub(crate) fn came_up() -> bool {
     false
 }
 
-/// A desktop notification (and a line on stderr, for a terminal).
-pub(crate) fn tell(title: &str, body: &str) {
+/// Parachute's mark as a file, in the theme's accent colour, for notifications.
+fn icon() -> Option<std::path::PathBuf> {
+    const SVG: &str = include_str!("../../assets/parachute.svg");
+    let follow = parachute_config::Config::load().map_or(true, |c| c.get_bool("look.follow_theme"));
+    let accent = parachute_config::Theme::current(follow).accent.hex();
+    let dir = super::state::runtime_dir();
+    std::fs::create_dir_all(&dir).ok()?;
+    let file = dir.join("icon.svg");
+    std::fs::write(&file, SVG.replace("#ACCENT", &accent)).ok()?;
+    Some(file)
+}
+
+/// A desktop notification (and a line on stderr, for a terminal). With `page`, it has a
+/// button that opens that page of the Settings window; a small helper process waits for the
+/// click, so this returns at once.
+pub(crate) fn tell(title: &str, body: &str, page: Option<&str>) {
     eprintln!("parachute: {title}. {body}");
-    let _ = Command::new("notify-send")
-        .args(["--app-name", "Parachute", title, body])
+    let mut args = vec!["--app-name=Parachute".to_string()];
+    if let Some(file) = icon() {
+        args.push(format!("--icon={}", file.display()));
+    }
+    let mut cmd = match page {
+        None => Command::new("notify-send"),
+        Some(page) => {
+            // $0: this program, $1: the page, the rest: notify-send's arguments.
+            args.push("--action=open=Open Settings".into());
+            let mut sh = Command::new("sh");
+            sh.arg("-c")
+                .arg(
+                    r#"page=$1; shift; [ "$(notify-send "$@")" = open ] && exec "$0" settings --page "$page""#,
+                )
+                .arg(std::env::current_exe().unwrap_or_else(|_| "parachute".into()))
+                .arg(page);
+            sh
+        }
+    };
+    let _ = cmd
+        .args(args)
+        .args(["--", title, body])
+        .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .status();
+        .spawn();
 }
 
 /// A terminal that floats over the desktop and shows `command`.
@@ -179,7 +211,10 @@ fn in_terminal(command: &str) -> Result<()> {
     ];
     for (bin, args) in tries {
         if on_path(bin) {
-            Command::new(bin).args(*args).arg(&hold).spawn()?;
+            parachute_config::store::command(bin)
+                .args(*args)
+                .arg(&hold)
+                .spawn()?;
             return Ok(());
         }
     }
@@ -197,7 +232,7 @@ pub fn act(action: Action) -> Result<()> {
             let _ = std::fs::remove_file(super::state::state_file());
             Ok(())
         }
-        Action::Settings => super::settings(),
+        Action::Settings => super::settings(None),
         Action::Selftest => {
             let exe = std::env::current_exe()?;
             in_terminal(&format!("'{}' demo", exe.display()))
@@ -210,7 +245,7 @@ pub fn act(action: Action) -> Result<()> {
             .iter()
             .find(|p| std::path::Path::new(p).exists());
             let target = local.map_or(DOCS_URL.to_string(), |p| (*p).to_string());
-            Command::new("xdg-open")
+            parachute_config::store::command("xdg-open")
                 .arg(target)
                 .spawn()
                 .context("cannot run xdg-open")?;
@@ -227,5 +262,21 @@ pub fn run(action: Option<Action>) -> Result<()> {
             Some(a) => act(a),
             None => Ok(()),
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_rows_fit_what_is_going_on() {
+        let labels = |busy, open| rows(busy, open).iter().map(|r| r.1).collect::<Vec<_>>();
+        assert_eq!(
+            labels(false, false),
+            ["Talk to Parachute", "Settings", "Self-test", "Help", "Quit"]
+        );
+        assert_eq!(labels(true, true)[0], "Stop");
+        assert_eq!(labels(false, true), ["Settings", "Self-test", "Help", "Quit"]);
     }
 }

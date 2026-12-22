@@ -10,6 +10,7 @@
 
 #![cfg_attr(not(feature = "gui"), allow(dead_code))]
 
+mod copy;
 mod css;
 mod form;
 mod probe;
@@ -50,7 +51,7 @@ fn run(page: Option<String>, self_test: bool) -> std::process::ExitCode {
 #[cfg(not(feature = "gui"))]
 fn run(_page: Option<String>, _self_test: bool) -> std::process::ExitCode {
     // Keep the GTK-free modules "used" in this build.
-    let _ = (form::pages().len(), probe::plan_from("", "", "", "").url.len());
+    let _ = (form::pages().len(), probe::plan_from(|_| None).is_ok());
     eprintln!(
         "parachute-settings was built without the gui feature.\n\
          Build it with: cargo build --release -p parachute-settings --features gui\n\

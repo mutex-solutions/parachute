@@ -523,10 +523,17 @@ Streamed steps go through the same wrapper (`Live::run` in `core/agent/segment.r
 
 | Class | Rule |
 |---|---|
-| Risky clicks | A click on a node whose name or value contains one of these as a whole word or phrase: delete, remove, erase, format, uninstall, install, send, post, publish, pay, buy, purchase, checkout, check out, place order, confirm and pay, commit to buy, bid, transfer, submit order, subscribe, allow, grant, call, empty trash, factory reset, sign out, log out, discard. "Callout" and "Sender details" do not match. |
-| Permanent delete | The chord `Shift+Delete`. |
+| Risky clicks | A click on a node whose name or value contains a word that buys, sends, deletes or changes the system, as a whole word or phrase: delete, remove, install, send, submit, reply, post, pay, buy, order, donate, confirm, subscribe, allow, call, move to trash, sign out and more, also in Vietnamese, German, Spanish, Portuguese, French, Italian, Dutch, Polish, Turkish, Russian, Ukrainian, Arabic, Hindi, Japanese, Chinese, Korean and Thai. The lists are in `core/agent/risk.rs`. All languages are always on. Invisible characters and line breaks in a label are ignored. "Callout", "Orders" and "Order history" do not match. |
+| Unknown buttons | On a window whose title says checkout or payment, every button except plain ones such as Cancel, Back or Edit. On a window where a message is written, a button without a name. |
+| Enter or Space on a button | Pressing Enter or Space, or typing a space or a line break, while a risky button has the focus asks like a click on it. So does a Tab followed by such a press in one step, when a risky button is on the screen. |
+| Permanent delete | A chord with Shift and Delete, in any spelling or order. |
+| Running a line in a terminal | When a terminal has the keyboard: typed text with a line break or control character, `Enter`, `Ctrl+J`, `Ctrl+M`, `Ctrl+O` and the paste chords. This asks for every command, also a read-only one, because the line may already hold something else. A terminal is known by its app id, by the process behind the window, or by the role of the focused node. |
 | Enter that sends | `Enter` (also with modifiers), or typed text with a line break in it, when the app in front is a chat app: Google Messages, Telegram, WhatsApp, Signal, Slack, Discord, Messenger, Element. |
-| Shell commands | Every `shell` step asks, unless each command on the line is on the read-only list (`ls`, `cat`, `grep`, `find`, `git status`, `cargo build`, …). These always ask: `sudo`, `rm`, `mkfs`, `dd`, `shutdown`, `reboot`, `chmod -R`, `chown -R`, pipes into `sh` or `bash`, `curl`, `wget`, `git push`, `git reset --hard`, `pacman`, `yay`, `npm publish`; a redirect into a file (`>`, `>>`, except to `/dev/null`); command substitution (`$(…)`, backticks); `find` with `-delete` or `-exec`; `env NAME=value command`; `git branch -d`. |
+| Shell commands | Every `shell` step asks, unless each command on the line is on the read-only list (`ls`, `cat`, `grep`, `find`, `git status`, …). Editors, pagers, `man` and `cargo` are not on it, because they can start other programs. These always ask: `sudo`, `rm`, `mkfs`, `dd`, `shutdown`, `reboot`, `chmod -R`, `chown -R`, pipes into `sh` or `bash`, `curl`, `wget`, `git push`, `git reset --hard`, `pacman`, `yay`, `npm publish`; a redirect into a file (`>`, `>>`, `>&name`, except to `/dev/null`); command substitution (`$(…)`, backticks); options that write a file, delete or start a program (`find -delete`, `-exec`, `-fprint`; `rg --pre`; `git diff --output`; `tree -o`; `file -C`; `history -w`); `git branch` unless it only lists. Options are checked after quotes and backslashes are removed, and a word that the shell could still turn into an option (`$X`, `-del*`) asks. So does a line the check cannot follow exactly: here-documents, `${…}`, comments, tabs (`core/agent/shell_line.rs`). A command with any other control character is refused, also with `--yes`. |
+| Reading secrets | A read-only command still asks when it may print a key: `env`, `ps e`, `$..._KEY` and similar variables, `/proc/*/environ`, and anything in `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.config/parachute`, `.env` files and the like, also through a shell pattern, and `grep -r` over the home folder (`agent/private.rs`). |
+| Sending terminal text | Putting a web address in a field, or pressing Enter on one, asks when the address holds a piece of the agent terminal's output, or a long code while there is such output. The question names the site only. |
+
+Text from a model or a screen is escaped before it goes into a question (`risk::printable`), so an escape code cannot redraw the question in a terminal.
 
 The prompt also tells the model never to press Allow or Grant and never to delete, send, buy, post or install unless the task asks. The policy does not rely on that.
 
@@ -578,7 +585,7 @@ The model saying "done" is not proof. An independent checker decides (`core/agen
 
 | Checker | How it decides |
 |---|---|
-| **Jev** (TypeSafe; needs `TYPESAFE_API_KEY`) | One typed question, "Does the screen show clear evidence that the task is complete?", answered with a probability. 0.8 or more: Confirmed. 0.2 or less: Contradicted. Between: Uncertain. Model `jev-latest`, or `PARACHUTE_JEV_MODEL`. |
+| **Jev** (TypeSafe; needs `TYPESAFE_API_KEY`) | One typed question, "Does the screen show clear evidence that the task is complete?", answered with a probability. 0.8 or more: Confirmed. 0.2 or less: Contradicted. Between: Uncertain. Model `jev-latest`, or `PARACHUTE_JEV_MODEL`. `checker.jev = false` (`PARACHUTE_JEV=0`) turns it off, whatever keys are set. |
 | **Model checker** | A chat model gets `VERIFY_SYSTEM` (`core/agent/prompt.rs`), the task, the steps that ran and the view. It answers `{"verdict":"confirmed"\|"contradicted"\|"uncertain","why":"..."}`. Anything else is Uncertain. |
 | **Offline** | Always Uncertain. Used in tests. |
 
@@ -677,7 +684,7 @@ Other numbers from the same report:
 | The log (stderr; logcat tag `Parachute` in Android debug builds; release builds log only events and times) | Per segment: `segment 1: <note> (2098 ms model, first text at 1531 ms)`, the effects, `(3 steps ran while the reply streamed, 2097 ms)`, `-> ok: … (2104 ms)`. Per check: `check (chain): Confirmed, jev: jev p(done)=1.00 (253 ms)`. |
 | `parachute run --json` | The `Outcome`: `ms`, `model_calls`, `model_calls_ms`, `model_first_text_ms`, token counts, `turns` (note, result, `model_ms`, `run_ms`, actions), and `timing`. |
 | `timing` | `observe_ms`, `model_ms`, `run_ms`, `check_ms`, `first_action_ms` (start of the run to the first effect; 0 if none) and `harness_ms` (the total minus model and checker time). |
-| `~/.local/state/parachute/runs.jsonl` | One line per task on Linux: `{"task": ..., "outcome": ...}` (`log_outcome` in `crates/parachute/src/main.rs`). |
+| `~/.local/state/parachute/runs.jsonl` | One line per task on Linux, readable only by you: `{"task": ..., "outcome": ...}` (`log_outcome` in `crates/parachute/src/main.rs`). |
 | `files/runs.jsonl` in the Android app's data | One line per run: task, ok, stopped, summary, text (what was shown), model, timing, outcome. |
 | The Android `timing {…}` log line | With voice it adds `speech_end_to_transcript_ms`, `speech_end_to_first_action_ms`, `speech_end_to_task_done_ms` and `speech_end_to_result_spoken_ms` (`TaskRunner.kt`). |
 | `parachute listen` | A `timing:` line per request, or `--json` (see [omarchy.md](omarchy.md)). |
