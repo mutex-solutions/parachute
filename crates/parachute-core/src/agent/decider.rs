@@ -87,13 +87,24 @@ pub struct Jev {
 }
 
 impl Jev {
+    /// Jev, when its key is set and it is not switched off (`checker.jev`, PARACHUTE_JEV=0).
     pub fn from_env() -> Option<Self> {
-        let key = std::env::var("TYPESAFE_API_KEY")
-            .ok()
-            .filter(|k| !k.trim().is_empty())?;
+        Self::resolve(|n| std::env::var(n).ok())
+    }
+
+    /// True when the settings say never to ask Jev, whatever keys are around.
+    pub fn switched_off(var: impl Fn(&str) -> Option<String>) -> bool {
+        var("PARACHUTE_JEV")
+            .is_some_and(|v| matches!(v.trim().to_lowercase().as_str(), "0" | "false" | "off" | "no"))
+    }
+
+    fn resolve(var: impl Fn(&str) -> Option<String>) -> Option<Self> {
+        if Self::switched_off(&var) {
+            return None;
+        }
         Some(Self {
-            key,
-            model: std::env::var("PARACHUTE_JEV_MODEL").unwrap_or_else(|_| "jev-latest".into()),
+            key: var("TYPESAFE_API_KEY").filter(|k| !k.trim().is_empty())?,
+            model: var("PARACHUTE_JEV_MODEL").unwrap_or_else(|| "jev-latest".into()),
         })
     }
 }
@@ -232,6 +243,22 @@ impl Decider for Chain<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_switch_beats_the_key() {
+        let jev = |switch: Option<&str>| {
+            let switch = switch.map(String::from);
+            Jev::resolve(move |n| match n {
+                "TYPESAFE_API_KEY" => Some("made-up".into()),
+                "PARACHUTE_JEV" => switch.clone(),
+                _ => None,
+            })
+        };
+        assert!(jev(None).is_some());
+        assert!(jev(Some("1")).is_some());
+        assert!(jev(Some("0")).is_none());
+        assert!(jev(Some("off")).is_none());
+    }
 
     struct Fixed(Verdict);
     impl Decider for Fixed {

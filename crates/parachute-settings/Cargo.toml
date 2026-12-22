@@ -19,6 +19,7 @@ gui = ["dep:gtk", "dep:adw"]
 
 [dependencies]
 parachute-config = { path = "../parachute-config" }
+parachute-core = { path = "../parachute-core" }
 serde_json.workspace = true
 gtk = { package = "gtk4", version = "0.11", features = ["v4_12"], optional = true }
 adw = { package = "libadwaita", version = "0.9", features = ["v1_5"], optional = true }

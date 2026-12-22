@@ -122,7 +122,7 @@ Pick one:
 # Anthropic
 parachute config set model.provider anthropic
 parachute config set model.name claude-sonnet-5-6
-parachute config set secrets.api_key sk-ant-...
+parachute config set secrets.api_key       # asks for the key; it is not shown
 ```
 
 ```sh
@@ -130,7 +130,7 @@ parachute config set secrets.api_key sk-ant-...
 parachute config set model.provider openai
 parachute config set model.base_url https://api.openai.com/v1
 parachute config set model.name gpt-6.1-terra
-parachute config set secrets.api_key sk-...
+parachute config set secrets.api_key       # asks for the key; it is not shown
 ```
 
 ```sh
@@ -140,6 +140,9 @@ parachute config set model.base_url http://localhost:11434/v1
 parachute config set model.name qwen4:35b
 parachute config set secrets.api_key ollama
 ```
+
+Do not put a real key on the command line: it would stay in your shell history. A script can
+pipe it in: `parachute config set secrets.api_key < key-file`.
 
 Then check:
 
@@ -265,7 +268,7 @@ parachute config set voice.speech_base_url http://localhost:8000/v1
 parachute config set voice.stt_model istupakov/parakeet-tdt-0.6b-v3-onnx
 parachute config set voice.tts_model speaches-ai/Kokoro-82M-v1.0-ONNX
 parachute config set voice.tts_voice af_heart
-parachute config set secrets.speech_api_key ...     # only if the server wants a key
+parachute config set secrets.speech_api_key         # asks; only if the server wants a key
 ```
 
 Or ElevenLabs:
@@ -273,7 +276,7 @@ Or ElevenLabs:
 ```sh
 parachute config set voice.stt elevenlabs
 parachute config set voice.tts elevenlabs
-parachute config set secrets.elevenlabs_api_key ...
+parachute config set secrets.elevenlabs_api_key     # asks for the key
 ```
 
 Check it. The voice step of the self-test says one sentence aloud:
