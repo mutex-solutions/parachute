@@ -259,7 +259,7 @@ object TaskRunner {
         val text = words.shown
         val spoken = words.spoken
         line(if (ok) "DONE: $text" else if (stopped) "STOPPED" else "NOT DONE: $text")
-        if (!ok && !stopped) line("why: ${summary.ifBlank { error }}")
+        if (!ok && !stopped && summary.ifBlank { error }.trim() != text) line("why: ${summary.ifBlank { error }}")
         AgentService.finish(app, spoken)
         runningId = 0L
         // The pill: unless the user closed it meanwhile, it stays up with the result (Stop goes back to waiting).
