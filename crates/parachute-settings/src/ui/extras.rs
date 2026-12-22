@@ -422,6 +422,7 @@ fn show_report(
     while let Some(child) = into.first_child() {
         into.remove(&child);
     }
+    into.set_visible(true);
     let output = strip_ansi(output);
     let Some(checks) = report::parse(&output) else {
         let missing = output.contains("unrecognized subcommand") || output.contains("cannot run it");
@@ -529,13 +530,8 @@ pub fn self_test(ctx: &Rc<Ctx>) -> gtk::Widget {
         .spacing(8)
         .margin_top(6)
         .build();
-    let hint = gtk::Label::builder()
-        .label("Self-test: Parachute opens a small window of its own and drives it with a fixed script. It reads the screen, clicks, types and checks the result.\nDoctor: checks the setup around it (model, keys, speech, microphone, this desktop).")
-        .xalign(0.0)
-        .wrap(true)
-        .build();
-    hint.add_css_class("page-help");
-    result.append(&hint);
+    // Empty until a run: the page's first paragraph already says what the buttons do.
+    result.set_visible(false);
     column.append(&result);
 
     // The buttons wrap onto a second line in a narrow window (a half-width tile).

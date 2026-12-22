@@ -164,6 +164,34 @@ pub fn write(status: &Status, pid: Option<u32>) -> std::io::Result<()> {
     std::fs::rename(tmp, state_file())
 }
 
+/// Marks one task in the state file, so the bar shows work that runs without the pill:
+/// `working` while this process lives, then `done` or `error` for a few seconds.
+/// A process that dies without [`RunMark::finish`] reads as idle (its pid is gone).
+/// Failing to write is not an error: the bar is only a display.
+pub struct RunMark;
+
+impl RunMark {
+    /// Write `working` with the task as the detail, tied to this process.
+    pub fn start(task: &str) -> Self {
+        let detail: String = task.chars().take(80).collect();
+        let status = Status {
+            state: State::Working,
+            detail,
+        };
+        let _ = write(&status, Some(std::process::id()));
+        RunMark
+    }
+
+    /// Write how it ended. No pid: the result outlives this process for a few seconds.
+    pub fn finish(self, ok: bool) {
+        let status = Status {
+            state: if ok { State::Done } else { State::Error },
+            detail: String::new(),
+        };
+        let _ = write(&status, None);
+    }
+}
+
 /// Read the state file. Missing, unreadable or stale: idle.
 pub fn read_file() -> Status {
     let Ok(text) = std::fs::read_to_string(state_file()) else {
