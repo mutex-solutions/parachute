@@ -54,7 +54,7 @@ BarWidget {
     phase = phases.indexOf(next) >= 0 ? next : "idle"
     tip = String(msg.tooltip || "")
     tint = typeof msg.color === "string" && /^#[0-9a-fA-F]{6}$/.test(msg.color) ? msg.color : ""
-    if (Array.isArray(msg.smoke) && msg.smoke.length === 3) smoke3 = msg.smoke
+    if (Array.isArray(msg.smoke) && msg.smoke.length >= 3) smoke3 = msg.smoke.slice(0, 3)
     installed = true
     failures = 0
   }

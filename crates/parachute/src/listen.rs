@@ -49,7 +49,7 @@ pub struct ListenArgs {
     pub quiet: bool,
     pub model: Option<String>,
     pub yes: bool,
-    pub max_turns: u32,
+    pub max_turns: Option<u32>,
     pub verbose: bool,
     pub json: bool,
     pub save_audio: Option<PathBuf>,
@@ -183,6 +183,7 @@ pub fn run(a: ListenArgs) -> Result<i32> {
         return Ok(0);
     }
     // Check the settings before the socket is claimed, so a typo is reported at once.
+    let max_turns = crate::turns(a.max_turns)?;
     let turn = TurnConfig::from_env()?;
     let merge = merge_window_from_env()?;
     // Claim the socket first: a quick tap of a push-to-talk key must find us.
@@ -273,7 +274,11 @@ pub fn run(a: ListenArgs) -> Result<i32> {
     let mut code = 0;
     let mut first = true;
     loop {
-        ctl.set(Phase::Listening);
+        // The first recording began above. Entering the phase again would forget the release
+        // of a push-to-talk key that was let go in the meantime.
+        if !first {
+            ctl.set(Phase::Listening);
+        }
         crate::ui::listening(std::mem::take(&mut first));
         ear.set_mode(Mode::Request);
         let heard = match ear.next(&|| sig.dismissed()) {
@@ -364,10 +369,10 @@ pub fn run(a: ListenArgs) -> Result<i32> {
                 let r = crate::run_agent(
                     &mut platform,
                     &task,
-                    "segments",
+                    parachute_core::agent::Mode::Segments,
                     a.model.as_deref(),
                     &mut *approver(a.yes),
-                    a.max_turns,
+                    max_turns,
                     a.verbose,
                     crate::Extras {
                         cancel: Some(sig.cancel.clone()),
@@ -426,24 +431,32 @@ pub fn run(a: ListenArgs) -> Result<i32> {
                 None
             }
         });
-        println!(
+        // With --json, stdout has the JSON line of each request and nothing else.
+        let tell = |line: String| {
+            if a.json {
+                eprintln!("{line}");
+            } else {
+                println!("{line}");
+            }
+        };
+        tell(format!(
             "{} {}",
             if out.ok { "DONE:" } else { "NOT DONE:" },
             out.user_text()
-        );
-        println!("said: {}", answer.as_deref().unwrap_or("(nothing)"));
+        ));
+        tell(format!("said: {}", answer.as_deref().unwrap_or("(nothing)")));
         if !out.ok && !out.summary.trim().is_empty() {
             eprintln!("parachute listen: why: {}", out.summary.trim());
         }
         if let Some(p) = &plan_report {
-            println!(
+            tell(format!(
                 "plan check: {} after {} plan(s); planning {} ms (first plan {} ms), speaking and answer {} ms",
                 if p.approved { "approved" } else { "not approved" },
                 p.rounds,
                 p.model_ms,
                 p.first_plan_ms,
                 p.wait_ms
-            );
+            ));
         }
         let t = Timing::new(&heard, &out, ack_sound, agent_done, answer_sound);
         if a.json {

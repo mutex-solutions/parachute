@@ -10,6 +10,7 @@ authors.workspace = true
 
 [dependencies]
 parachute-core = { path = "../parachute-core" }
+parachute-config = { path = "../parachute-config" }
 anyhow.workspace = true
 serde_json.workspace = true
 smithay-client-toolkit = { version = "0.19", default-features = false, features = ["calloop"] }

@@ -65,6 +65,8 @@ impl State {
 pub struct Status {
     pub state: State,
     pub detail: String,
+    /// It comes from an assistant on screen: Esc stops its work, and its key closes it.
+    pub open: bool,
 }
 
 impl Status {
@@ -72,6 +74,7 @@ impl Status {
         Self {
             state: State::Idle,
             detail: String::new(),
+            open: false,
         }
     }
 
@@ -84,17 +87,28 @@ impl Status {
             .find_map(|k| v.get(*k).and_then(Value::as_str))
             .unwrap_or("")
             .to_string();
-        Some(Self { state, detail })
+        Some(Self {
+            state,
+            detail,
+            open: false,
+        })
     }
 }
 
-/// `$XDG_RUNTIME_DIR/parachute`, or `~/.local/state/parachute` without a runtime directory.
+/// `$XDG_STATE_HOME/parachute`, or `~/.local/state/parachute`.
+pub fn state_dir() -> Option<PathBuf> {
+    let var = |n: &str| std::env::var_os(n).filter(|d| !d.is_empty()).map(PathBuf::from);
+    var("XDG_STATE_HOME")
+        .or_else(|| Some(var("HOME")?.join(".local/state")))
+        .map(|d| d.join("parachute"))
+}
+
+/// `$XDG_RUNTIME_DIR/parachute`, or the state folder without a runtime directory.
 pub fn runtime_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR").filter(|d| !d.is_empty()) {
         return PathBuf::from(dir).join("parachute");
     }
-    let home = std::env::var_os("HOME").unwrap_or_default();
-    PathBuf::from(home).join(".local/state/parachute")
+    state_dir().unwrap_or_else(|| PathBuf::from(".local/state/parachute"))
 }
 
 /// The socket of the assistant on screen (the same rule as `parachute_core::ui_event`).
@@ -125,6 +139,7 @@ pub fn ask_pill() -> Option<Status> {
             return Some(Status {
                 state,
                 detail: String::new(),
+                open: true,
             });
         }
     }
@@ -192,16 +207,27 @@ impl RunMark {
         let status = Status {
             state: State::Working,
             detail,
+            open: false,
         };
         let _ = write(&status, Some(std::process::id()));
         RunMark
     }
 
-    /// Write how it ended. No pid: the result outlives this process for a few seconds.
-    pub fn finish(self, ok: bool) {
+    /// Write how it ended (`None`: it could not even start). No pid: the result outlives this
+    /// process for a few seconds.
+    pub fn finish(self, out: Option<&parachute_core::agent::Outcome>) {
+        let state = match out {
+            Some(o) if o.ok => State::Done,
+            Some(o) if o.stopped() => State::Idle,
+            _ => State::Error,
+        };
         let status = Status {
-            state: if ok { State::Done } else { State::Error },
-            detail: String::new(),
+            state,
+            detail: match (state, out) {
+                (State::Error, Some(o)) => o.user_text(),
+                _ => String::new(),
+            },
+            open: false,
         };
         let _ = write(&status, None);
     }

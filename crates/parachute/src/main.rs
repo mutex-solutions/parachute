@@ -9,6 +9,7 @@ mod doctor;
 mod listen;
 mod mcp;
 mod report;
+mod runs;
 mod shell;
 mod stoppable;
 mod ui;
@@ -36,6 +37,23 @@ enum Target {
     Android,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+enum RunMode {
+    /// Several actions per model call
+    Segments,
+    /// One action per model call
+    Step,
+}
+
+impl From<RunMode> for parachute_core::agent::Mode {
+    fn from(m: RunMode) -> Self {
+        match m {
+            RunMode::Segments => Self::Segments,
+            RunMode::Step => Self::Step,
+        }
+    }
+}
+
 #[derive(Subcommand)]
 enum Cmd {
     /// Print the active window as the model sees it
@@ -53,17 +71,18 @@ enum Cmd {
     /// Do a task: the model plans short programs, the runtime runs them locally
     Run {
         task: String,
-        /// segments (default) or step
-        #[arg(long, default_value = "segments")]
-        mode: String,
+        /// How much one model call may do
+        #[arg(long, value_enum, default_value = "segments")]
+        mode: RunMode,
         /// Model id (default: PARACHUTE_MODEL)
         #[arg(long)]
         model: Option<String>,
         /// Approve risky actions (buy, send, delete...) without asking
         #[arg(long)]
         yes: bool,
-        #[arg(long, env = "PARACHUTE_MAX_TURNS", default_value_t = 12)]
-        max_turns: u32,
+        /// Most model turns (default: PARACHUTE_MAX_TURNS or model.max_turns, else 12)
+        #[arg(long)]
+        max_turns: Option<u32>,
         /// Print the view the model sees each turn
         #[arg(short, long)]
         verbose: bool,
@@ -130,8 +149,9 @@ enum Cmd {
         /// Approve risky actions (buy, send, delete...) without asking
         #[arg(long)]
         yes: bool,
-        #[arg(long, env = "PARACHUTE_MAX_TURNS", default_value_t = 12)]
-        max_turns: u32,
+        /// Most model turns (default: PARACHUTE_MAX_TURNS or model.max_turns, else 12)
+        #[arg(long)]
+        max_turns: Option<u32>,
         /// Print the view the model sees each turn
         #[arg(short, long)]
         verbose: bool,
@@ -352,7 +372,7 @@ fn main() -> Result<()> {
             let result = run_task(
                 &mut platform,
                 &task,
-                &mode,
+                mode,
                 model.as_deref(),
                 yes,
                 max_turns,
@@ -360,8 +380,10 @@ fn main() -> Result<()> {
                 json,
                 plan,
             );
-            mark.finish(result.is_ok());
-            result?;
+            mark.finish(result.as_ref().ok());
+            if !result?.ok {
+                std::process::exit(1);
+            }
         }
         Cmd::Terminal => parachute_linux::terminal::show()?,
         Cmd::Windows => print!("{}", mcp::linux_windows()?),
@@ -383,15 +405,16 @@ fn main() -> Result<()> {
 fn run_task<P: parachute_core::agent::Platform>(
     platform: &mut P,
     task: &str,
-    mode: &str,
+    mode: RunMode,
     model: Option<&str>,
     yes: bool,
-    max_turns: u32,
+    max_turns: Option<u32>,
     verbose: bool,
     json: bool,
     plan: bool,
-) -> Result<()> {
+) -> Result<parachute_core::agent::Outcome> {
     use parachute_core::agent::policy;
+    let max_turns = turns(max_turns)?;
     let mut ask = TtyApprover;
     let mut allow = policy::AllowAll;
     let mut deny = policy::DenyRisky;
@@ -425,7 +448,16 @@ fn run_task<P: parachute_core::agent::Platform>(
         plan_always: plan || plan_check_from_env(),
         ..Extras::default()
     };
-    let (out, _) = run_agent(platform, task, mode, model, approver, max_turns, verbose, extras)?;
+    let (out, _) = run_agent(
+        platform,
+        task,
+        mode.into(),
+        model,
+        approver,
+        max_turns,
+        verbose,
+        extras,
+    )?;
     if json {
         println!("{}", serde_json::to_string_pretty(&out)?);
     } else {
@@ -443,10 +475,19 @@ fn run_task<P: parachute_core::agent::Platform>(
             out.ms as f64 / 1000.0
         );
     }
-    if !out.ok {
-        std::process::exit(1);
+    Ok(out)
+}
+
+/// The most model turns of a task: what the caller says, else `PARACHUTE_MAX_TURNS` (which
+/// `model.max_turns` in config.toml sets), else 12.
+pub(crate) fn turns(given: Option<u32>) -> Result<u32> {
+    match (given, std::env::var("PARACHUTE_MAX_TURNS")) {
+        (Some(n), _) => Ok(n),
+        (None, Ok(v)) if !v.trim().is_empty() => v.trim().parse().map_err(|_| {
+            anyhow::anyhow!("PARACHUTE_MAX_TURNS (model.max_turns) must be a whole number, not {v:?}")
+        }),
+        _ => Ok(12),
     }
-    Ok(())
 }
 
 /// `PARACHUTE_PLAN_CHECK=1` (or `on`, `true`, `yes`) turns the plan check on for every task.
@@ -474,7 +515,7 @@ pub(crate) struct Extras<'a> {
 pub(crate) fn run_agent<P: parachute_core::agent::Platform + ?Sized>(
     platform: &mut P,
     task: &str,
-    mode: &str,
+    mode: parachute_core::agent::Mode,
     model: Option<&str>,
     approver: &mut dyn parachute_core::agent::policy::Approver,
     max_turns: u32,
@@ -485,7 +526,7 @@ pub(crate) fn run_agent<P: parachute_core::agent::Platform + ?Sized>(
     Option<parachute_core::agent::plan::PlanReport>,
 )> {
     use parachute_core::agent::model::{Fallback, Model, default_check_model};
-    use parachute_core::agent::{self, Mode, Options, decider, model::HttpModel};
+    use parachute_core::agent::{self, Options, decider, model::HttpModel};
     let model = HttpModel::from_env(model)?;
     // The final check uses a faster model than the planner: PARACHUTE_CHECK_MODEL, else a known
     // fast model on the same endpoint (falling back to the planner if it is not served there).
@@ -501,12 +542,13 @@ pub(crate) fn run_agent<P: parachute_core::agent::Platform + ?Sized>(
             None => None,
         },
     };
-    // In a session the user can stop the work: no call may outlast the stop.
+    // One flag for every way to stop: the caller's own, the pill, `parachute stop`. The models
+    // look at it too, so no call outlasts the stop.
+    let cancel = extras.cancel.clone().unwrap_or_default();
+    let _pill_stop = ui::pass_stop_to(&cancel);
+    let _outside_stop = runs::stoppable(cancel.clone());
     let stoppable = |m: Box<dyn Model + Send + Sync>| -> Box<dyn Model> {
-        match &extras.cancel {
-            Some(c) => Box::new(stoppable::Stoppable::new(m, c.clone())),
-            None => m,
-        }
+        Box::new(stoppable::Stoppable::new(m, cancel.clone()))
     };
     let check_model = check_model.map(&stoppable);
     let planner = stoppable(Box::new(HttpModel::from_env(Some(&model.model))?));
@@ -524,17 +566,11 @@ pub(crate) fn run_agent<P: parachute_core::agent::Platform + ?Sized>(
     ui::emit(parachute_core::ui_event::UiEvent::Working {
         task: task.to_string(),
     });
-    let run_over = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let cancel = ui::cancel_flag(extras.cancel.clone(), &run_over);
     let opts = Options {
-        mode: if mode == "step" {
-            Mode::Step
-        } else {
-            Mode::Segments
-        },
+        mode,
         max_turns,
         verbose,
-        cancel,
+        cancel: Some(cancel.clone()),
         // PARACHUTE_STREAM=0 waits for each whole reply before running its steps.
         stream: std::env::var("PARACHUTE_STREAM").map_or(true, |v| v.trim() != "0"),
         // PARACHUTE_TARGET_MAPS=0 hides the maps of apps the task names.
@@ -579,7 +615,6 @@ pub(crate) fn run_agent<P: parachute_core::agent::Platform + ?Sized>(
             ui::progress(l);
         },
     );
-    run_over.store(true, std::sync::atomic::Ordering::SeqCst);
     ui::emit(parachute_core::ui_event::UiEvent::Done {
         ok: out.ok,
         summary: out.summary.clone(),
@@ -669,10 +704,10 @@ fn android(cmd: Cmd, serial: Option<&str>) -> Result<()> {
             if let Some(e) = &b.read_error {
                 anyhow::bail!("cannot read the screen of {serial}: {e}");
             }
-            run_task(
+            let out = run_task(
                 &mut b,
                 &task,
-                &mode,
+                mode,
                 model.as_deref(),
                 yes,
                 max_turns,
@@ -680,6 +715,9 @@ fn android(cmd: Cmd, serial: Option<&str>) -> Result<()> {
                 json,
                 plan,
             )?;
+            if !out.ok {
+                std::process::exit(1);
+            }
         }
         Cmd::Windows => print!("{}", mcp::android_apps(&b)),
         Cmd::Terminal => anyhow::bail!("there is no agent terminal on Android"),
@@ -750,17 +788,15 @@ impl parachute_core::agent::plan::PlanApprover for RefusePlans {
     }
 }
 
-/// Append one JSON line per task to ~/.local/state/parachute/runs.jsonl, a file only the user
+/// Append one JSON line per task to runs.jsonl in the state folder (`$XDG_STATE_HOME/parachute`,
+/// else ~/.local/state/parachute), a file only the user
 /// can read: it holds what was asked and what came back.
 fn log_outcome(task: &str, out: &parachute_core::agent::Outcome) {
-    let Some(home) = std::env::var_os("HOME") else {
+    let Some(dir) = shell::state::state_dir() else {
         return;
     };
     let line = serde_json::json!({"task": task, "outcome": out, "user_text": out.user_text()}).to_string();
-    append_history(
-        &std::path::PathBuf::from(home).join(".local/state/parachute"),
-        &line,
-    );
+    append_history(&dir, &line);
 }
 
 /// Failing to write is not an error: the task itself is done.

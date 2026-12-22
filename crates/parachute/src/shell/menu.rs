@@ -131,19 +131,6 @@ fn pick() -> Result<Option<Action>> {
     Ok(by_label(&String::from_utf8_lossy(&out.stdout)))
 }
 
-/// Run the first of `tries` that this build knows. The argument parser answers an unknown
-/// command with exit code 2, and then the next is tried: the on-screen assistant's command
-/// first, then the `listen` fallback of a build without it.
-fn first_known(tries: &[&[&str]]) -> Result<()> {
-    for args in tries {
-        let status = me().args(*args).stderr(Stdio::null()).status()?;
-        if status.code() != Some(2) {
-            break;
-        }
-    }
-    Ok(())
-}
-
 /// Wait up to three seconds for the assistant to answer on its socket.
 pub(crate) fn came_up() -> bool {
     for _ in 0..12 {
@@ -193,17 +180,22 @@ fn in_terminal(command: &str) -> Result<()> {
 pub fn act(action: Action) -> Result<()> {
     match action {
         // `parachute assistant` says so itself (a notification) when it cannot start.
-        Action::Talk => first_known(&[&["assistant", "toggle"], &["listen", "--once"]]),
-        Action::Stop => first_known(&[&["stop"], &["listen", "--stop"]]),
+        Action::Talk => match me().args(["assistant", "toggle"]).status()? {
+            s if s.success() => Ok(()),
+            _ => bail!("the assistant did not start"),
+        },
+        Action::Stop => {
+            crate::ui::stop(false);
+            Ok(())
+        }
         Action::Quit => {
-            first_known(&[&["assistant", "close"], &["listen", "--stop"]])?;
-            let _ = std::fs::remove_file(super::state::state_file());
+            crate::ui::quit();
             Ok(())
         }
         Action::Settings => super::settings(),
         Action::Selftest => {
             let exe = std::env::current_exe()?;
-            in_terminal(&format!("'{}' demo", exe.display()))
+            in_terminal(&format!("{} demo", super::setup::sh_word(&exe.to_string_lossy())))
         }
         Action::Help => {
             let local = [
