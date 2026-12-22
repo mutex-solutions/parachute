@@ -15,6 +15,7 @@ import java.io.File
  *   ... -a dev.parachute.android.debug.RUN --es task "Turn on Dark theme"
  *   ... -a dev.parachute.android.debug.LISTEN --es wav speech.wav     (a file in the app's files/ folder)
  *   ... -a dev.parachute.android.debug.STOP
+ *   ... -a dev.parachute.android.debug.UI --es state working --es text "Turn on Dark theme"   (see UiDebug)
  *
  * RUN and LISTEN go through the activity, so they take exactly the path a tap on Run or the mic takes.
  */
@@ -44,6 +45,7 @@ class DebugReceiver : BroadcastReceiver() {
                 else withActivity(context) { it.listenForTest(wav) }
             }
             "$PREFIX.STOP" -> TaskRunner.stop()
+            "$PREFIX.UI" -> UiDebug.handle(context, intent)
         }
     }
 

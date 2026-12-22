@@ -133,6 +133,15 @@ Ideas only, no code copied: ending a turn sooner when the early transcript is a 
 command (crates/parachute-voice/src/turn.rs) follows app/speech.js and app/complete.js.
 
 -------------------------------------------------------------------------------
+webgl-noise (https://github.com/ashima/webgl-noise, also stegu/webgl-noise)
+Copyright (C) 2011 Ashima Arts (Ian McEwan). Copyright (C) 2011-2016 Stefan
+Gustavson. MIT License.
+
+The 3D simplex noise function `snoise` in the Android smoke and edge-glow
+shaders (android/app/src/main/java/dev/parachute/android/ui/Smoke.kt), ported
+from GLSL to AGSL.
+
+-------------------------------------------------------------------------------
 MIT License text (applies to the portions above, with the copyright lines
 given for each project):
 
