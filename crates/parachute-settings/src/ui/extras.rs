@@ -280,7 +280,7 @@ pub fn bindings(ctx: &Rc<Ctx>) -> gtk::Widget {
         .spacing(12)
         .build();
     notice.add_css_class("notice");
-    let notice_text = gtk::Label::builder().xalign(0.0).hexpand(true).build();
+    let notice_text = gtk::Label::builder().xalign(0.0).hexpand(true).wrap(true).build();
     notice.append(&notice_text);
     let write = gtk::Button::builder().label("Write missing bindings").build();
     write.add_css_class("primary");
@@ -538,20 +538,27 @@ pub fn self_test(ctx: &Rc<Ctx>) -> gtk::Widget {
     result.append(&hint);
     column.append(&result);
 
-    let buttons = gtk::Box::builder()
-        .orientation(gtk::Orientation::Horizontal)
-        .spacing(10)
+    // The buttons wrap onto a second line in a narrow window (a half-width tile).
+    let buttons = gtk::FlowBox::builder()
+        .selection_mode(gtk::SelectionMode::None)
+        .column_spacing(10)
+        .row_spacing(8)
+        .min_children_per_line(1)
+        .max_children_per_line(4)
+        .halign(gtk::Align::Start)
         .build();
+    buttons.add_css_class("button-flow");
     let run = gtk::Button::builder().label("Run self-test").build();
     run.add_css_class("primary");
     let pill = button("Play pill demo");
     let doctor = button("Run doctor");
     let copy = button("Copy report");
     copy.set_sensitive(false);
-    buttons.append(&run);
-    buttons.append(&pill);
-    buttons.append(&doctor);
-    buttons.append(&copy);
+    for b in [&run, &pill, &doctor, &copy] {
+        // Tab goes to the button, not to the cell around it.
+        let cell = gtk::FlowBoxChild::builder().focusable(false).child(b).build();
+        buttons.append(&cell);
+    }
     column.append(&buttons);
 
     let last: Rc<std::cell::RefCell<String>> = Rc::default();

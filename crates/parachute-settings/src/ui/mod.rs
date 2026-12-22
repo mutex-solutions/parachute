@@ -410,7 +410,7 @@ fn build(
         .title("Parachute Settings")
         .default_width(940)
         .default_height(690)
-        .width_request(720)
+        .width_request(680)
         .height_request(480)
         .content(&toasts)
         .build();

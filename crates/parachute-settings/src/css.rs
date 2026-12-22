@@ -191,6 +191,7 @@ window.parachute .sidebar-pane {{ background-color: {bg}; border-right: 1px soli
 .parachute .result-box.warn {{ border-color: {warn}; color: {warn}; }}
 .parachute .notice {{ border: 1px solid {warn}; border-radius: {control}px; padding: 8px 8px 8px 14px; }}
 .parachute .notice > label {{ color: {warn}; font-weight: 600; }}
+.parachute .button-flow, .parachute .button-flow > flowboxchild {{ padding: 0; margin: 0; background: transparent; border: none; outline: none; }}
 .parachute label.clash {{ color: {warn}; font-weight: 600; padding: 10px 14px; }}
 .parachute entry.has-default > text > placeholder {{ color: {fg}; opacity: 1; }}
 

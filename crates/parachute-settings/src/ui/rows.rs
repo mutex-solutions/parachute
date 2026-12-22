@@ -17,7 +17,8 @@ fn base(row: &Row) -> adw::ActionRow {
         .subtitle_lines(2)
         .tooltip_text(form::plain(row.key.help))
         .build();
-    r.set_title_lines(1);
+    // Two lines, so a narrow window wraps a title instead of cutting it.
+    r.set_title_lines(2);
     // Tab goes from control to control, not through the rows around them.
     r.set_focusable(false);
     r
