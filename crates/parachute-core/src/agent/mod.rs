@@ -10,6 +10,7 @@ pub mod policy;
 pub mod prompt;
 pub mod say;
 pub mod segment;
+pub mod shell_line;
 pub mod sse;
 
 use crate::{Backend, Program, view};
