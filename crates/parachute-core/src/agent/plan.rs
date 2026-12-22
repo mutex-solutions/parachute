@@ -28,7 +28,7 @@
 
 use super::model::{Model, Msg, extract_json};
 use super::policy::Approver;
-use super::{Options, Outcome, Platform, Timing, decider::Decider};
+use super::{End, Options, Outcome, Platform, Timing, decider::Decider};
 use serde::Serialize;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -521,8 +521,16 @@ pub fn run_task_checked<P: Platform + ?Sized>(
 
 /// The outcome of a run that never started.
 pub fn not_run(why: &str, plan: &PlanReport) -> Outcome {
+    let end = if why == super::STOPPED {
+        End::Stopped
+    } else if why.starts_with("no plan") || why.starts_with("the model gave no plan") {
+        End::ModelError
+    } else {
+        End::Refused
+    };
     Outcome {
         ok: false,
+        end,
         summary: format!("nothing was done: {why}"),
         verdict: None,
         turns: Vec::new(),
