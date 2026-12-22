@@ -26,7 +26,7 @@ const ROWS: &[(&str, &str, &str)] = &[
     (
         "secrets.typesafe_api_key",
         "TypeSafe Jev key",
-        "Optional. Without it the check model decides alone.",
+        "Without it the check model decides alone.",
     ),
     (
         "voice.mic",
