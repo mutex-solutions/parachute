@@ -7,7 +7,7 @@ use crate::text::{Fonts, TextMask};
 use crate::theme::{Rgb, Theme, mix};
 use tiny_skia::{
     Color, FillRule, GradientStop, LineCap, LineJoin, LinearGradient, Mask, Paint, Path, PathBuilder, Pixmap,
-    Point, Rect as SkRect, SpreadMode, Stroke, Transform,
+    Point, RadialGradient, Rect as SkRect, SpreadMode, Stroke, Transform,
 };
 
 /// Everything one frame needs.
@@ -150,10 +150,10 @@ fn canopy(cords: bool) -> Option<Path> {
     p.move_to(4.0, 12.5);
     p.cubic_to(4.0, 12.5 - k, 12.0 - k, 4.5, 12.0, 4.5);
     p.cubic_to(12.0 + k, 4.5, 20.0, 12.5 - k, 20.0, 12.5);
-    p.move_to(4.0, 12.5);
-    p.quad_to(6.67, 10.6, 9.33, 12.5);
-    p.quad_to(12.0, 10.6, 14.67, 12.5);
-    p.quad_to(17.33, 10.6, 20.0, 12.5);
+    p.quad_to(17.33, 10.6, 14.67, 12.5);
+    p.quad_to(12.0, 10.6, 9.33, 12.5);
+    p.quad_to(6.67, 10.6, 4.0, 12.5);
+    p.close();
     if cords {
         p.move_to(4.0, 12.5);
         p.line_to(12.0, 20.2);
@@ -184,6 +184,102 @@ fn arc(cx: f32, cy: f32, r: f32, frac: f32) -> Option<Path> {
         }
     }
     p.finish()
+}
+
+/// A radial pool of `c`, strongest at the centre.
+fn seat(px: &mut Pixmap, cx: f32, cy: f32, r: f32, c: Rgb, a: f32) {
+    let stop = |pos, a: f32| {
+        GradientStop::new(
+            pos,
+            Color::from_rgba(c[0], c[1], c[2], a.clamp(0.0, 1.0)).unwrap_or(Color::TRANSPARENT),
+        )
+    };
+    let Some(shader) = RadialGradient::new(
+        Point::from_xy(cx, cy),
+        Point::from_xy(cx, cy),
+        r,
+        vec![stop(0.0, a), stop(0.55, a * 0.8), stop(1.0, 0.0)],
+        SpreadMode::Pad,
+        Transform::identity(),
+    ) else {
+        return;
+    };
+    let paint = Paint {
+        shader,
+        anti_alias: true,
+        ..Paint::default()
+    };
+    if let Some(p) = PathBuilder::from_circle(cx, cy, r) {
+        px.fill_path(&p, &paint, FillRule::Winding, Transform::identity(), None);
+    }
+}
+
+/// Stop red: the same on every theme, a touch deeper on light ones.
+fn stop_red(light: bool) -> Rgb {
+    if light {
+        [0.827, 0.188, 0.302]
+    } else {
+        [0.875, 0.251, 0.357]
+    }
+}
+
+/// The end control: a solid red Stop while there is work to stop, Close otherwise.
+fn end_control(px: &mut Pixmap, f: &Frame, a: f32) {
+    let (s, d, t, c) = (f.scale, f.drawn, f.theme, f.content);
+    if c.end == End::None || d.w <= 80.0 || a <= 0.003 {
+        return;
+    }
+    let on = t.on_surface;
+    let (ex, ey, r) = ((d.x + d.w - 20.0) * s, (d.y + H / 2.0) * s, 14.0 * s);
+    let (pressed, hover) = (f.pressed == Some(Control::End), f.hover == Some(Control::End));
+    if c.end == End::Stop {
+        let red = stop_red(t.light);
+        let (r, shade) = match (pressed, hover) {
+            (true, _) => (r * 0.94, 0.14),
+            (_, true) => (r * 1.04, 0.0),
+            _ => (r, 0.0),
+        };
+        fill(
+            px,
+            PathBuilder::from_circle(ex, ey, r),
+            mix(red, [0.0; 3], shade),
+            a,
+        );
+        let g = 5.5 * s;
+        fill(
+            px,
+            rounded(ex - g, ey - g, 2.0 * g, 2.0 * g, 2.5 * s),
+            [1.0; 3],
+            a,
+        );
+    } else {
+        let bg = if pressed {
+            0.22
+        } else if hover {
+            0.15
+        } else {
+            0.09
+        };
+        fill(px, PathBuilder::from_circle(ex, ey, r), on, bg * a);
+        let g = 4.2 * s;
+        let id = Transform::identity();
+        stroke(
+            px,
+            line((ex - g, ey - g), (ex + g, ey + g)),
+            on,
+            0.8 * a,
+            1.6 * s,
+            id,
+        );
+        stroke(
+            px,
+            line((ex + g, ey - g), (ex - g, ey + g)),
+            on,
+            0.8 * a,
+            1.6 * s,
+            id,
+        );
+    }
 }
 
 impl Painter {
@@ -258,7 +354,7 @@ impl Painter {
             (t.surface[2] * alpha * 255.0) as u32,
             (alpha * 255.0) as u32,
         ];
-        let hair_a = if t.light { 0.14 } else { 0.12 };
+        let hair_a = 0.17;
         let hair = [
             (t.on_surface[0] * hair_a * 255.0) as u32,
             (t.on_surface[1] * hair_a * 255.0) as u32,
@@ -361,6 +457,11 @@ impl Painter {
             self.content(px, f, c, l, a, dy, fonts);
         }
         self.content(px, f, f.content, f.layout, f.content_in.0, f.content_in.1, fonts);
+
+        // 6. The end control on its own layer: it never fades or moves while the words swap.
+        let appearing = f.prev.is_none_or(|(c, ..)| c.end == End::None);
+        let a = if appearing { f.content_in.0 } else { 1.0 };
+        end_control(px, f, a);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -390,9 +491,9 @@ impl Painter {
                 stroke(
                     px,
                     arc(mx, my, r, 1.0),
-                    on,
-                    0.12 * a,
-                    2.4 * s,
+                    t.warn,
+                    0.22 * a,
+                    2.0 * s,
                     Transform::identity(),
                 );
                 stroke(
@@ -400,7 +501,7 @@ impl Painter {
                     arc(mx, my, r, f.ring.0),
                     t.warn,
                     a,
-                    2.4 * s,
+                    2.0 * s,
                     Transform::identity(),
                 );
                 let m = fonts.mask(&f.ring.1.to_string(), 11.0 * s, true, None, 1);
@@ -416,7 +517,9 @@ impl Painter {
                 );
             }
             glyph => {
-                let k = 0.92 * s;
+                // A soft seat of the surface colour keeps the mark clear of the smoke.
+                seat(px, mx, my, 15.0 * s, t.surface, 0.58 * a);
+                let k = 0.875 * s;
                 let breathe = if c.phase == crate::state::Phase::Working {
                     1.0 + 0.03 * (f.t * 2.6).sin()
                 } else {
@@ -425,11 +528,14 @@ impl Painter {
                 let ts = Transform::from_translate(-12.0, -12.0)
                     .post_scale(k * breathe, k * breathe)
                     .post_translate(mx, my);
-                stroke(px, canopy(glyph == Glyph::Canopy), on, a, 1.75, ts);
+                if let Some(p) = canopy(false) {
+                    px.fill_path(&p, &paint(on, 0.16 * a), FillRule::Winding, ts, None);
+                }
+                stroke(px, canopy(glyph == Glyph::Canopy), on, a, 2.0 / 0.875, ts);
                 match glyph {
                     Glyph::Canopy => {
-                        stroke(px, line((12.0, 11.6), (12.0, 20.2)), on, 0.6 * a, 1.75, ts);
-                        let r = 1.5 + 0.9 * f.level;
+                        stroke(px, line((12.0, 11.6), (12.0, 20.2)), on, 0.6 * a, 2.0, ts);
+                        let r = 2.1 / 0.875 + 0.9 * f.level;
                         if let Some(p) = PathBuilder::from_circle(12.0, 20.6, r) {
                             px.fill_path(&p, &paint(on, a), FillRule::Winding, ts, None);
                         }
@@ -509,6 +615,15 @@ impl Painter {
                     None,
                 );
                 stroke(px, Some(p), on, 0.30 * a, s, Transform::identity());
+                // A heavier bottom edge reads as a key.
+                stroke(
+                    px,
+                    line((kx + 4.0 * s, ky + kh), (kx + kw - 4.0 * s, ky + kh)),
+                    on,
+                    0.30 * a,
+                    s,
+                    Transform::identity(),
+                );
             }
             let m = fonts.mask(&c.keycap, crate::layout::KEY_SIZE * s, false, None, 1);
             blit(
@@ -541,54 +656,6 @@ impl Painter {
                     FillRule::Winding,
                     Transform::identity(),
                     None,
-                );
-            }
-        }
-
-        // The end control: Stop while working, Close otherwise.
-        if c.end != End::None && d.w > 80.0 {
-            let (ex, ey, r) = (right - 20.0 * s, cy, 14.0 * s);
-            let state = |k: Control| {
-                if f.pressed == Some(k) {
-                    0.22
-                } else if f.hover == Some(k) {
-                    0.15
-                } else {
-                    0.09
-                }
-            };
-            fill(
-                px,
-                PathBuilder::from_circle(ex, ey, r),
-                on,
-                state(Control::End) * a,
-            );
-            if c.end == End::Stop {
-                let g = 5.0 * s;
-                let col = if f.hover == Some(Control::End) {
-                    t.err
-                } else {
-                    mix(on, t.err, 0.55)
-                };
-                fill(px, rounded(ex - g, ey - g, 2.0 * g, 2.0 * g, 2.2 * s), col, a);
-            } else {
-                let g = 4.2 * s;
-                let id = Transform::identity();
-                stroke(
-                    px,
-                    line((ex - g, ey - g), (ex + g, ey + g)),
-                    on,
-                    0.8 * a,
-                    1.6 * s,
-                    id,
-                );
-                stroke(
-                    px,
-                    line((ex + g, ey - g), (ex - g, ey + g)),
-                    on,
-                    0.8 * a,
-                    1.6 * s,
-                    id,
                 );
             }
         }
@@ -650,18 +717,18 @@ impl Painter {
                 button(px, fonts, l.primary, &c.primary, Control::Primary);
                 button(px, fonts, l.secondary, &c.secondary, Control::Secondary);
             }
-            if !c.hint.is_empty() {
-                let m = fonts.mask(&c.hint, META_SIZE * s, false, None, 1);
-                let clip = right - (l.secondary.0 + 10.0) * s;
+            for (n, text) in c.hint.lines().enumerate() {
+                let m = fonts.mask(text, META_SIZE * s, false, None, 1);
+                let y = top + (l.hint_y + (n as f32 + 0.5) * crate::layout::HINT_LINE) * s;
                 blit(
                     px,
                     &m,
-                    left + 16.0 * s,
-                    top + l.hint_y * s - m.h as f32 / 2.0,
+                    (left + right) / 2.0 - m.w as f32 / 2.0,
+                    y - m.h as f32 / 2.0,
                     on,
                     0.76 * a,
-                    clip,
-                    14.0 * s,
+                    f32::MAX,
+                    0.0,
                 );
             }
         }

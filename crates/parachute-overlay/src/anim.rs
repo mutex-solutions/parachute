@@ -68,7 +68,9 @@ impl Anim {
 
     /// Replace the words. A phase change cross-fades; a text update (the clock) does not.
     pub fn set_content(&mut self, content: Content, layout: Layout, now: f64) {
-        if content.phase != self.content.phase && !self.reduce_motion {
+        // The words you said replace "Listening…" in place: same row, no second entrance.
+        let in_place = self.content.phase == Phase::Listening && content.phase == Phase::Heard;
+        if content.phase != self.content.phase && !self.reduce_motion && !in_place {
             let old = std::mem::replace(&mut self.content, content);
             let old_layout = std::mem::replace(&mut self.layout, layout);
             self.prev = Some((old, old_layout));
@@ -253,15 +255,15 @@ impl Anim {
 
     /// Opacity and vertical offset of the incoming content.
     pub fn content_in(&self, now: f64) -> (f32, f32) {
-        let t = ((now - self.swap_at - 0.06) / 0.16) as f32;
-        let a = smoothstep(0.0, 1.0, t);
-        (a, 4.0 * (1.0 - a))
+        // From a quarter visible, so the pill is never blank between two states.
+        let t = ((now - self.swap_at) / 0.18) as f32;
+        (0.25 + 0.75 * smoothstep(0.0, 1.0, t), 0.0)
     }
 
     /// Opacity and offset of the outgoing content.
     pub fn content_out(&self, now: f64) -> (f32, f32) {
         let t = (((now - self.swap_at) / 0.09) as f32).clamp(0.0, 1.0);
-        (1.0 - t, -3.0 * t)
+        (1.0 - t, 0.0)
     }
 
     pub fn params(&self, theme: &Theme) -> Params {

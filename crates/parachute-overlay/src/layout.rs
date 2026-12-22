@@ -8,9 +8,9 @@ pub const H: f32 = 40.0;
 pub const SURFACE_W: f32 = 616.0;
 pub const SURFACE_H: f32 = 300.0;
 /// Gap between the top of the surface (the bar's lower edge) and the pill.
-pub const TOP_GAP: f32 = 8.0;
+pub const TOP_GAP: f32 = 18.0;
 /// One width for every busy phase (thinking, working, plan check, approval), so Stop never moves.
-pub const EXPANDED_W: f32 = 480.0;
+pub const EXPANDED_W: f32 = 500.0;
 /// The idle pill: the mark and Close.
 pub const IDLE_W: f32 = 88.0;
 const MIN_FIT: f32 = 260.0;
@@ -21,6 +21,8 @@ pub const TEXT_SIZE: f32 = 13.0;
 pub const META_SIZE: f32 = 11.5;
 pub const BUTTON_H: f32 = 30.0;
 pub const KEY_SIZE: f32 = 10.5;
+/// Line height of the hint under the buttons.
+pub const HINT_LINE: f32 = 16.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Rect {
@@ -160,7 +162,7 @@ impl Content {
         match m.phase {
             Phase::Hidden | Phase::Dismissing | Phase::Opening => c.end = End::None,
             Phase::Listening => c.title = "Listening…".into(),
-            Phase::Heard => c.title = format!("“{}”", shorten(&m.heard, 56)),
+            Phase::Heard => c.title = shorten(&m.heard, 58),
             Phase::Idle => {
                 c.live_dot = m.persistent;
                 if m.persistent && now - m.since < 4.0 {
@@ -216,9 +218,17 @@ impl Content {
                 .into();
                 c.primary = verb.into();
                 c.secondary = format!("Don’t {}", verb.to_lowercase());
+                c.keycap = "Esc".into();
                 if let Some(a) = &m.ask {
                     c.body = shorten(&first_upper(&a.text), 150);
-                    c.hint = "No answer means no.".into();
+                    let nothing = match verb {
+                        "Run" => "nothing runs",
+                        "Delete" => "nothing is deleted",
+                        "Send" => "nothing is sent",
+                        "Pay" => "nothing is paid",
+                        _ => "no",
+                    };
+                    c.hint = format!("Click to confirm.\nNo answer means {nothing}.");
                 }
             }
             Phase::PlanCheck => {
@@ -227,7 +237,7 @@ impl Content {
                 c.secondary = "Cancel".into();
                 if let Some(a) = &m.ask {
                     c.body = shorten(&a.text, 210);
-                    c.hint = "Nothing starts until you say so.".into();
+                    c.hint = "Nothing starts until you click Start.".into();
                 }
             }
             Phase::Error => {
@@ -299,7 +309,7 @@ pub struct Layout {
     /// Expanded parts (zero-sized when collapsed).
     pub body: Rect,
     pub well: Rect,
-    /// Buttons: (x from the right edge, y, width).
+    /// Buttons: (distance of the left edge from the pill's right edge, y, width).
     pub primary: (f32, f32, f32),
     pub secondary: (f32, f32, f32),
     pub hint_y: f32,
@@ -372,12 +382,13 @@ pub fn layout(c: &Content, m: &mut dyn Measure) -> Layout {
             l.h = H + 4.0 + text_h + 16.0;
         } else {
             let by = H + 4.0 + text_h + 2.0 * pad + 12.0;
-            let pw = m.width(&c.primary, TEXT_SIZE, true) + 32.0;
-            let sw = m.width(&c.secondary, TEXT_SIZE, true) + 32.0;
-            l.primary = (16.0 + pw, by, pw);
-            l.secondary = (16.0 + pw + 8.0 + sw, by, sw);
-            l.hint_y = by + BUTTON_H / 2.0;
-            l.h = by + BUTTON_H + 14.0;
+            // Two equal buttons fill the row; the hint sits centred under them.
+            let bw = (inner - 8.0) / 2.0;
+            l.primary = (16.0 + bw, by, bw);
+            l.secondary = (16.0 + bw + 8.0 + bw, by, bw);
+            let lines = c.hint.lines().count() as f32;
+            l.hint_y = by + BUTTON_H + 10.0;
+            l.h = l.hint_y + lines * HINT_LINE + if lines > 0.0 { 10.0 } else { 4.0 };
         }
     }
     l
@@ -561,7 +572,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn approval_expands_and_buttons_sit_bottom_right() {
+    fn approval_expands_and_two_equal_buttons_fill_the_row() {
         let m = model(&[
             UiEvent::Working { task: "t".into() },
             UiEvent::Approval {
@@ -576,10 +587,11 @@ pub(crate) mod tests {
             (c.primary.as_str(), c.secondary.as_str()),
             ("Delete", "Don’t delete")
         );
-        assert_eq!(c.hint, "No answer means no.");
+        assert_eq!(c.hint, "Click to confirm.\nNo answer means nothing is deleted.");
+        assert_eq!(c.keycap, "Esc");
         let l = layout(&c, &mut Mono);
         assert_eq!(l.w, EXPANDED_W);
-        assert!(l.h > 110.0 && l.h < 170.0, "{}", l.h);
+        assert!(l.h > 130.0 && l.h < 200.0, "{}", l.h);
         assert_eq!(l.radius, 22.0);
         let d = Drawn::centred(l.w, l.h, 0.0);
         let cs = controls(&c, &l, &d);
@@ -595,7 +607,9 @@ pub(crate) mod tests {
             .unwrap_or_default();
         assert!((primary.right() - (d.x + d.w - 16.0)).abs() < 0.01);
         assert!((secondary.right() - (primary.x - 8.0)).abs() < 0.01);
-        assert!((primary.bottom() - (d.y + d.h - 14.0)).abs() < 0.01);
+        assert!((secondary.x - (d.x + 16.0)).abs() < 0.01);
+        assert!((primary.w - secondary.w).abs() < 0.01);
+        assert!(primary.bottom() < d.y + l.hint_y);
         assert!(l.well.bottom() < l.primary.1);
         // Everything stays inside the surface.
         assert!(d.h + TOP_GAP + 28.0 <= SURFACE_H);

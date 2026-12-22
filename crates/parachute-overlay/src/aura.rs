@@ -9,7 +9,7 @@ use crate::state::Aura;
 use crate::theme::{Rgb, Theme, mix};
 
 /// How far the glow reaches inward, logical pixels.
-pub const REACH: f32 = 34.0;
+pub const REACH: f32 = 38.0;
 /// Thickness of a strip surface.
 pub const STRIP: u32 = 48;
 /// Cell size across and along a strip.
@@ -82,6 +82,9 @@ pub struct AuraFrame {
     pub gain: f32,
     pub reveal: f32,
     pub reach: f32,
+    /// Light on the quiet stretches between the pools, and the weight of the wide term.
+    pub pool_min: f32,
+    pub wide: f32,
     pub pal: [Rgb; 4],
 }
 
@@ -149,8 +152,9 @@ impl AuraAnim {
         }
         if !self.reduce_motion {
             self.ph += dt;
-            self.lap += dt / (22.0 + 38.0 * self.hold);
-            self.breath_ph += dt / (5.0 - 2.4 * self.hold);
+            // Waiting for an answer the light settles: no travel round the border.
+            self.lap += dt / 22.0 * (1.0 - self.hold);
+            self.breath_ph += dt / (5.0 - 1.8 * self.hold);
         }
         on || self.fade > 0.001
     }
@@ -169,7 +173,7 @@ impl AuraAnim {
         let breath = if self.reduce_motion {
             1.0
         } else {
-            let (base, amp) = (0.92 - 0.20 * self.hold, 0.08 + 0.20 * self.hold);
+            let (base, amp) = (0.92, 0.08);
             base + amp * (std::f32::consts::TAU * self.breath_ph).sin()
         };
         // On the way out the glow swells once (the exhale) before it fades.
@@ -178,13 +182,7 @@ impl AuraAnim {
         } else {
             0.0
         };
-        let a_aura = if self.reduce_motion {
-            0.8
-        } else if theme.light {
-            1.0
-        } else {
-            0.85 + 0.05 * self.hold
-        };
+        let a_aura = if theme.light { 0.78 } else { 0.76 } * (1.0 - 0.36 * self.hold);
         AuraFrame {
             ph: self.ph,
             lap: self.lap,
@@ -194,7 +192,9 @@ impl AuraAnim {
             } else {
                 2.0
             },
-            reach: REACH * (1.0 + 0.35 * exhale),
+            reach: REACH * (1.0 + 0.35 * exhale) * (1.0 - 0.38 * self.hold),
+            pool_min: if theme.light { 0.38 } else { 0.50 },
+            wide: if theme.light { 0.10 } else { 0.15 },
             pal: self.pal,
         }
     }
@@ -211,6 +211,8 @@ fn ramp4(pal: &[Rgb; 4], x: f32) -> Rgb {
 struct Along {
     colour: Rgb,
     reach: f32,
+    /// Two or three larger pools of light on a quiet border.
+    pools: f32,
     reveal: f32,
 }
 
@@ -225,6 +227,7 @@ fn along(x: f32, y: f32, w: f32, h: f32, f: &AuraFrame) -> Along {
     Along {
         colour: ramp4(&f.pal, 2.0 * s + f.lap + 0.10 * n1),
         reach: f.reach * (0.55 + 0.45 * (0.5 + 0.5 * n1)),
+        pools: f.pool_min + (1.0 - f.pool_min) * smoothstep(-0.25, 0.55, n1),
         reveal: 1.0 - smoothstep(f.reveal - 0.18, f.reveal, from_top),
     }
 }
@@ -236,9 +239,11 @@ fn alpha(x: f32, y: f32, w: f32, h: f32, f: &AuraFrame, al: &Along) -> f32 {
         return 0.0;
     }
     let n2 = snoise(x * 0.011 + 0.07 * f.ph, y * 0.011 - 0.05 * f.ph);
-    let mut i = 0.90 * (-d_in / 2.0).exp()
-        + 0.60 * (-d_in / (0.26 * al.reach)).exp()
-        + 0.30 * (-d_in / (0.62 * al.reach)).exp();
+    let mut i = 0.90 * (-d_in / 1.8).exp()
+        + (0.60 * (-d_in / (0.26 * al.reach)).exp() + f.wide * (-d_in / (0.62 * al.reach)).exp()) * al.pools;
+    // The corners carry a little less.
+    let (cx, cy) = ((x - w / 2.0).abs() / (w / 2.0), (y - h / 2.0).abs() / (h / 2.0));
+    i *= 1.0 - 0.18 * smoothstep(0.80, 1.0, cx.min(cy));
     i *= smoothstep(f.reach * 1.6, f.reach * 0.6, d_in);
     i *= (0.80 + 0.20 * n2) * f.gain * al.reveal;
     i.min(0.92)
