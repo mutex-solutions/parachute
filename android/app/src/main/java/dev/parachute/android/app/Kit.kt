@@ -274,6 +274,19 @@ object Kit {
         layoutParams = LinearLayout.LayoutParams(dp(c, sizeDp), dp(c, sizeDp))
     }
 
+    /** An empty strip as tall as the pill while the pill is shown, and nothing when it is hidden. */
+    private fun pillSpace(a: Activity): View = View(a).apply {
+        layoutParams = lp(MATCH, 0)
+        val states = dev.parachute.android.ui.UiBus.StateListener { state ->
+            val h = if (state is dev.parachute.android.ui.UiState.Hidden) 0 else dp(a, 64)
+            if (layoutParams.height != h) { layoutParams.height = h; requestLayout() }
+        }
+        addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) { dev.parachute.android.ui.UiBus.addStateListener(states) }
+            override fun onViewDetachedFromWindow(v: View) { dev.parachute.android.ui.UiBus.removeStateListener(states) }
+        })
+    }
+
     // ---- screens -----------------------------------------------------------------------------------------------
 
     /**
@@ -292,6 +305,9 @@ object Kit {
             actions?.invoke(this)
         }
         val column = column(a) {
+            // The pill sits at the top of the screen over every app, this one too. A screen with a back arrow moves
+            // its bar below the pill while the pill is shown, so the arrow can always be reached.
+            if (back) addView(pillSpace(a))
             addView(bar)
             if (titleText != null) addView(display(a, titleText), lp(top = dp(a, 4), start = dp(a, 24), end = dp(a, 24), bottom = dp(a, 16)))
             addView(content)
