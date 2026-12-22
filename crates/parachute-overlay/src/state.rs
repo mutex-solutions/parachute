@@ -93,7 +93,7 @@ const HOLD_HEARD: f64 = 0.9;
 const HOLD_DONE: f64 = 4.0;
 const HOLD_ERROR: f64 = 4.0;
 /// A yes in the first moments after a question appears is a mis-click.
-pub const CLICK_GUARD: f64 = 0.4;
+pub const CLICK_GUARD: f64 = 0.5;
 /// After Esc stopped the work, a second Esc within this time closes the assistant.
 pub const ESC_GRACE: f64 = 2.5;
 const DISMISS_TIME: f64 = 0.22;
