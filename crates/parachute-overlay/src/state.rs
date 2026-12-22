@@ -130,6 +130,8 @@ pub struct Model {
     last_tick: f64,
     agent_escape_at: f64,
     esc_grace_until: f64,
+    /// The pointer rests on a question: its countdown stands still.
+    pub paused: bool,
 }
 
 impl Default for Model {
@@ -163,6 +165,7 @@ impl Model {
             last_tick: 0.0,
             agent_escape_at: -10.0,
             esc_grace_until: -10.0,
+            paused: false,
         }
     }
 
@@ -418,12 +421,16 @@ impl Model {
             if !hover {
                 a.left -= dt;
             }
+            self.paused = hover;
             if a.left <= 0.0 {
                 let plan = a.plan;
                 self.answer_ask(false, &mut out);
                 // A time-out is a no. The agent says what comes next.
                 self.enter(if plan { Phase::Idle } else { Phase::Working }, now);
             }
+        }
+        if self.ask.is_none() {
+            self.paused = false;
         }
         match self.phase {
             Phase::Done | Phase::Error if now >= self.hold_until && self.pending.is_none() => {
@@ -600,6 +607,7 @@ mod tests {
             assert!(m.tick(1.0 + f64::from(i) * 0.1, true).is_empty());
         }
         assert_eq!(m.ask.as_ref().map(|a| a.left), Some(2.0));
+        assert!(m.paused);
         let mut out = Vec::new();
         for i in 0..30 {
             out.extend(m.tick(5.0 + f64::from(i) * 0.1, false));

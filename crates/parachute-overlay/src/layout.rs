@@ -374,7 +374,11 @@ impl Content {
                         "Pay" => "nothing is paid",
                         _ => "no",
                     };
-                    c.hint = format!("No answer means {nothing}.");
+                    c.hint = if m.paused {
+                        "Paused while the pointer is here.".into()
+                    } else {
+                        format!("No answer means {nothing}.")
+                    };
                 }
             }
             Phase::PlanCheck => {
@@ -385,7 +389,12 @@ impl Content {
                 c.secondary = "Cancel".into();
                 if let Some(a) = &m.ask {
                     c.body = shorten(&a.text, 210);
-                    c.hint = "Nothing starts until you say yes or click Start.".into();
+                    c.hint = if m.paused {
+                        "Paused while the pointer is here."
+                    } else {
+                        "Nothing starts until you say yes or click Start."
+                    }
+                    .into();
                 }
             }
             Phase::Error => {
