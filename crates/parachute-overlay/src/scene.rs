@@ -77,6 +77,9 @@ impl Scene {
                     scale,
                 },
             );
+            // A question whose action does not fit cannot be allowed (the words change on
+            // the next frame to say so).
+            self.model.ask_clipped = self.model.ask.is_some() && l.clipped;
             self.anim.set_content(content, l, now);
         }
         let fading = self.old_theme.as_ref().is_some_and(|(_, at)| now - at < 0.45);

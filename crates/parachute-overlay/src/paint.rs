@@ -690,7 +690,9 @@ impl Painter {
                           k: Control| {
                 let (x, y, w, h) = (right - from_right * s, top + y * s, w * s, BUTTON_H * s);
                 let primary = k == Control::Primary;
+                let off = primary && c.primary_off;
                 let (bg, bg_a, fg) = match (primary, f.pressed == Some(k), f.hover == Some(k)) {
+                    (true, ..) if off => (on, 0.05, on),
                     (true, true, _) => (on, 0.80, t.surface),
                     (true, _, true) => (on, 0.92, t.surface),
                     (true, ..) => (on, 1.0, t.surface),
@@ -706,7 +708,7 @@ impl Painter {
                     x + (w - m.w as f32) / 2.0,
                     y + (h - m.h as f32) / 2.0,
                     fg,
-                    a,
+                    if off { 0.35 * a } else { a },
                     f32::MAX,
                     0.0,
                 );
