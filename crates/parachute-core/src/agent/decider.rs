@@ -148,7 +148,11 @@ fn jev_is_done(key: &str, model: &str, task: &str, view: &str) -> Result<Decisio
         .post(JEV_URL)
         .set("authorization", &format!("Bearer {key}"))
         .timeout(std::time::Duration::from_secs(20))
-        .send_json(body)?
+        .send_json(body)
+        .map_err(|e| match e {
+            ureq::Error::Status(code, _) => anyhow::anyhow!("HTTP {code}"),
+            ureq::Error::Transport(e) => anyhow::anyhow!(super::http_error::transport(&e)),
+        })?
         .into_json()?;
     let p = resp["answers"]["done"]["noul"].as_f64().unwrap_or(0.5);
     let tokens = resp["usage"]["input_tokens"].as_u64().unwrap_or(0)

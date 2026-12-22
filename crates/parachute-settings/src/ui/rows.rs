@@ -30,11 +30,7 @@ fn note_override(r: &adw::ActionRow, row: &Row, cfg: &Config) {
     let help = form::subtitle(row.key);
     let help_full = form::plain(row.key.help);
     if source == Source::Env {
-        let shown = if row.key.is_secret() {
-            parachute_config::store::mask(&value)
-        } else {
-            value
-        };
+        let shown = row.key.shown(&value);
         let env = row.key.env.unwrap_or("the environment");
         r.set_subtitle(&format!("{} · set by ${env}", row.key.path));
         r.set_tooltip_text(Some(&format!(

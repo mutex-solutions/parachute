@@ -1,7 +1,8 @@
 //! Open an app by its desktop entry id or name, without a shell.
+use crate::child::command;
 use anyhow::{Result, bail};
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 fn dirs() -> Vec<PathBuf> {
     let mut v = Vec::new();
@@ -126,7 +127,7 @@ fn spawn_detached(cmd: &[String]) -> Result<()> {
     } else {
         (cmd[0].as_str(), cmd[1..].iter().map(String::as_str).collect())
     };
-    Command::new(prog)
+    command(prog)
         .args(args)
         .envs(A11Y_ENV)
         .stdin(Stdio::null())
@@ -233,7 +234,7 @@ pub fn open(target: &str) -> Result<String> {
         spawn_detached(&[format!("{id}.desktop")])?;
         return Ok(id);
     }
-    let status = Command::new("gtk-launch")
+    let status = command("gtk-launch")
         .arg(&id)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -243,7 +244,7 @@ pub fn open(target: &str) -> Result<String> {
         Ok(s) if s.success() => Ok(id),
         _ => {
             // gtk-launch missing or failed: try gio.
-            let ok = Command::new("gio")
+            let ok = command("gio")
                 .args(["launch", &format!("{id}.desktop")])
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())

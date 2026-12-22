@@ -2,13 +2,14 @@
 //! with `send-keys` and the output is read back as text with `capture-pane`,
 //! so the model reads results instead of pixels. `parachute terminal` attaches
 //! a visible terminal window to it.
+use crate::child::command;
 use anyhow::{Result, bail};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 pub const SESSION: &str = "parachute";
 
 fn tmux(args: &[&str]) -> Result<String> {
-    let out = Command::new("tmux").args(args).stdin(Stdio::null()).output()?;
+    let out = command("tmux").args(args).stdin(Stdio::null()).output()?;
     if !out.status.success() {
         bail!(
             "tmux {}: {}",
@@ -20,7 +21,7 @@ fn tmux(args: &[&str]) -> Result<String> {
 }
 
 pub fn available() -> bool {
-    Command::new("tmux")
+    command("tmux")
         .arg("-V")
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -114,7 +115,7 @@ pub fn capture(lines: u32) -> Option<String> {
 pub fn show() -> Result<()> {
     ensure()?;
     let attach = ["tmux", "attach", "-t", SESSION];
-    let launched = Command::new("omarchy-launch-terminal")
+    let launched = command("omarchy-launch-terminal")
         .arg("-e")
         .args(attach)
         .stdin(Stdio::null())
@@ -122,7 +123,7 @@ pub fn show() -> Result<()> {
         .stderr(Stdio::null())
         .spawn()
         .is_ok()
-        || Command::new("xdg-terminal-exec")
+        || command("xdg-terminal-exec")
             .args(attach)
             .stdin(Stdio::null())
             .stdout(Stdio::null())

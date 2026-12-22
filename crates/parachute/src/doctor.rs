@@ -3,6 +3,7 @@
 //! network checks are plain `GET`s.
 
 use crate::report::{self, Line, Status};
+use parachute_core::agent::http_error;
 use parachute_core::agent::model::{Api, HttpModel};
 use parachute_linux::{LinuxBackend, hypr, input, terminal};
 use std::time::{Duration, Instant};
@@ -435,6 +436,8 @@ fn get(url: &str, headers: &[(&str, String)]) -> Result<Reply, String> {
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(5))
         .timeout(Duration::from_secs(8))
+        // ureq would send the key along to any host a redirect names.
+        .redirects(0)
         .build();
     let mut req = agent.get(url);
     for (name, value) in headers {
@@ -444,7 +447,7 @@ fn get(url: &str, headers: &[(&str, String)]) -> Result<Reply, String> {
     let resp = match req.call() {
         Ok(r) => r,
         Err(ureq::Error::Status(_, r)) => r,
-        Err(e) => return Err(e.to_string()),
+        Err(ureq::Error::Transport(e)) => return Err(http_error::transport(&e)),
     };
     let ms = t.elapsed().as_millis() as u64;
     let status = resp.status();

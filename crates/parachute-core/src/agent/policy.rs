@@ -1,4 +1,5 @@
 //! Runtime policy: risky clicks and keys need the user's yes, whatever the model wrote.
+use super::private;
 use crate::{Action, Backend, DispatchError, Effect, Ui};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -57,6 +58,9 @@ impl Approver for AllowAll {
 }
 
 pub fn risky_label(ui: &Ui, effect: &Effect) -> Option<String> {
+    if let Some(leak) = private::leak(ui, effect) {
+        return Some(leak);
+    }
     let text = match effect {
         Effect::Act {
             id,
@@ -94,7 +98,7 @@ pub fn risky_label(ui: &Ui, effect: &Effect) -> Option<String> {
         })
 }
 
-fn is_enter(chord: &str) -> bool {
+pub(super) fn is_enter(chord: &str) -> bool {
     let c = chord.to_ascii_lowercase();
     c == "enter" || c == "return" || c.ends_with("+enter") || c.ends_with("+return")
 }
@@ -212,6 +216,9 @@ pub fn risky_shell(cmd: &str) -> bool {
     }
     // A command inside another one is not seen by the word checks below, so it asks.
     if c.contains("$(") || c.contains('`') || c.contains("<(") {
+        return true;
+    }
+    if private::reads_secret(c) {
         return true;
     }
     if writes_a_file(c) {
@@ -476,7 +483,6 @@ mod tests {
             "ls -la 2>/dev/null | wc -l",
             "grep -c foo file; echo DONE-1",
             "find ~/x -name '*.rs' | wc -l",
-            "env",
             "git branch",
             "git log --oneline | head -5",
             "git diff -M main",

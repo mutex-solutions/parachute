@@ -19,7 +19,7 @@ use parachute_core::{Backend, Effect, Program, Session};
 use parachute_linux::hypr_lua::Dispatch;
 use parachute_linux::{LinuxBackend, hypr, launch, terminal};
 use std::collections::BTreeSet;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 /// A step of the demo, for `--skip`.
@@ -354,7 +354,11 @@ fn read_active_window() -> Outcome {
 }
 
 fn tmux(args: &[&str]) -> Result<String> {
-    let out = Command::new("tmux").args(args).stdin(Stdio::null()).output()?;
+    // This may start the tmux server the agent's own shell runs under later.
+    let out = parachute_linux::child::command("tmux")
+        .args(args)
+        .stdin(Stdio::null())
+        .output()?;
     if !out.status.success() {
         bail!(
             "tmux {}: {}",

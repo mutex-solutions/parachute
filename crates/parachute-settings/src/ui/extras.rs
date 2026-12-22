@@ -43,7 +43,11 @@ pub fn model_test(ctx: &Rc<Ctx>) -> adw::ActionRow {
     let (ctx, row2) = (ctx.clone(), row.clone());
     test.connect_clicked(move |b| {
         let plan = probe::plan(&ctx.cfg.borrow());
-        set_result(&row2, "result-busy", &format!("Asking {} …", plan.url));
+        set_result(
+            &row2,
+            "result-busy",
+            &format!("Asking {} …", parachute_config::schema::public_url(&plan.url)),
+        );
         b.set_sensitive(false);
         let (row, b) = (row2.clone(), b.clone());
         glib::spawn_future_local(async move {
