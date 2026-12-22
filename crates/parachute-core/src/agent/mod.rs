@@ -138,6 +138,34 @@ pub struct Outcome {
     pub timing: Timing,
 }
 
+impl Outcome {
+    /// One or two plain sentences for the person who asked, to show or to speak. The `summary`
+    /// of a run that went wrong is written for logs ("three failed segments in a row",
+    /// "model error: HTTP 401: {...}"); this says what happened and what to do next instead.
+    pub fn user_text(&self) -> String {
+        let said = self.summary.trim();
+        match self.end {
+            End::Done if said.is_empty() => "Done.".into(),
+            End::Done => said.to_string(),
+            End::Unverified => format!("I think this is done, but I could not confirm it. {said}"),
+            End::Refused => "I stopped before a step that needs your OK.".into(),
+            End::Stopped => "Stopped.".into(),
+            End::GaveUp => format!("I can't do that. {said}"),
+            End::Failed => "I got stuck: the app did not react the way I expected.".into(),
+            End::ModelError if said.contains("HTTP 401") || said.contains("HTTP 403") => {
+                "The model refused my key. Check the model settings.".into()
+            }
+            End::ModelError if said.contains("HTTP 429") => {
+                "The model is busy right now. Try again in a moment.".into()
+            }
+            End::ModelError => {
+                "I could not reach the model. Check the connection and the model settings.".into()
+            }
+            End::OutOfTurns => "I ran out of steps before finishing.".into(),
+        }
+    }
+}
+
 /// Wall time per phase. `harness_ms` is everything that is not a model or checker call.
 #[derive(Debug, Clone, Copy, Default, Serialize)]
 pub struct Timing {

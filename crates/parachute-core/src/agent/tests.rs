@@ -428,3 +428,24 @@ fn a_plan_that_goes_in_circles_ends_the_run_early() {
     assert_eq!((out.end, out.model_calls), (End::Failed, 4), "{}", out.summary);
     assert!(out.summary.contains("no progress"), "{}", out.summary);
 }
+
+#[test]
+fn what_the_person_hears_is_a_plain_sentence() {
+    let send = r#"{"act":{"window":"w","target":{"role":"button","name":"Send"},"action":"click"}}"#;
+    let (out, _, _) = run(reply(send), None, true, false);
+    assert_eq!(out.user_text(), "I stopped before a step that needs your OK.");
+    let mut out = run(r#"{"done":"all set"}"#.into(), None, true, true).0;
+    assert!(
+        out.user_text().starts_with("I think this is done"),
+        "{}",
+        out.user_text()
+    );
+    out.end = End::ModelError;
+    out.summary = "model error: model call failed: HTTP 401: {..}".into();
+    assert_eq!(
+        out.user_text(),
+        "The model refused my key. Check the model settings."
+    );
+    let (out, _, _) = run(reply(KEY), None, true, true);
+    assert_eq!(out.user_text(), out.summary);
+}
