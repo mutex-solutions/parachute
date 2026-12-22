@@ -5,6 +5,8 @@ import android.content.ComponentName
 import android.content.Context
 import android.graphics.drawable.Icon
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 import dev.parachute.android.R
@@ -24,8 +26,19 @@ class ParachuteTile : TileService() {
 
     override fun onStartListening() {
         super.onStartListening()
-        val tile = qsTile ?: return
+        shown = this
         remember(true)
+        update()
+    }
+
+    override fun onStopListening() {
+        if (shown === this) shown = null
+        super.onStopListening()
+    }
+
+    /** Draws the tile for the state of the session and the task. */
+    private fun update() {
+        val tile = qsTile ?: return
         val working = TaskRunner.running
         tile.state = if (AssistantService.isOpen || working) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
         tile.label = "Parachute"
@@ -59,7 +72,13 @@ class ParachuteTile : TileService() {
     companion object {
         /** Asks the system to call [onStartListening] again, so the tile shows the new state. */
         fun refresh(context: Context) {
-            runCatching { requestListeningState(context, ComponentName(context, ParachuteTile::class.java)) }
+            // While the shade is open the tile is already listening: draw it again directly.
+            val tile = shown
+            if (tile != null) Handler(Looper.getMainLooper()).post { runCatching { tile.update() } }
+            else runCatching { requestListeningState(context, ComponentName(context, ParachuteTile::class.java)) }
         }
+
+        /** The tile instance the shade shows right now, if any. */
+        @Volatile private var shown: ParachuteTile? = null
     }
 }
