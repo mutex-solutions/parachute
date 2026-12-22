@@ -101,7 +101,7 @@ fn keymap(chars: &[char]) -> String {
     )
 }
 
-/// The keyboard, made for one text and gone after it.
+/// The keyboard, made for one keymap and gone after it.
 struct Vkbd {
     queue: EventQueue<Nothing>,
     keyboard: ZwpVirtualKeyboardV1,
@@ -176,6 +176,17 @@ impl Vkbd {
         }
         Ok(())
     }
+
+    fn type_batch(&mut self, batch: &Batch, stop: &dyn Fn() -> bool) -> Result<()> {
+        self.use_keymap(&batch.keymap)?;
+        for key in &batch.keys {
+            if stop() {
+                bail!(super::input::STOPPED);
+            }
+            self.press(*key)?;
+        }
+        Ok(())
+    }
 }
 
 /// True when this desktop lets us bring a keyboard of our own.
@@ -188,28 +199,18 @@ pub fn type_text(text: &str, stop: &dyn Fn() -> bool) -> Result<()> {
     if let Some(c) = text.chars().find(|c| c.is_control() && !matches!(c, '\n' | '\t')) {
         bail!("the text holds a control character ({})", c.escape_default());
     }
-    let mut kbd = Vkbd::open()?;
-    let typed = kbd.type_batches(batches(text), stop);
-    // The last keys must be read with the last keymap.
-    std::thread::sleep(SETTLE);
-    kbd.keyboard.destroy();
-    let _ = kbd.queue.roundtrip(&mut Nothing);
-    typed
-}
-
-impl Vkbd {
-    fn type_batches(&mut self, batches: Vec<Batch>, stop: &dyn Fn() -> bool) -> Result<()> {
-        for b in batches {
-            self.use_keymap(&b.keymap)?;
-            for key in b.keys {
-                if stop() {
-                    bail!(super::input::STOPPED);
-                }
-                self.press(key)?;
-            }
-        }
-        Ok(())
+    for b in batches(text) {
+        // A keyboard of its own for each keymap: Hyprland does not tell apps about the second
+        // keymap of the same one, and they would read its keys with the first.
+        let mut kbd = Vkbd::open()?;
+        let typed = kbd.type_batch(&b, stop);
+        // The last keys must be read with this keymap, before the keyboard goes.
+        std::thread::sleep(SETTLE);
+        kbd.keyboard.destroy();
+        let _ = kbd.queue.roundtrip(&mut Nothing);
+        typed?;
     }
+    Ok(())
 }
 
 #[cfg(test)]
