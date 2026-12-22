@@ -156,7 +156,7 @@ internal class Aura(private val context: Context, private val host: Host) {
         if (!showing && strips.isNotEmpty()) strips[0].post { if (!showing) remove() }
     }
 
-    private fun colors() = if (mode == Mode.HOLD) palette.warnSmoke else palette.smoke
+    private fun colors() = if (mode == Mode.HOLD) palette.warnSmoke else palette.glow
 
     /**
      * One edge of the screen: the root view of that strip's window. [bounds] is where it sits, in screen pixels.
@@ -215,6 +215,7 @@ internal class Aura(private val context: Context, private val host: Host) {
             s.setFloatUniform("u_g", g)
             s.setFloatUniform("u_alpha", alpha)
             s.setFloatUniform("u_boost", boost)
+            s.setFloatUniform("u_sat", if (palette.dark) 1f else 1.24f)
             s.setFloatUniform("u_poolMin", if (palette.dark) 0.50f else 0.38f)
             s.setFloatUniform("u_wide", if (palette.dark) 0.15f else 0.10f)
             s.setFloatUniform("u_p0", pal[0], pal[1], pal[2])

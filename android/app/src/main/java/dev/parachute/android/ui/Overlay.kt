@@ -83,7 +83,7 @@ object Overlay : UiBus.StateListener, OverlayHooks, Aura.Host {
                 val p = pill ?: add() ?: return
                 p.show(state)
                 when (state) {
-                    is UiState.Working -> { stopTapped = false; aura?.show(Aura.Mode.WORK) }
+                    is UiState.Working -> { stopTapped = false; if (state.step.isBlank()) aura?.hide(quick = false) else aura?.show(Aura.Mode.WORK) }
                     is UiState.Approval -> aura?.show(Aura.Mode.HOLD)
                     else -> aura?.hide(quick = stopTapped)
                 }

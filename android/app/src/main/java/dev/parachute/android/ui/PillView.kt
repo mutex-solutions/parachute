@@ -110,7 +110,8 @@ internal class PillView(context: Context) : ViewGroup(context) {
     /** While the agent taps under the pill, everything but Stop steps back so the app shows through. */
     var ghost = false
         set(v) { if (field != v) { field = v; invalidate() } }
-    private val vis: Float get() = opacity * (if (ghost) 0.35f else 1f)
+    private val vis: Float get() = opacity * (if (ghost) 0.25f else 1f)
+    private val visInk: Float get() = if (ghost) 0f else opacity
     private var hiding = false
     private var hideAt = 0L
     private var onGone: (() -> Unit)? = null
@@ -127,7 +128,7 @@ internal class PillView(context: Context) : ViewGroup(context) {
     private val advance = Runnable {
         val s = scene
         if (s == null || !shown || hiding) return@Runnable
-        if (s.kind == Kind.HEARD && phase == 0) { phase = 1; show(s.state) }
+        if ((s.kind == Kind.HEARD || s.kind == Kind.IDLE) && phase == 0) { phase = 1; show(s.state) }
         if (s.kind == Kind.WORKING) { phase = 1; show(s.state) }
     }
 
@@ -179,7 +180,7 @@ internal class PillView(context: Context) : ViewGroup(context) {
     }
 
     /** How much of the screen's top the pill needs right now, in pixels: its final rectangle plus halo and shadow. */
-    fun neededHeight(): Int = targetBounds().bottom + ((DriftView.HALO_DP + 14 + (if (scene?.kind == Kind.IDLE) 16 else 0)) * dp).toInt()
+    fun neededHeight(): Int = targetBounds().bottom + ((DriftView.HALO_DP + 14) * dp).toInt()
 
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
         drift.place(r - l, b - t)
@@ -204,9 +205,14 @@ internal class PillView(context: Context) : ViewGroup(context) {
                 // A step that takes long shows its clock, and the clock ticks.
                 postDelayed(advance, if (phase == 0) (STALL_MS - (now - stepSince)).coerceAtLeast(0L) else 1000L)
             }
+            state is UiState.Idle -> {
+                // Back from a task or a sentence: the capsule says once that it still listens, then shrinks.
+                if (oldState != null && oldState !is UiState.Idle) { idleSince = now; phase = 0 }
+                if (idleSince != 0L && phase == 0) postDelayed(advance, CHIP_MS)
+            }
             else -> phase = 0
         }
-        if (state is UiState.Idle) { if (oldState != null && oldState !is UiState.Idle) idleSince = now } else idleSince = 0L
+        if (state !is UiState.Idle) idleSince = 0L
         val next = build(state) ?: return
         val reduce = Palette.reduceMotion(context)
         hiding = false
@@ -310,7 +316,9 @@ internal class PillView(context: Context) : ViewGroup(context) {
         // One width for everything that has Stop in it, so Stop never moves during a task.
         val busy = min(screen - 40 * dp, 352 * dp)
         return when (state) {
-            is UiState.Idle -> row(Kind.IDLE, state, "", null, Glyph.CANOPY, Control.CLOSE, UiAction.Dismiss, UiAction.TapToTalk, IDLE_W_DP * dp, IDLE_W_DP * dp, 1, DriftPreset.IDLE)
+            is UiState.Idle ->
+                if (idleSince != 0L && phase == 0) row(Kind.IDLE, state, "Still listening", null, Glyph.CANOPY, Control.CLOSE, UiAction.Dismiss, UiAction.TapToTalk, IDLE_W_DP * dp, busy, 1, DriftPreset.IDLE, variant = 1)
+                else row(Kind.IDLE, state, "", null, Glyph.CANOPY, Control.CLOSE, UiAction.Dismiss, UiAction.TapToTalk, IDLE_W_DP * dp, IDLE_W_DP * dp, 1, DriftPreset.IDLE)
             is UiState.Listening -> row(
                 Kind.LISTENING, state, state.partial.trim().ifEmpty { "Listening…" }, null, Glyph.LISTEN, Control.CLOSE, UiAction.Dismiss,
                 UiAction.TapToTalk, busy, busy, 2, DriftPreset.LISTEN, newest = true,
@@ -328,9 +336,11 @@ internal class PillView(context: Context) : ViewGroup(context) {
                     state.stepsDone > 0 -> steps
                     else -> task
                 }
-                row(
-                    Kind.WORKING, state, state.step.trim().ifEmpty { "Working…" }, sub.ifEmpty { null }, Glyph.WORK, Control.STOP,
-                    UiAction.Stop, null, busy, busy, 2, DriftPreset.WORK,
+                // Until the first step there is nothing to name: the pill is thinking about the task.
+                if (state.step.isBlank()) row(Kind.WORKING, state, "Thinking…", if (task.isEmpty()) null else "“$task”", Glyph.THINK, Control.STOP, UiAction.Stop, null, busy, busy, 1, DriftPreset.THINK, variant = 2)
+                else row(
+                    Kind.WORKING, state, state.step.trim(), sub.ifEmpty { null }, Glyph.WORK, Control.STOP,
+                    UiAction.Stop, null, busy, busy, 1, DriftPreset.WORK, variant = phase,
                 )
             }
             is UiState.Done -> {
@@ -360,14 +370,19 @@ internal class PillView(context: Context) : ViewGroup(context) {
                 val verb = what.substringBefore(' ').lowercase().takeIf { it in VERBS }
                 val named = tapped?.takeIf { it.length in 2..16 && it.count { c -> c == ' ' } <= 1 }
                 val (body, no, yes) = when {
-                    named != null -> Triple("Tap “$tapped”", "Don’t ${named.lowercase()}", named.replaceFirstChar { it.uppercase() })
-                    tapped != null -> Triple("Tap “$tapped”", "Don’t tap", "Tap it")
+                    named != null -> Triple("Parachute is about to tap “$tapped” on this screen.", "Don’t ${named.lowercase()}", named.replaceFirstChar { it.uppercase() })
+                    tapped != null -> Triple("Parachute is about to tap “$tapped” on this screen.", "Don’t tap", "Tap it")
                     what.startsWith("press ") -> Triple("Press ${what.removePrefix("press ")}", "Don’t press", "Press")
                     verb != null -> Triple(what, "Don’t $verb", verb.replaceFirstChar { it.uppercase() })
                     else -> Triple(what, "Don’t do it", "Do it")
                 }
                 card(
-                    Kind.APPROVAL, state, if (tapped == null && verb != null) "$yes this?" else "Go ahead with this?", Glyph.RING, Control.STOP, UiAction.Stop, body, true,
+                    Kind.APPROVAL, state, when {
+                        named != null -> "Tap “$named”?"
+                        tapped != null -> "Tap this?"
+                        verb != null -> "$yes this?"
+                        else -> "Go ahead with this?"
+                    }, Glyph.RING, Control.STOP, UiAction.Stop, body, true,
                     no to UiAction.Answer(state.id, false), yes to UiAction.Answer(state.id, true), busy, DriftPreset.APPROVE,
                     hint = "No answer means no.",
                 )
@@ -480,7 +495,7 @@ internal class PillView(context: Context) : ViewGroup(context) {
                 return
             }
         } else if (opacity < 1f) {
-            opacity = min(1f, opacity + dt / 0.14f)
+            opacity = min(1f, opacity + dt / 0.18f)
         }
         var dx = 0f
         if (shakeAt != 0L) {
@@ -501,7 +516,7 @@ internal class PillView(context: Context) : ViewGroup(context) {
         // is underneath must never read through a question.
         val solid = ((h - H_DP * dp) / (30 * dp)).coerceIn(0f, 1f)
         val base = Color.alpha(palette.surface) / 255f
-        paint.color = Palette.withAlpha(palette.surface, (base + (0.985f - base) * solid) * vis)
+        paint.color = Palette.withAlpha(palette.surface, (base + (1f - base) * solid) * vis)
         if (drift.forceFallback || android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.TIRAMISU) {
             paint.setShadowLayer(12 * dp, 0f, 4 * dp, Palette.withAlpha(Color.BLACK, (if (palette.dark) 0.28f else 0.16f) * opacity))
         } else {
@@ -525,7 +540,7 @@ internal class PillView(context: Context) : ViewGroup(context) {
         drift.radius = r
         drift.markX = rect.left + MARK_CX_DP * dp * scale
         drift.markY = rect.top + min(min(s.headerH, 56 * dp) * scale, h) / 2f
-        drift.pillAlpha = vis
+        drift.pillAlpha = visInk
         // The quiet zone: from the text's left edge to the control, as tall as the text block (cards: the whole body).
         val quietTop = if (s.body != null) rect.top + 6 * dp else rect.top + (h - min(h - 16 * dp, s.textH + 6 * dp)) / 2f
         val quietBottom = if (s.body != null) rect.bottom - 8 * dp else rect.bottom - (h - min(h - 16 * dp, s.textH + 6 * dp)) / 2f
@@ -569,7 +584,6 @@ internal class PillView(context: Context) : ViewGroup(context) {
         canvas.drawRoundRect(tmp, r, r, stroke)
         stroke.shader = null
 
-        if (s.kind == Kind.IDLE && idleSince != 0L) drawChip(canvas, now)
         clip.reset()
         clip.addRoundRect(rect, r, r, Path.Direction.CW)
         canvas.save()
@@ -582,13 +596,13 @@ internal class PillView(context: Context) : ViewGroup(context) {
             val into = ((t - (if (reduce) 0f else 60f)) / 160f).coerceIn(0f, 1f)
             // The control is not part of the swap when both sides have the same one: Stop never fades or moves.
             val shared = prev.control == s.control
-            if (out > 0f) drawScene(canvas, prev, out * vis, if (reduce) 0f else -3 * dp * (1f - out), now, !shared)
+            if (out > 0f) drawScene(canvas, prev, out * visInk, if (reduce) 0f else -3 * dp * (1f - out), now, !shared)
             // The new content comes in from a quarter visible, never from nothing: no blank frame.
-            drawScene(canvas, s, (0.25f + 0.75f * into) * vis, if (reduce) 0f else 4 * dp * (1f - into), now, !shared)
+            drawScene(canvas, s, (0.25f + 0.75f * into) * visInk, if (reduce) 0f else 4 * dp * (1f - into), now, !shared)
             if (shared) drawControl(canvas, s.control, rect.right - PAD_DP * dp - CONTROL_DP * dp / 2f, rect.top + min(s.headerH, ROW_DP * dp) / 2f, opacity)
             if (into >= 1f) previous = null
         } else {
-            drawScene(canvas, s, vis, 0f, now, false)
+            drawScene(canvas, s, visInk, 0f, now, false)
             drawControl(canvas, s.control, rect.right - PAD_DP * dp - CONTROL_DP * dp / 2f, rect.top + min(s.headerH, ROW_DP * dp) / 2f, opacity)
         }
         canvas.restore()
@@ -672,24 +686,6 @@ internal class PillView(context: Context) : ViewGroup(context) {
             buttonPaint.color = Palette.fade(if (primary) Palette.withAlpha(palette.onPrimary, 1f) else palette.onSurface, ba)
             canvas.drawText(label, tmp.centerX(), tmp.centerY() - (buttonPaint.ascent() + buttonPaint.descent()) / 2f, buttonPaint)
         }
-    }
-
-    /** Under the idle pill for a few seconds after a task or a sentence: the microphone is still open. */
-    private fun drawChip(canvas: Canvas, now: Long) {
-        val t = now - idleSince
-        if (t > CHIP_MS) return
-        val k = min((t / 200f).coerceIn(0f, 1f), ((CHIP_MS - t) / 300f).coerceIn(0f, 1f)) * vis
-        val label = "Still listening"
-        subPaint.textAlign = Paint.Align.CENTER
-        val w = subPaint.measureText(label) + 24 * dp
-        val top = rect.bottom + 8 * dp
-        tmp.set(rect.centerX() - w / 2f, top, rect.centerX() + w / 2f, top + 28 * dp)
-        paint.style = Paint.Style.FILL
-        paint.color = Palette.fade(palette.surface, k)
-        canvas.drawRoundRect(tmp, 14 * dp, 14 * dp, paint)
-        subPaint.color = Palette.fade(palette.onSurface2, k)
-        canvas.drawText(label, tmp.centerX(), tmp.centerY() - (subPaint.ascent() + subPaint.descent()) / 2f, subPaint)
-        subPaint.textAlign = Paint.Align.LEFT
     }
 
     private fun drawControl(canvas: Canvas, control: Control, cx: Float, cy: Float, alpha: Float) {
@@ -836,7 +832,7 @@ internal class PillView(context: Context) : ViewGroup(context) {
         const val BUTTON_H_DP = 48f
         const val MARK_DP = 25f
         const val HEARD_MS = 800L
-        const val CHIP_MS = 4000L
+        const val CHIP_MS = 1800L
         const val STALL_MS = 10_000L
         private val VERBS = setOf("send", "delete", "pay", "buy", "post", "share", "call", "install", "uninstall", "change", "remove", "submit", "order", "book", "reply", "reset", "erase", "transfer", "accept", "publish")
         const val HINT_H_DP = 22f

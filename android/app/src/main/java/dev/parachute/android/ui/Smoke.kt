@@ -147,6 +147,7 @@ internal object Smoke {
             crest = min(1.0, crest + u_travA * 1.1 * exp(-tx * tx) * sin(3.14159265 * u_trav) * smoothstep(0.35, 0.9, pos.y / u_pill.w));
             aIn = max(aIn, rim * crest * mix(0.80, 0.60, u_light) * min(u_int, 1.0) * max(knot, plume));
             float aOut = u_int * max(knot, plume * bandm) * (0.45 + 0.55 * wisp) * u_aout * exp(-max(sd, 0.0) / 9.0);
+            aOut *= 1.0 - 0.18 * smoothstep(0.4, 0.9, pos.y / u_pill.w);   // lower halo a little weaker everywhere
             // Less halo under the middle: the pill must not look welded to the app below.
             aOut *= 1.0 - 0.30 * smoothstep(0.5, 0.8, pos.y / u_pill.w) * smoothstep(0.20, 0.30, xn) * (1.0 - smoothstep(0.70, 0.80, xn));
             float inside = smoothstep(0.5, -0.5, sd);
@@ -173,6 +174,7 @@ internal object Smoke {
         uniform float u_alpha;
         uniform float u_boost;
         uniform float u_poolMin;
+        uniform float u_sat;
         uniform float u_wide;
         uniform float3 u_p0;
         uniform float3 u_p1;
@@ -209,6 +211,8 @@ internal object Smoke {
             float reveal = 1.0 - smoothstep(u_g - 0.18, u_g, fromTop);
             I *= (0.80 + 0.20 * n2) * u_breath * u_fade * reveal;
             float3 col = ramp4(2.0 * s + u_lapph + 0.10 * n1);
+            float lum = dot(col, float3(0.2126, 0.7152, 0.0722));
+            col = max(mix(float3(lum), col, u_sat), 0.0);
             float a = min(I, 0.92) * u_alpha;
             return half4(half3(toSrgb(col) * a), half(a));
         }

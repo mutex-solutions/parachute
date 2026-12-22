@@ -56,10 +56,15 @@ object TaskRunner {
 
     /** How long a risky step waits for the user's answer on the pill. No answer means no. */
     private const val APPROVAL_MS = 20_000L
+    private const val MAX_STEP = 30
+
+    private fun same(a: String, b: String) = a.trim().trimEnd('.').equals(b.trim().trimEnd('.'), ignoreCase = true)
 
     /** What the pill shows while the task runs. */
     @Volatile private var title = ""
     @Volatile private var step = ""
+    /** The model's own sentence for the segment it is on (not shown; a result that only repeats it is not a result). */
+    @Volatile private var lastPlan = ""
     @Volatile private var stepsDone = 0
     @Volatile private var startedAt = 0L
 
@@ -97,17 +102,45 @@ object TaskRunner {
         if (running && !stopped) UiBus.publish(UiState.Working(title, step, stepsDone, startedAt))
     }
 
-    /** Turns a progress line of the core into what the pill shows: the current step in plain words, steps done. */
+    /**
+     * Turns a progress line of the core into what the pill shows: what the agent is doing now, as a short "-ing"
+     * phrase built from the step it ran (never from the model's own sentence), and how many steps are done.
+     */
     private fun follow(line: String) {
         val t = line.trim()
         when {
-            t.startsWith("segment ") -> step = t.substringAfter(": ", t).replace(Regex("\\s*\\(\\d+ ms model[^)]*\\)$"), "")
-            t.startsWith("-> ") -> if (t.contains("FAILED")) step = "Trying another way…" else return
-            t.startsWith("check") -> step = "Checking the result…"
-            line.startsWith("  ") && t.contains(" ok") -> stepsDone += 1
+            t.startsWith("segment ") -> { lastPlan = t.substringAfter(": ", t).replace(Regex("\\s*\\(\\d+ ms model[^)]*\\)$"), ""); return }
+            t.startsWith("-> ") -> if (t.contains("FAILED")) step = "Trying another way" else return
+            t.startsWith("check") -> step = "Checking the result"
+            line.startsWith("  ") && t.contains(" ok") -> { stepsDone += 1; phrase(t.substringBefore(" ok"))?.let { step = it } }
             else -> return
         }
         publishWorking()
+    }
+
+    /** "click #35 text \"Display & touch\"" -> Tapping “Display & touch”. Null for steps with nothing to say. */
+    private fun phrase(did: String): String? {
+        val verb = did.substringBefore(' ')
+        val rest = did.substringAfter(' ', "").trim()
+        val named = Regex("\"([^\"]+)\"").find(rest)?.groupValues?.get(1)?.trim()
+        fun on(word: String) = if (named.isNullOrEmpty()) word else "$word “$named”"
+        val text = when (verb) {
+            "open", "switch" -> if (rest.isEmpty()) "Opening an app" else "Opening $rest"
+            "click" -> on("Tapping")
+            "longclick" -> on("Holding")
+            "set_value", "type" -> if (named.isNullOrEmpty()) "Typing" else "Typing in “$named”"
+            "focus" -> on("Selecting")
+            "scroll", "scrollforward", "scrollbackward" -> "Scrolling"
+            "key" -> when (rest.lowercase()) {
+                "pagedown" -> "Scrolling down"
+                "pageup" -> "Scrolling up"
+                "back", "escape" -> "Going back"
+                "home" -> "Going to the home screen"
+                else -> "Pressing $rest"
+            }
+            else -> return null
+        }
+        return if (text.length <= MAX_STEP) text else text.take(MAX_STEP - 1).trimEnd() + "…" + (if (text.endsWith("”")) "”" else "")
     }
 
     val running: Boolean get() = runningId != 0L
@@ -169,7 +202,8 @@ object TaskRunner {
         each { it.onRunning(true) }
         AgentService.start(app)
         title = task.trim().replaceFirstChar { it.uppercase() }.take(80)
-        step = "Starting…"
+        step = ""
+        lastPlan = ""
         stepsDone = 0
         refusal = null
         startedAt = startAt
@@ -224,6 +258,8 @@ object TaskRunner {
                     stopped -> UiState.Done(false, STOPPED)
                     outcome == null -> UiState.Error(summary.take(200))
                     !ok && refusal != null && summary.contains("did not approve") -> UiState.Done(false, "Not done. $refusal")
+                    // The core's summary is often just the last plan sentence again; then the result is "Done" and the task.
+                    ok && same(summary, lastPlan) -> UiState.Done(true, "Done. ${title.take(120)}")
                     else -> UiState.Done(ok, summary.take(240))
                 }.also { shown ->
                     // A good result stays long enough to read, then the pill goes back to waiting; a failure stays

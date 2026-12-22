@@ -31,6 +31,8 @@ class Palette(context: Context) {
     val onPrimary: Int
     /** The four Drift colours, and the status palettes derived from them. */
     val smoke: IntArray
+    /** The four colours of the edge glow while working. */
+    val glow: IntArray
     val okSmoke: IntArray
     val warnSmoke: IntArray
     val errSmoke: IntArray
@@ -69,6 +71,13 @@ class Palette(context: Context) {
         primary = onSurface
         onPrimary = body
         smoke = dedupe(raw)
+        // The edge glow is one calm band in the wallpaper's own hue: tones of the first two accents only (the
+        // third accent is a far hue, which reads as stray blobs when it is spread round a whole screen).
+        glow = if (dark) intArrayOf(
+            raw[0], sys(android.R.color.system_accent1_200, raw[3]), sys(android.R.color.system_accent2_200, raw[2]), raw[3],
+        ) else intArrayOf(
+            raw[0], sys(android.R.color.system_accent1_400, raw[0]), sys(android.R.color.system_accent2_500, raw[2]), sys(android.R.color.system_accent1_300, raw[0]),
+        )
         okSmoke = status(ok)
         warnSmoke = status(warn)
         errSmoke = status(err)

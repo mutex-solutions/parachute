@@ -57,7 +57,7 @@ object UiDebug {
             "heard" -> UiBus.publish(UiState.Heard(text))
             "plan" -> UiBus.publish(UiState.Plan(text))
             "working" -> UiBus.publish(
-                UiState.Working(text, intent.getStringExtra("step") ?: "Starting…", intent.getIntExtra("steps", 0), SystemClock.uptimeMillis()),
+                UiState.Working(text, intent.getStringExtra("step") ?: "", intent.getIntExtra("steps", 0), SystemClock.uptimeMillis()),
             )
             "approval" -> UiBus.publish(
                 UiState.Approval(nextId++, text, SystemClock.uptimeMillis() + intent.getIntExtra("seconds", 20) * 1000L),
@@ -68,6 +68,8 @@ object UiDebug {
             "done" -> UiBus.publish(UiState.Done(intent.getBooleanExtra("ok", true), text))
             "error" -> UiBus.publish(UiState.Error(text))
             "tour" -> tour()
+            // The agent tapping under the pill, for a few seconds: the pill steps back, Stop stays.
+            "under" -> kotlin.concurrent.thread { kotlinx.coroutines.runBlocking { Overlay.passThrough(listOf(300 to 200)) { kotlinx.coroutines.delay(intent.getIntExtra("seconds", 4) * 1000L) } } }
             "run" -> TaskRunner.start(context, text)
         }
     }
@@ -113,7 +115,7 @@ object UiDebug {
         step(2500) { voice(task, 4000) { UiBus.publish(UiState.Heard(task)) } }
         step(6500) { UiBus.publish(UiState.Plan("Open Settings, go to Display, and switch Dark theme on.")) }
         val t0 = SystemClock.uptimeMillis() + at + 3500
-        step(3500) { UiBus.publish(UiState.Working(task, "Starting…", 0, t0)) }
+        step(3500) { UiBus.publish(UiState.Working(task, "", 0, t0)) }
         step(1800) { UiBus.publish(UiState.Working(task, "Open Settings to find the display options.", 0, t0)) }
         step(1500) { UiBus.publish(UiState.ActingAt(120, 1180, 960, 1330)) }
         step(700) { UiBus.publish(UiState.Working(task, "Open Display and switch Dark theme on.", 1, t0)) }
