@@ -278,7 +278,8 @@ impl Field {
                 let mut a_inside =
                     p.intensity * body * rimw.max(0.55 * endc * plume) * quiet * (0.35 + 0.65 * wisp) * a_in;
                 // The atmosphere is never masked by the text zone.
-                a_inside = a_inside.max(p.intensity.max(0.6) * knot * 0.95 * a_in * (0.6 + 0.4 * wisp));
+                a_inside =
+                    a_inside.max(p.intensity.min(1.0).sqrt() * knot * 0.95 * a_in * (0.6 + 0.4 * wisp));
                 // Fold: the canopy lets go of a ribbon of smoke that runs along the lower edge.
                 let sx = (x - s.mark.0) / hh;
                 let lf = lerp(1.6, 2.4, 0.5 + 0.5 * qy) * (p.reach + 0.35).clamp(0.0, 1.2);
@@ -311,7 +312,7 @@ impl Field {
                     .min(1.0);
                     self.rim[i] = px(
                         col_,
-                        crest * lerp(1.0, 0.60, light) * p.intensity.clamp(0.6, 1.0) * knot.max(plume),
+                        crest * lerp(1.0, 0.60, light) * p.intensity.min(1.0).sqrt() * knot.max(plume),
                     );
                 }
                 // Halo over shadow, capped so the compositor never blurs behind it. Less halo under
