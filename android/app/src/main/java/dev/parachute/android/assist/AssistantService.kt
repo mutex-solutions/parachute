@@ -409,7 +409,7 @@ class AssistantService : Service(), TaskRunner.Listener {
             UiAction.Fix -> {
                 val p = (UiBus.current as? UiState.Error)?.message?.let { dev.parachute.android.app.Problems.split(it).first }.orEmpty()
                 val to = when (p) {
-                    "No AI key yet", "The key was refused", "The provider does not know this model", "This address is not secure", "The provider said no for now" ->
+                    in dev.parachute.android.app.Problems.toModel ->
                         Intent(this, dev.parachute.android.SettingsActivity::class.java).putExtra("page", "model")
                     "Accessibility is off" -> Intent(this, dev.parachute.android.OnboardingActivity::class.java)
                     else -> null

@@ -57,7 +57,7 @@ object TaskRunner {
 
     /** How long a risky step waits for the user's answer on the pill. No answer means no. */
     private const val APPROVAL_MS = 20_000L
-    private const val MAX_STEP = 30
+    private const val MAX_STEP = 36
 
     /** "Delete" -> "deleted", for saying what did not happen to the thing when a risky step is refused. */
     private val PAST = mapOf(
