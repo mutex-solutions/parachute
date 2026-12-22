@@ -612,10 +612,13 @@ fn typesafe() -> Line {
         return Line::skip("typesafe", "Switched off (checker.jev). Jev is never asked.");
     }
     if Jev::from_env().is_none() {
-        return Line::skip("typesafe", "Off. Optional: it double-checks that a task is done.");
+        return Line::skip(
+            "typesafe",
+            "Off. Optional, recommended: it double-checks that a task is done.",
+        );
     }
     match get("https://api.typesafe.ai/", &[]) {
-        Ok(r) => Line::ok("typesafe", "On. The key is checked when it is first used.").ms(r.ms),
+        Ok(r) => Line::ok("typesafe", "On. To try the key: parachute setup check.").ms(r.ms),
         Err(e) => Line::warn(
             "typesafe",
             "api.typesafe.ai does not answer. The model checks results instead.",
@@ -642,14 +645,17 @@ fn speech(get: &dyn Fn(&str) -> Option<String>) -> Option<Speech> {
         && get("ELEVENLABS_API_KEY").is_none()
         && !chosen("PARACHUTE_STT")
         && !chosen("PARACHUTE_TTS")
+        // A dictation tool that was found counts as set up.
+        && parachute_voice::stt::from_lookup(&get).is_err()
     {
         return None;
     }
     let mut s = Speech::default();
     let mut used = |name: Result<Option<String>, String>| match name {
         Ok(Some(n)) if n == "local" => s.local = true,
-        Ok(Some(_)) => s.eleven = true,
-        Ok(None) => {}
+        Ok(Some(n)) if n == "elevenlabs" => s.eleven = true,
+        // Off, or a program on this computer.
+        Ok(_) => {}
         Err(e) => s.problems.push(e),
     };
     let text = |e: anyhow::Error| format!("{e:#}");
@@ -689,7 +695,7 @@ fn voice() -> Vec<Line> {
     let Some(speech) = speech(&env) else {
         return vec![Line::skip(
             "voice",
-            "Off. Add a speech server or an ElevenLabs key in Settings → Voice.",
+            "Off. Choose how Parachute hears you in Settings → Setup.",
         )];
     };
     let mut lines: Vec<Line> = speech
@@ -699,10 +705,26 @@ fn voice() -> Vec<Line> {
             Line::fail(
                 "voice",
                 p,
-                "Open Settings → Voice, or read docs/configuration.md.",
+                "Open Settings → Setup, or read docs/configuration.md.",
             )
         })
         .collect();
+    let with = |backend: &str, command: &str| match (backend, env(command)) {
+        ("command", Some(c)) => c,
+        (b, _) => b.to_string(),
+    };
+    if let (Ok(stt), Ok(tts)) = (parachute_voice::stt::from_env(), parachute_voice::tts::from_env()) {
+        let speaks = tts.map_or("Does not speak.".into(), |t| {
+            format!("Speaks with {}.", with(t.name(), "PARACHUTE_TTS_COMMAND"))
+        });
+        lines.push(Line::ok(
+            "voice",
+            format!(
+                "Hears with {}. {speaks}",
+                with(stt.name(), "PARACHUTE_STT_COMMAND")
+            ),
+        ));
+    }
     let local = env("SPEECH_BASE_URL").filter(|_| speech.local);
     let eleven = env("ELEVENLABS_API_KEY").filter(|_| speech.eleven);
     if let Some(base) = local {
@@ -891,6 +913,9 @@ mod tests {
         ])
         .unwrap();
         assert!(both.eleven && !both.local && both.problems.is_empty(), "{both:?}");
+        // A dictation tool of this computer: no service is asked.
+        let tool = look(&[("PARACHUTE_STT_COMMAND", "voxtype")]).unwrap();
+        assert_eq!(tool, Speech::default());
         // Chosen, but its address is missing: that is said, not skipped.
         let half = look(&[("PARACHUTE_STT", "local")]).unwrap();
         assert_eq!(half.problems.len(), 1, "{half:?}");

@@ -21,6 +21,13 @@ pub enum SetupCmd {
     Bindings(Opts),
     /// Bar item and key bindings together
     All(Opts),
+    /// Try the model, voice in, voice out and the done-checker, and say what to fix. Makes one
+    /// tiny call to each service that is set up. Exits non-zero when one does not work
+    Check {
+        /// Print the result as JSON
+        #[arg(long)]
+        json: bool,
+    },
     /// Say what is set up: the bar item and the key bindings
     Status,
     /// List the keys in [keys] that Hyprland already binds to something else, one per
@@ -195,6 +202,7 @@ pub fn run(cmd: SetupCmd) -> Result<()> {
             (Err(a), Err(b)) => bail!("{a:#}; {b:#}"),
             (a, b) => a.and(b),
         },
+        SetupCmd::Check { json } => std::process::exit(super::check::run(json)),
         SetupCmd::Conflicts => {
             for (keys, other) in conflicts(&Chords::load()?) {
                 println!("{keys}\t{other}");
@@ -754,7 +762,7 @@ pub fn bindings_lua(toggle: &str, hold: &str, stop: &str, exe: &str) -> String {
          if o.window then\n  \
          o.window(\"^dev\\\\.parachute\\\\.Settings$\", { float = true })\n  \
          o.window(\"^dev\\\\.parachute\\\\.Settings$\", { center = true })\n  \
-         o.window(\"^dev\\\\.parachute\\\\.Settings$\", { size = { 940, 690 } })\nend\n",
+         o.window(\"^dev\\\\.parachute\\\\.Settings$\", { size = { 940, 760 } })\nend\n",
     );
     out
 }
@@ -811,7 +819,7 @@ pub fn bindings_conf(toggle: &str, hold: &str, stop: &str, exe: &str) -> String 
         ));
     }
     out.push_str(
-        "windowrule = float on, center on, size 940 690, match:class ^dev\\.parachute\\.Settings$\n",
+        "windowrule = float on, center on, size 940 760, match:class ^dev\\.parachute\\.Settings$\n",
     );
     out
 }

@@ -16,7 +16,7 @@
 //! `<level>` is the microphone level in dBFS, for a level meter.
 
 use anyhow::{Context, Result};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -118,10 +118,14 @@ pub fn send(path: &Path, msg: &str) -> Result<Option<String>> {
         Err(_) => return Ok(None),
     };
     s.set_read_timeout(Some(Duration::from_secs(2)))?;
-    writeln!(s, "{msg}")?;
     let mut line = String::new();
-    BufReader::new(s).read_line(&mut line)?;
-    Ok(Some(line.trim().to_string()))
+    let asked = writeln!(s, "{msg}").and_then(|()| BufReader::new(s).read_line(&mut line));
+    match asked {
+        Ok(_) => Ok(Some(line.trim().to_string())),
+        // It went away while we asked.
+        Err(e) if matches!(e.kind(), ErrorKind::ConnectionReset | ErrorKind::BrokenPipe) => Ok(None),
+        Err(e) => Err(e.into()),
+    }
 }
 
 /// Become the owner, or hand `msg` to the instance that already is.
@@ -131,7 +135,7 @@ pub fn claim(path: &Path, msg: &str) -> Result<Claim> {
     }
     let listener = match UnixListener::bind(path) {
         Ok(l) => l,
-        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
+        Err(e) if e.kind() == ErrorKind::AddrInUse => {
             if let Some(reply) = send(path, msg)? {
                 return Ok(Claim::Sent(reply));
             }
@@ -283,6 +287,20 @@ mod tests {
         drop(owner);
         assert!(!p.exists());
         assert_eq!(send(&p, "stop").unwrap(), None);
+    }
+
+    #[test]
+    fn an_instance_that_dies_while_asked_counts_as_gone() {
+        let p = path("dying");
+        let listener = UnixListener::bind(&p).unwrap();
+        let dying = std::thread::spawn(move || {
+            let (conn, _) = listener.accept().unwrap();
+            std::thread::sleep(Duration::from_millis(50));
+            drop(conn); // the message was never read: the other side sees a reset
+        });
+        assert_eq!(send(&p, "status").unwrap(), None);
+        dying.join().unwrap();
+        std::fs::remove_file(&p).ok();
     }
 
     #[test]
