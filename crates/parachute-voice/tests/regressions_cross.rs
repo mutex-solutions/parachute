@@ -1,0 +1,405 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Regressions from the cross-check of the voice bug hunt. No live devices or services.
+use parachute_voice::{
+    control::{self, Claim, Control, Phase},
+    early::EarlyMode,
+    hear::{HearOptions, hear, pace},
+    pcm,
+    semantic::{Sense, completeness},
+    session::{Ear, Mode, WorkVerdict},
+    speaker::{NullOut, Speaker},
+    stt::Stt,
+    tts::{CachedTts, Sink, Tts, stream_pcm},
+};
+use std::time::Duration as D;
+use std::{
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst},
+        mpsc::{self, channel},
+    },
+    time::Instant,
+};
+/// A path for this test's files and sockets (relative: socket paths are limited to 108 bytes).
+fn tmp(name: &str) -> std::path::PathBuf {
+    let dir = std::path::Path::new("../../target/tmp");
+    std::fs::create_dir_all(dir).unwrap();
+    dir.join(format!("{}-{name}", std::process::id()))
+}
+const ACK: &str = "On it.";
+fn tone(ms: usize, amp: i16) -> Vec<i16> {
+    (0..ms * 16)
+        .map(|i| if i % 80 < 40 { amp } else { -amp })
+        .collect()
+}
+fn clip(ms: usize) -> Vec<i16> {
+    [tone(120, 0), tone(ms, 8000), tone(1900, 0)].concat()
+}
+fn work_opts() -> HearOptions {
+    HearOptions {
+        no_speech_s: None,
+        early: EarlyMode::Off,
+        ..Default::default()
+    }
+}
+struct Words(&'static str);
+impl Stt for Words {
+    fn name(&self) -> &str {
+        "fixture"
+    }
+    fn stays_local(&self) -> bool {
+        true
+    }
+    fn transcribe(&self, _: &[i16], _: u32) -> anyhow::Result<String> {
+        Ok(self.0.to_owned())
+    }
+}
+fn socket(key: &str) -> (PathBuf, Control) {
+    let p = tmp(&format!("{key}.sock"));
+    let Claim::Owner(c) = control::claim(&p, "toggle").unwrap() else {
+        panic!()
+    };
+    (p, c)
+}
+fn signal(path: &Path, cmd: &str) -> String {
+    control::send(path, cmd).unwrap().unwrap()
+}
+struct Pending {
+    entered: mpsc::Sender<()>,
+    release: Mutex<mpsc::Receiver<()>>,
+}
+impl Tts for Pending {
+    fn name(&self) -> &str {
+        "pending"
+    }
+    fn id(&self) -> String {
+        "test".into()
+    }
+    fn speak(&self, _: &str, out: Sink) -> anyhow::Result<()> {
+        self.entered.send(()).unwrap();
+        self.release
+            .lock()
+            .unwrap()
+            .recv_timeout(D::from_secs(6))
+            .unwrap();
+        out(16000, &[8; 16]);
+        Ok(())
+    }
+}
+#[test]
+fn d04_stop_before_any_playback() {
+    let sp = Speaker::spawn(Box::new(|f| Ok(Box::new(NullOut(f)))));
+    let (started, rx) = channel();
+    let (tx, release) = channel();
+    sp.say(
+        Arc::new(Pending {
+            entered: started,
+            release: Mutex::new(release),
+        }),
+        "On it.",
+    );
+    rx.recv_timeout(D::from_secs(3)).unwrap();
+    let mut results = vec![];
+    for barge_in in [true, false] {
+        let opts = HearOptions {
+            voice: Some(sp.voice()),
+            barge_in,
+            ..work_opts()
+        };
+        let h = hear(
+            &pace(clip(210), true),
+            &AtomicBool::new(false),
+            Arc::new(Words("Stop.")),
+            &opts,
+        )
+        .unwrap();
+        results.push((barge_in, h.text, h.echo_only));
+    }
+    assert!(sp.first_sound().is_none());
+    assert!(sp.voice().playing_since().is_none());
+    tx.send(()).unwrap();
+    sp.wait();
+    assert_eq!(results[1].1, "Stop.", "(barge_in, text, echo_only) = {results:?}");
+}
+#[test]
+fn d05_noise_tag_must_not_change_turn() {
+    let mut results = vec![];
+    for words in ["Search for.", "Search for [noise]."] {
+        let h = hear(
+            &pace(clip(510), true),
+            &AtomicBool::new(false),
+            Arc::new(Words(words)),
+            &HearOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(completeness(&h.text), Sense::Incomplete);
+        results.push((words, h.text, h.sense, h.silence_ms, h.early.used));
+    }
+    assert_eq!(results[0].3, results[1].3, "{results:?}");
+}
+struct Two(AtomicUsize);
+impl Stt for Two {
+    fn name(&self) -> &str {
+        "two"
+    }
+    fn stays_local(&self) -> bool {
+        false
+    }
+    fn transcribe(&self, _: &[i16], _: u32) -> anyhow::Result<String> {
+        Ok(["and then open", "the notes folder"][self.0.fetch_add(1, SeqCst)].to_string())
+    }
+}
+#[test]
+fn d06_two_continuations_survive_until_work_unwinds() {
+    let (tx, rx) = channel();
+    let stt = Arc::new(Two(AtomicUsize::new(0)));
+    let ear = Ear::spawn(
+        rx,
+        stt.clone(),
+        work_opts(),
+        Default::default(),
+        Default::default(),
+    );
+    ear.work(Some(Instant::now() + D::from_millis(2500)));
+    for c in [tone(300, 8000), tone(660, 0), tone(330, 8000), tone(660, 0)]
+        .concat()
+        .chunks(320)
+    {
+        tx.send(c.to_vec()).unwrap();
+        std::thread::sleep(D::from_millis(20));
+    }
+    drop(tx);
+    assert!(ear.next(&|| false).is_none());
+    assert_eq!(stt.0.load(SeqCst), 2);
+    assert!(ear.cancel_flag().load(SeqCst));
+    assert!(ear.take_ignored().is_empty());
+    assert_eq!(
+        ear.take_verdict(),
+        Some(WorkVerdict::Continuation("and then open the notes folder".into()))
+    );
+}
+#[test]
+fn d07_merge_deadline_is_onset_not_third_window() {
+    let (tx, rx) = channel();
+    let level = Arc::new(std::sync::atomic::AtomicI32::new(-1200));
+    let ear = Ear::spawn(
+        rx,
+        Arc::new(Words("with Notes")),
+        HearOptions {
+            level: Some(level.clone()),
+            ..work_opts()
+        },
+        Default::default(),
+        Default::default(),
+    );
+    let until = Instant::now() + D::from_millis(300);
+    ear.work(Some(until));
+    tx.send(tone(240, 0)).unwrap();
+    std::thread::sleep(D::from_millis(270));
+    tx.send(tone(30, 8000)).unwrap();
+    while level.load(SeqCst) < -500 && Instant::now() < until {
+        std::thread::yield_now();
+    }
+    assert!(
+        Instant::now() < until,
+        "setup: first voiced window must be processed before deadline"
+    );
+    std::thread::sleep(D::from_millis(60));
+    for c in [tone(300, 8000), tone(700, 0)].concat().chunks(480) {
+        tx.send(c.to_vec()).unwrap();
+    }
+    drop(tx);
+    assert!(ear.next(&|| false).is_none());
+    assert_eq!(
+        ear.take_verdict(),
+        Some(WorkVerdict::Continuation("with Notes".into())),
+        "ignored={:?}",
+        ear.take_ignored()
+    );
+}
+struct SlowStt {
+    entered: mpsc::Sender<()>,
+    release: Mutex<mpsc::Receiver<()>>,
+}
+impl Stt for SlowStt {
+    fn name(&self) -> &str {
+        "blocked"
+    }
+    fn stays_local(&self) -> bool {
+        false
+    }
+    fn transcribe(&self, _: &[i16], _: u32) -> anyhow::Result<String> {
+        self.entered.send(()).unwrap();
+        self.release
+            .lock()
+            .unwrap()
+            .recv_timeout(D::from_secs(3))
+            .unwrap();
+        Ok("open files".into())
+    }
+}
+#[test]
+fn d08_key_during_successful_stt_does_not_end_next_turn() {
+    let (p, ctl) = socket("late");
+    ctl.set(Phase::Listening);
+    let (entered, wait) = channel();
+    let (go, release) = channel();
+    let (tx, rx) = channel();
+    let ear = Ear::spawn(
+        rx,
+        Arc::new(SlowStt {
+            entered,
+            release: Mutex::new(release),
+        }),
+        work_opts(),
+        ctl.stop.clone(),
+        ctl.signals.cancel.clone(),
+    );
+    for c in [tone(300, 8000), tone(600, 0)].concat().chunks(320) {
+        tx.send(c.to_vec()).unwrap();
+    }
+    wait.recv_timeout(D::from_secs(3)).unwrap();
+    println!("status={}, toggle={}", signal(&p, "status"), signal(&p, "toggle"));
+    go.send(()).unwrap();
+    let first = ear.next(&|| false).unwrap().unwrap();
+    assert_eq!(first.text, "open files");
+    ctl.set(Phase::Working);
+    std::thread::sleep(D::from_millis(80));
+    ear.work(None);
+    ear.set_mode(Mode::Request);
+    ctl.set(Phase::Listening);
+    let second = ear.next(&|| true).map(|r| {
+        let h = r.unwrap();
+        (h.ended, h.text)
+    });
+    drop(tx);
+    assert_eq!(
+        second, None,
+        "first result={:?}, second closes session",
+        first.ended
+    );
+}
+#[test]
+fn d09_noise_stream_restarts_in_production() {
+    struct Count(AtomicUsize);
+    impl Stt for Count {
+        fn name(&self) -> &str {
+            "count"
+        }
+        fn stays_local(&self) -> bool {
+            false
+        }
+        fn transcribe(&self, _: &[i16], _: u32) -> anyhow::Result<String> {
+            self.0.fetch_add(1, SeqCst);
+            Ok(String::new())
+        }
+    }
+    let mut counts = vec![];
+    for (lead, amp) in [(0, 413), (30, 413), (0, 1036)] {
+        let stt = Arc::new(Count(AtomicUsize::new(0)));
+        let ear = Ear::spawn(
+            pace([tone(lead, 0), tone(65_000, amp)].concat(), false),
+            stt.clone(),
+            work_opts(),
+            Default::default(),
+            Default::default(),
+        );
+        let mut ends = vec![];
+        while let Some(h) = ear.next(&|| false) {
+            ends.push(h.unwrap().ended);
+        }
+        counts.push((lead, amp, stt.0.load(SeqCst), ends));
+    }
+    println!("(leading silence ms, amplitude, STT calls, ends)={counts:?}");
+    assert_eq!(
+        counts.iter().map(|t| t.2).collect::<Vec<_>>(),
+        vec![0, 0, 0],
+        "a steady noise is nothing to transcribe"
+    );
+}
+#[test]
+fn d10_valid_list_chunk() {
+    let mut w = pcm::wav_bytes(&[2, 3], 16000);
+    w.extend_from_slice(b"LIST\x10\0\0\0INFOINAM\x04\0\0\0abc\0");
+    let length = (w.len() - 8) as u32;
+    w[4..8].copy_from_slice(&length.to_le_bytes());
+    let h = hound::WavReader::new(&w[..]).unwrap();
+    assert_eq!(h.duration(), 2);
+    let mut data = vec![];
+    stream_pcm(&w[..], 16000, &mut |_, p| {
+        data.extend_from_slice(p);
+        true
+    })
+    .unwrap();
+    assert_eq!(data, vec![2, 3]);
+}
+#[test]
+fn d11_valid_float_short_wav() {
+    let mut file = std::io::Cursor::new(Vec::new());
+    let mut w = hound::WavWriter::new(
+        &mut file,
+        hound::WavSpec {
+            channels: 1,
+            sample_rate: 16000,
+            bits_per_sample: 32,
+            sample_format: hound::SampleFormat::Float,
+        },
+    )
+    .unwrap();
+    for _ in 0..250 {
+        w.write_sample(0.5f32).unwrap();
+    }
+    w.finalize().unwrap();
+    let bytes = file.into_inner();
+    assert_eq!(hound::WavReader::new(&bytes[..]).unwrap().duration(), 250);
+    let mut count = 0;
+    let status = stream_pcm(&bytes[..], 16000, &mut |_, p| {
+        count += p.len();
+        true
+    });
+    assert!(
+        status.is_err(),
+        "bytes={} status={status:?} played={count}",
+        bytes.len()
+    );
+}
+struct Billed(AtomicUsize);
+impl Tts for Billed {
+    fn name(&self) -> &str {
+        "billed"
+    }
+    fn id(&self) -> String {
+        "cold".into()
+    }
+    fn speak(&self, _: &str, out: Sink) -> anyhow::Result<()> {
+        self.0.fetch_add(1, SeqCst);
+        std::thread::sleep(D::from_millis(150));
+        out(16000, &[12; 1600]);
+        Ok(())
+    }
+}
+#[test]
+fn d12_background_warm_and_playback_bill_twice() {
+    let dir = tmp("cold");
+    std::fs::create_dir(&dir).unwrap();
+    let backend = Arc::new(Billed(AtomicUsize::new(0)));
+    let cached = Arc::new(CachedTts {
+        dir,
+        inner: backend.clone(),
+    });
+    let warmer = cached.clone();
+    let h = std::thread::spawn(move || warmer.speak(ACK, &mut |_, _| true).unwrap());
+    while backend.0.load(SeqCst) == 0 {
+        std::thread::yield_now();
+    }
+    cached.speak(ACK, &mut |_, _| true).unwrap();
+    h.join().unwrap();
+    let after = backend.0.load(SeqCst);
+    cached.speak(ACK, &mut |_, _| true).unwrap();
+    assert_eq!(
+        (after, backend.0.load(SeqCst)),
+        (1, 1),
+        "(calls after overlapping cold requests, calls after warm hit)"
+    );
+}

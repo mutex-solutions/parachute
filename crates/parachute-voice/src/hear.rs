@@ -5,7 +5,7 @@
 //! - the VAD's end of utterance (unless `vad_end` is off, for push-to-talk hold),
 //! - the stop flag (a second key press, or the key release),
 //! - the source closing (the file ended),
-//! - `max_s`, or `no_speech_s` without any speech.
+//! - `max_s`, or `no_speech_s` without any speech, or a microphone that is gone.
 //!
 //! Then: the `heard_speech` gate, the early transcript when it is still valid,
 //! else one transcription of the whole recording, then noise-tag cleaning.
@@ -14,12 +14,13 @@ use crate::early::{EarlyMode, EarlyStats, EarlyTranscriber};
 use crate::echo;
 use crate::pcm::{RATE, rms_dbfs};
 use crate::semantic::completeness;
-use crate::speaker::Voice;
+use crate::speaker::{Spoken, Voice};
 use crate::stt::Stt;
-use crate::turn::{Endpointer, Sense, TurnConfig, TurnEvent, TurnModel};
-use crate::utterance::{clean_transcript, heard_speech};
-use crate::vad::EndReason;
-use anyhow::Result;
+use crate::turn::{Endpointer, Sense, Smart, TurnConfig, TurnEvent, TurnModel};
+use crate::utterance::{clean_transcript, heard_speech, is_stop};
+use crate::vad::{EndReason, WINDOW_MS};
+use anyhow::{Context, Result};
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
@@ -33,6 +34,21 @@ const BARGE_AFTER: Duration = Duration::from_millis(350);
 const BARGE_EVERY: Duration = Duration::from_millis(600);
 /// This much voice heard while Parachute was silent proves the user spoke.
 const CLEAR_VOICE_MS: u64 = 300;
+/// Voice this long after a phrase is not its echo any more ...
+const ECHO_LAG: Duration = Duration::from_millis(300);
+/// ... and voice that only begins this long after it never was: an echo has no reason
+/// to start when the speech is over. (A phrase ends when the device has played it.)
+const NEW_VOICE: Duration = Duration::from_millis(50);
+/// A gap this long separates two runs of voice.
+const RUN_GAP_MS: u32 = 120;
+/// Without any samples for this long the microphone is taken for gone; sooner in the
+/// middle of a request.
+const DEAD: Duration = Duration::from_secs(10);
+const DEAD_IN_SPEECH: Duration = Duration::from_secs(3);
+/// After the key ends a recording in the middle of a word, what the device and the
+/// resampler still hold is waited for.
+const RELEASE_TAIL: Duration = Duration::from_millis(80);
+const RELEASE_QUIET_MS: u32 = 100;
 /// A recording made wholly under Parachute's speech is echo when this share of
 /// its words are words Parachute said.
 const ECHO_SHARE: f32 = 0.6;
@@ -42,11 +58,13 @@ const MODEL_WINDOW_S: usize = 8;
 /// How a request is listened for.
 #[derive(Clone)]
 pub struct HearOptions {
-    /// End the recording when the endpointer hears the end of the turn.
+    /// End the recording when the endpointer hears the end of the turn. Off: the key
+    /// ends a request (answers and stop words still end by their silence).
     pub vad_end: bool,
     pub turn: TurnConfig,
     pub early: EarlyMode,
-    /// The longest recording, whatever is heard, in seconds.
+    /// The longest recording, whatever is heard, in seconds. A longer
+    /// `turn.max_utterance_s` wins, except when the key ends the recording.
     pub max_s: f32,
     /// Give up when no speech starts within this long. `None`: wait until stopped.
     pub no_speech_s: Option<f32>,
@@ -63,6 +81,9 @@ pub struct HearOptions {
     /// The current microphone level in tenths of dBFS, updated with every chunk,
     /// for a level meter.
     pub level: Option<Arc<AtomicI32>>,
+    /// In a session: hear one request only. What is said while Parachute works on it
+    /// is neither kept nor transcribed; an answer to a question is.
+    pub once: bool,
 }
 
 impl Default for HearOptions {
@@ -77,6 +98,7 @@ impl Default for HearOptions {
             voice: None,
             barge_in: true,
             level: None,
+            once: false,
         }
     }
 }
@@ -130,6 +152,8 @@ pub struct Heard {
     pub barged: bool,
     /// Something was heard, but all of it was Parachute's own voice.
     pub echo_only: bool,
+    /// It was heard while Parachute spoke, so some of it may still be its voice.
+    pub over_own_voice: bool,
     /// Whether an utterance was still open when the recording ended.
     pub open: bool,
 }
@@ -149,6 +173,98 @@ impl<T: Send + 'static> Job<T> {
     }
 }
 
+/// How the session around a recording steers it. [`hear`] alone uses the default.
+pub(crate) struct Steer<'a> {
+    /// Drop the recording: nobody wants it any more.
+    pub quit: &'a dyn Fn() -> bool,
+    /// The recording is for a request. An answer to a question or a "stop" always
+    /// ends by its silence, and has no time limit to begin in.
+    pub request: &'a dyn Fn() -> bool,
+    /// Called when speech begins.
+    pub started: &'a dyn Fn(),
+}
+
+impl Default for Steer<'_> {
+    fn default() -> Self {
+        Self {
+            quit: &|| false,
+            request: &|| true,
+            started: &|| {},
+        }
+    }
+}
+
+/// When each sample was heard. Chunks can wait in the channel while the listener is
+/// busy, so the time a chunk is read is only the latest it can have been recorded. A
+/// later chunk bounds it too: the audio between them took its time.
+#[derive(Default)]
+struct Timeline {
+    /// (samples up to the end of a chunk, latest time that end was recorded)
+    chunks: VecDeque<(u64, Instant)>,
+    total: u64,
+}
+
+impl Timeline {
+    fn push(&mut self, len: usize, now: Instant) {
+        self.total += len as u64;
+        self.chunks.push_back((self.total, now));
+    }
+
+    fn forget_before(&mut self, offset: u64) {
+        while self.chunks.front().is_some_and(|c| c.0 < offset) {
+            self.chunks.pop_front();
+        }
+    }
+
+    fn before(at: Instant, samples: u64) -> Instant {
+        let d = Duration::from_micros(samples * 1_000_000 / u64::from(RATE));
+        at.checked_sub(d).unwrap_or(at)
+    }
+
+    /// Bring every chunk's time down to what the later ones allow.
+    fn settle(&mut self) {
+        let mut later: Option<(u64, Instant)> = None;
+        for (end, at) in self.chunks.iter_mut().rev() {
+            if let Some((e, t)) = later {
+                *at = (*at).min(Self::before(t, e - *end));
+            }
+            later = Some((*end, *at));
+        }
+    }
+
+    /// When the sample at `offset` was heard (after [`settle`](Self::settle)).
+    fn at(&self, offset: u64) -> Instant {
+        let i = self.chunks.partition_point(|c| c.0 < offset);
+        match self.chunks.get(i).or(self.chunks.back()) {
+            Some((end, at)) => Self::before(*at, end.saturating_sub(offset)),
+            None => Instant::now(),
+        }
+    }
+}
+
+/// A finished recording, before speech-to-text.
+pub(crate) struct Recording {
+    pub ended: Ended,
+    /// Speech was heard in it.
+    pub started: bool,
+    pcm: Vec<i16>,
+    /// Stream offset of the first sample of `pcm`.
+    from: u64,
+    time: Timeline,
+    onset: u64,
+    last_voiced: u64,
+    /// Stream offsets where the voiced windows begin.
+    voiced: Vec<u64>,
+    early_enabled: bool,
+    early: Option<EarlyTranscriber>,
+    closed: (Sense, u32),
+    barged: bool,
+    /// The speaker's generation when the recording ended.
+    generation: u64,
+    end: Instant,
+    open: bool,
+}
+
 /// Listen to `source` until the request ends, and transcribe it.
 pub fn hear(
     source: &Receiver<Vec<i16>>,
@@ -156,46 +272,99 @@ pub fn hear(
     stt: Arc<dyn Stt>,
     opts: &HearOptions,
 ) -> Result<Heard> {
+    record(source, stop, stt.clone(), opts, &Steer::default(), &mut None)
+        .context("listening was given up")?
+        .transcribe(stt.as_ref(), opts)
+}
+
+fn early_transcriber(stt: &Arc<dyn Stt>, opts: &HearOptions) -> EarlyTranscriber {
+    let mut e = EarlyTranscriber::new(stt.clone(), RATE);
+    e.pause_ms = e.pause_ms.min(opts.turn.probe_ms.max(120));
+    e.margin_db = opts.turn.margin_db;
+    e.min_db = opts.turn.sensitivity_db;
+    e
+}
+
+/// Record until the request ends. `noise_db` carries the room's noise floor from one
+/// recording to the next. `None` when `steer.quit` ended it.
+pub(crate) fn record(
+    source: &Receiver<Vec<i16>>,
+    stop: &AtomicBool,
+    stt: Arc<dyn Stt>,
+    opts: &HearOptions,
+    steer: &Steer,
+    noise_db: &mut Option<f32>,
+) -> Option<Recording> {
     let mut ep = Endpointer::new(opts.turn);
+    if let Some(db) = noise_db {
+        ep.set_noise(*db);
+    }
     let early_enabled = opts.early.enabled_for(stt.as_ref());
-    let mut early = early_enabled.then(|| {
-        let mut e = EarlyTranscriber::new(stt.clone(), RATE);
-        e.pause_ms = e.pause_ms.min(opts.turn.probe_ms.max(120));
-        e.margin_db = opts.turn.margin_db;
-        e.min_db = opts.turn.sensitivity_db;
-        e
-    });
-    let smart = if opts.vad_end {
-        opts.turn.smart
-    } else {
-        crate::turn::Smart::Off
-    };
+    let mut early = early_enabled.then(|| early_transcriber(&stt, opts));
     let pre_roll = opts.turn.pre_roll_ms as usize * RATE as usize / 1000;
+    // Kept while nothing is said: the pre-roll, and what the detector has yet to judge.
+    let undecided = (RATE as usize * (90 + 2 * WINDOW_MS as usize)) / 1000;
+    // The room before the first word is not part of what the user said.
+    let max_s = opts
+        .max_s
+        .max(opts.turn.max_utterance_s + opts.turn.pre_roll_ms as f32 / 1000.0 + 1.0);
+    let mut time = Timeline::default();
     let mut rec: Vec<i16> = Vec::new();
-    let mut heard_total = 0usize;
+    let mut waited = 0usize;
     let mut started = false;
-    let mut speech_start: Option<Instant> = None;
-    let mut speech_end: Option<Instant> = None;
-    let mut last_voiced = 0u64;
+    let mut onset = 0u64;
+    let mut voiced: Vec<u64> = Vec::new();
+    let mut utterances = 0;
     let mut closed: Option<(Sense, u32)> = None;
     let mut model_job: Option<(u64, Job<Option<f32>>)> = None;
-    let mut barge_job: Option<Job<String>> = None;
+    let mut barge_job: Option<(u64, Job<String>)> = None;
     let mut last_barge_check: Option<Instant> = None;
     let mut barged = false;
-    let mut over_voice = false;
-    let listening_since = Instant::now();
-    // Voice heard while Parachute was silent: it cannot be an echo.
-    let mut clear_voice_ms = 0u64;
+    let mut last_data = Instant::now();
+    let mut released: Option<Instant> = None;
     let ended = loop {
-        if stop.load(Ordering::SeqCst) {
+        if (steer.quit)() {
+            return None;
+        }
+        if released.is_none() && stop.load(Ordering::SeqCst) {
+            released = Some(Instant::now());
+        }
+        // Released in the middle of a word: the end of it is still on its way.
+        let speaking_now = started && ep.is_active() && ep.silent_ms() < RELEASE_QUIET_MS;
+        if let Some(at) = released
+            && (!speaking_now || at.elapsed() >= RELEASE_TAIL)
+        {
             break Ended::Stopped;
         }
+        let request = (steer.request)();
+        // Push-to-talk (vad_end off): the key decides; keep listening for more speech.
+        let vad_end = opts.vad_end || !request;
+        let no_speech_s = opts.no_speech_s.filter(|_| request && opts.vad_end && !started);
+        let too_late = |waited: usize, idle: Duration| {
+            no_speech_s.is_some_and(|n| waited as f32 / RATE as f32 + idle.as_secs_f32() >= n)
+        };
         let chunk = match source.recv_timeout(Duration::from_millis(20)) {
             Ok(c) => c,
-            Err(RecvTimeoutError::Timeout) => continue,
+            Err(RecvTimeoutError::Timeout) => {
+                // A microphone sends silence as well; no samples at all means it is gone.
+                let idle = last_data.elapsed();
+                if too_late(waited, idle) {
+                    break Ended::NoSpeech;
+                }
+                if idle >= if started { DEAD_IN_SPEECH } else { DEAD } {
+                    eprintln!("parachute: the microphone stopped sending audio");
+                    break Ended::SourceClosed;
+                }
+                continue;
+            }
             Err(RecvTimeoutError::Disconnected) => break Ended::SourceClosed,
         };
-        heard_total += chunk.len();
+        let now = Instant::now();
+        last_data = now;
+        time.push(chunk.len(), now);
+        if request {
+            waited += chunk.len();
+        }
         if let Some(level) = &opts.level {
             level.store((rms_dbfs(&chunk) * 10.0) as i32, Ordering::Relaxed);
         }
@@ -204,8 +373,31 @@ pub fn hear(
         for ev in ep.feed(&chunk) {
             match ev {
                 TurnEvent::Start { .. } => {
-                    started = true;
-                    speech_start = Some(Instant::now());
+                    utterances += 1;
+                    if !started {
+                        started = true;
+                        onset = ep.onset();
+                        let keep = (time.total - onset) as usize + pre_roll;
+                        rec.drain(..rec.len().saturating_sub(keep));
+                        if let Some(e) = early.as_mut() {
+                            e.set_noise(ep.noise_db());
+                        }
+                        (steer.started)();
+                    }
+                }
+                TurnEvent::End {
+                    reason: EndReason::OnlyNoise,
+                    ..
+                } => {
+                    // A fan, not a request: go on waiting for one.
+                    if utterances == 1 {
+                        started = false;
+                        utterances = 0;
+                        let _ = ep.take_voiced();
+                        voiced.clear();
+                        barge_job = None;
+                        early = early_enabled.then(|| early_transcriber(&stt, opts));
+                    }
                 }
                 TurnEvent::End {
                     reason,
@@ -218,39 +410,33 @@ pub fn hear(
         if !started {
             // Nothing said yet: keep only the pre-roll, so a long wait costs no memory
             // and no speech-to-text time, and the first word is whole.
-            if rec.len() > pre_roll {
-                rec.drain(..rec.len() - pre_roll);
-            }
-        } else if let Some(e) = early.as_mut() {
-            e.feed(&chunk, &rec);
-        }
-        if started && ep.last_voiced() != last_voiced {
-            last_voiced = ep.last_voiced();
-            let now = Instant::now();
-            speech_end = Some(now);
-            if let Some(voice) = &opts.voice
-                && !voice.spoke_since(now, ECHO_TAIL)
-            {
-                clear_voice_ms += chunk.len() as u64 * 1000 / u64::from(RATE);
+            let keep = pre_roll + undecided + chunk.len();
+            rec.drain(..rec.len().saturating_sub(keep));
+            time.forget_before(time.total.saturating_sub(keep as u64));
+        } else {
+            voiced.append(&mut ep.take_voiced());
+            if let Some(e) = early.as_mut() {
+                e.feed(&chunk, &rec);
             }
         }
-        // Push-to-talk (vad_end off): the key decides; keep listening for more speech.
         if let Some((reason, sense, silence_ms)) = turn_end
-            && opts.vad_end
+            && vad_end
         {
             closed = Some((sense, silence_ms));
             break Ended::Vad(reason);
         }
+        let smart = if vad_end { opts.turn.smart } else { Smart::Off };
         // Judge the pause while it lasts: the words, then the audio model.
         if started
             && smart.uses_text()
             && let Some(pause) = ep.pause()
             && let Some(e) = early.as_mut()
         {
-            match e.peek().map(completeness) {
+            // Without noise tags, as the request itself will be.
+            match e.peek().map(|t| completeness(&clean_transcript(t))) {
                 Some(sense) => ep.note_text(pause, sense),
                 None if e.pending() => ep.expect_text(pause),
-                None => {}
+                None => ep.forget_text(),
             }
         }
         if started
@@ -280,93 +466,219 @@ pub fn hear(
         // The user talking over Parachute: check the words, since the microphone
         // may be hearing only the speakers.
         if let Some(voice) = &opts.voice
+            && opts.barge_in
             && started
             && !barged
         {
-            let speaking = voice.speaking();
-            over_voice |= speaking;
-            if let Some(job) = &barge_job
+            if let Some((generation, job)) = &barge_job
                 && let Ok(text) = job.rx.try_recv()
             {
-                barge_job = None;
-                let said = voice.said_since(speech_start.unwrap_or(listening_since), ECHO_TAIL);
+                time.settle();
+                let said = said(&voice.spoken_between(time.at(onset), now, ECHO_TAIL));
                 if echo::talked_over(&clean_transcript(&text), &said) {
-                    voice.cut();
-                    barged = true;
+                    barged = voice.cut_if(*generation);
                 }
+                barge_job = None;
             }
-            let now = Instant::now();
-            if speaking
-                && opts.barge_in
-                && !barged
+            if !barged
                 && barge_job.is_none()
                 && ep.is_active()
-                && speech_start.is_some_and(|s| now.duration_since(s) >= BARGE_AFTER)
+                && (time.total - onset) * 1000 >= BARGE_AFTER.as_millis() as u64 * u64::from(RATE)
                 && last_barge_check.is_none_or(|t| now.duration_since(t) >= BARGE_EVERY)
+                && voice.playing_since().is_some()
+                && heard_speech(&rec, RATE)
             {
                 last_barge_check = Some(now);
                 let (stt, pcm) = (stt.clone(), rec.clone());
-                barge_job = Some(Job::spawn(move || stt.transcribe(&pcm, RATE).unwrap_or_default()));
+                barge_job = Some((
+                    voice.generation(),
+                    Job::spawn(move || stt.transcribe(&pcm, RATE).unwrap_or_default()),
+                ));
             }
         }
-        let secs = if started { rec.len() } else { heard_total } as f32 / RATE as f32;
-        if started && secs >= opts.max_s {
+        if started && rec.len() as f32 / RATE as f32 >= if vad_end { max_s } else { opts.max_s } {
             break Ended::MaxLength;
         }
-        if !started && opts.no_speech_s.is_some_and(|n| secs >= n) {
+        if !started && too_late(waited, Duration::ZERO) {
             break Ended::NoSpeech;
         }
     };
-    let end = Instant::now();
-    let mut text = String::new();
-    let mut echo_only = false;
-    if started && heard_speech(&rec, RATE) && ended != Ended::NoSpeech {
-        let early_text = early.as_mut().and_then(|e| e.take(Duration::from_secs(30)));
-        text = match early_text {
-            Some(t) => t,
-            None => stt.transcribe(&rec, RATE)?,
-        };
-        text = clean_transcript(&text);
-        if let Some(voice) = &opts.voice {
-            let since = speech_start.unwrap_or(listening_since);
-            let said = voice.said_since(since, ECHO_TAIL);
-            if (over_voice || !said.is_empty()) && !text.is_empty() {
-                let mut mine = echo::strip(&text, &said);
-                // All of it was heard while Parachute spoke: scrambled echo, or (with
-                // barge-in off) not to be trusted at all.
-                let inside = clear_voice_ms < CLEAR_VOICE_MS && !barged;
-                if inside && (!opts.barge_in || echo::shared(&text, &said) >= ECHO_SHARE) {
-                    mine.clear();
-                }
-                echo_only = mine.is_empty();
-                text = mine;
+    if time.total > 0 {
+        *noise_db = Some(ep.noise_db());
+    }
+    time.settle();
+    Some(Recording {
+        ended,
+        started,
+        from: time.total - rec.len() as u64,
+        pcm: rec,
+        time,
+        onset,
+        last_voiced: ep.last_voiced(),
+        voiced,
+        early_enabled,
+        early,
+        closed: closed.unwrap_or((Sense::Unknown, ep.silent_ms())),
+        barged,
+        generation: opts.voice.as_ref().map_or(0, Voice::generation),
+        end: Instant::now(),
+        open: ep.is_active(),
+    })
+}
+
+/// The words of `phrases`, joined.
+fn said(phrases: &[Spoken]) -> String {
+    let texts: Vec<&str> = phrases.iter().map(|s| s.text.as_str()).collect();
+    texts.join(" ")
+}
+
+impl Recording {
+    /// The voiced windows that cannot be an echo of `phrases`: heard while Parachute
+    /// was silent, or part of a run of voice that only began after it had finished.
+    fn clear_voice(&self, phrases: &[Spoken]) -> Vec<u64> {
+        let gap = u64::from(RUN_GAP_MS + WINDOW_MS) * u64::from(RATE) / 1000;
+        let mut run = self.onset;
+        let mut last = self.onset;
+        let mut clear = Vec::new();
+        for &w in &self.voiced {
+            if w > last + gap {
+                run = w;
+            }
+            last = w;
+            let (at, began) = (self.time.at(w), self.time.at(run));
+            if phrases.iter().all(|p| {
+                at < p.start
+                    || p.end
+                        .is_some_and(|e| at >= e + ECHO_LAG || began >= e + NEW_VOICE)
+            }) {
+                clear.push(w);
             }
         }
+        clear
     }
-    let text_at = Instant::now();
-    let ms = |d: Duration| d.as_millis() as u64;
-    let (sense, silence_ms) = closed.unwrap_or((Sense::Unknown, ep.silent_ms()));
-    Ok(Heard {
-        text,
-        ended,
-        timing: HearTiming {
-            audio_ms: rec.len() as u64 * 1000 / u64::from(RATE),
-            endpoint_ms: speech_end.map(|s| ms(end.saturating_duration_since(s))),
-            stt_ms: ms(text_at - end),
-            speech_end_to_text_ms: speech_end.map(|s| ms(text_at.saturating_duration_since(s))),
-        },
-        early_enabled,
-        early: early.map(|e| e.stats).unwrap_or_default(),
-        speech_start,
-        speech_end,
-        text_at,
-        open: ep.is_active(),
-        pcm: rec,
-        sense,
-        silence_ms,
-        barged,
-        echo_only,
-    })
+
+    /// The recording without the time from the start of each phrase to the first
+    /// clear voice after it.
+    fn without(&self, phrases: &[Spoken], clear: &[u64]) -> Vec<i16> {
+        let before = 100 * u64::from(RATE) / 1000;
+        let mut out = Vec::new();
+        for (i, s) in self.pcm.chunks(160).enumerate() {
+            let offset = self.from + 160 * i as u64;
+            let at = self.time.at(offset);
+            let hidden = phrases.iter().any(|p| {
+                at >= p.start
+                    && p.end.is_none_or(|e| {
+                        let back = clear.iter().find(|w| self.time.at(**w) >= e);
+                        at < e || back.is_none_or(|w| offset + before < *w)
+                    })
+            });
+            if !hidden {
+                out.extend_from_slice(s);
+            }
+        }
+        out
+    }
+
+    /// Transcribe it, and take Parachute's own voice out of the text.
+    pub(crate) fn transcribe(mut self, stt: &dyn Stt, opts: &HearOptions) -> Result<Heard> {
+        let speech_start = self.started.then(|| self.time.at(self.onset));
+        let speech_end = self.started.then(|| self.time.at(self.last_voiced));
+        let (mut text, mut echo_only, mut over_own_voice) = (String::new(), false, false);
+        if self.started && self.ended != Ended::NoSpeech {
+            let phrases = match (&opts.voice, speech_start) {
+                (Some(v), Some(since)) => v.spoken_between(since, self.end, ECHO_TAIL),
+                _ => Vec::new(),
+            };
+            let clear = self.clear_voice(&phrases);
+            let clear_ms = clear.len() as u64 * u64::from(WINDOW_MS);
+            over_own_voice = !phrases.is_empty()
+                && clear_ms < CLEAR_VOICE_MS
+                && clear.len() < self.voiced.len()
+                && !self.barged;
+            (text, echo_only) = self.words(stt, opts, &phrases, &clear, over_own_voice)?;
+        }
+        let text_at = Instant::now();
+        let ms = |d: Duration| d.as_millis() as u64;
+        Ok(Heard {
+            text,
+            ended: self.ended,
+            timing: HearTiming {
+                audio_ms: self.pcm.len() as u64 * 1000 / u64::from(RATE),
+                endpoint_ms: speech_end.map(|s| ms(self.end.saturating_duration_since(s))),
+                stt_ms: ms(text_at - self.end),
+                speech_end_to_text_ms: speech_end.map(|s| ms(text_at.saturating_duration_since(s))),
+            },
+            early_enabled: self.early_enabled,
+            early: self.early.map(|e| e.stats).unwrap_or_default(),
+            speech_start,
+            speech_end,
+            text_at,
+            open: self.open,
+            pcm: self.pcm,
+            sense: self.closed.0,
+            silence_ms: self.closed.1,
+            barged: self.barged,
+            echo_only,
+            over_own_voice,
+        })
+    }
+
+    /// (what the user said, whether all that was heard was Parachute's own voice)
+    fn words(
+        &mut self,
+        stt: &dyn Stt,
+        opts: &HearOptions,
+        phrases: &[Spoken],
+        clear: &[u64],
+        over_own_voice: bool,
+    ) -> Result<(String, bool)> {
+        let trimmed =
+            (!opts.barge_in && clear.len() < self.voiced.len()).then(|| self.without(phrases, clear));
+        if trimmed.is_some() && over_own_voice {
+            return Ok((String::new(), true));
+        }
+        let pcm = trimmed.as_deref().unwrap_or(&self.pcm);
+        if !heard_speech(pcm, RATE) {
+            return Ok((String::new(), false));
+        }
+        let early = match &trimmed {
+            Some(_) => None,
+            None => self.early.as_mut().and_then(|e| e.take(Duration::from_secs(30))),
+        };
+        let text = match early.map_or_else(|| stt.transcribe(pcm, RATE), Ok) {
+            Ok(t) => clean_transcript(&t),
+            // Its own voice, not understood: no reason to say sorry, which would be
+            // heard and not understood again.
+            Err(e) if over_own_voice => {
+                eprintln!("parachute: could not transcribe what was heard over the speech: {e:#}");
+                String::new()
+            }
+            Err(e) => return Err(e),
+        };
+        if text.is_empty() {
+            return Ok((text, over_own_voice));
+        }
+        if clear.len() == self.voiced.len() || trimmed.is_some() {
+            return Ok((text, false));
+        }
+        let said = said(phrases);
+        let mut mine = echo::strip(&text, &said);
+        // All of it was heard while Parachute spoke: scrambled echo.
+        if over_own_voice && !is_stop(&mine) && echo::shared(&text, &said) >= ECHO_SHARE {
+            mine.clear();
+        }
+        // Recognized only now: the speech it was said over may still be going on.
+        if let Some(voice) = &opts.voice
+            && !self.barged
+            && !mine.is_empty()
+            && (!over_own_voice || echo::talked_over(&text, &said))
+            && voice.playing_since().is_some_and(|p| p <= self.end)
+        {
+            self.barged = voice.cut_if(self.generation);
+        }
+        let echo_only = mine.is_empty();
+        Ok((mine, echo_only))
+    }
 }
 
 /// Feed `samples` into a channel in real time (20 ms chunks), on a thread. The

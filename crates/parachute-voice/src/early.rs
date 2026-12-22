@@ -21,9 +21,10 @@
 
 use crate::pcm::rms_dbfs;
 use crate::stt::Stt;
-use crate::utterance::SILENCE_DBFS;
+use crate::utterance::{SILENCE_DBFS, heard_speech};
 use anyhow::{Result, bail};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
@@ -94,8 +95,15 @@ pub struct EarlyTranscriber {
     /// The transcript of the valid run, once it has arrived.
     done: Option<String>,
     running: bool,
+    /// This pause had its run: a failed one is not repeated before new sound.
+    tried: bool,
+    /// Runs whose speech-to-text has not returned, superseded ones included.
+    in_flight: Arc<AtomicUsize>,
     rest: Vec<i16>,
 }
+
+/// At most this many early runs at a time: a slow server must not collect them.
+const MAX_IN_FLIGHT: usize = 2;
 
 impl EarlyTranscriber {
     pub fn new(stt: Arc<dyn Stt>, rate: u32) -> Self {
@@ -115,8 +123,16 @@ impl EarlyTranscriber {
             task: None,
             done: None,
             running: false,
+            tried: false,
+            in_flight: Arc::default(),
             rest: Vec::new(),
         }
+    }
+
+    /// The room's noise floor as the main detector knows it. This one only hears the
+    /// recording, which begins with speech.
+    pub fn set_noise(&mut self, db: f32) {
+        self.noise_db = db;
     }
 
     fn window(&self) -> usize {
@@ -153,6 +169,7 @@ impl EarlyTranscriber {
                 self.heard = true;
             }
             self.silent = 0;
+            self.tried = false;
             if self.task.is_some() && self.valid {
                 // They went on talking, maybe softly: the early transcript is incomplete.
                 self.valid = false;
@@ -164,6 +181,9 @@ impl EarlyTranscriber {
             && self.silent * 1000 >= u64::from(self.pause_ms) * u64::from(self.rate)
             && !self.valid
             && !self.running
+            && !self.tried
+            && self.in_flight.load(Ordering::SeqCst) < MAX_IN_FLIGHT
+            && heard_speech(recording, self.rate)
         {
             self.start(recording.to_vec());
         }
@@ -184,9 +204,14 @@ impl EarlyTranscriber {
         let (tx, rx) = channel();
         let stt = self.stt.clone();
         let rate = self.rate;
+        let in_flight = self.in_flight.clone();
+        in_flight.fetch_add(1, Ordering::SeqCst);
         std::thread::spawn(move || {
-            let _ = tx.send(stt.transcribe(&pcm, rate));
+            let text = stt.transcribe(&pcm, rate);
+            in_flight.fetch_sub(1, Ordering::SeqCst);
+            let _ = tx.send(text);
         });
+        self.tried = true;
         self.task = Some(rx);
         self.done = None;
         self.running = true;
@@ -212,7 +237,7 @@ impl EarlyTranscriber {
         {
             match result {
                 Ok(text) => self.done = Some(text),
-                // A failed run: let a new one start at the next pause.
+                // A failed run: a new one may start at the next pause.
                 Err(_) => {
                     self.valid = false;
                     self.task = None;

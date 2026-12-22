@@ -31,6 +31,11 @@ pub(crate) fn get(lookup: Lookup, key: &str) -> Option<String> {
         .filter(|v| !v.is_empty())
 }
 
+/// A backend choice; `auto` is the same as unset.
+pub(crate) fn choice(lookup: Lookup, key: &str) -> Option<String> {
+    get(lookup, key).map(|c| c.to_lowercase()).filter(|c| c != "auto")
+}
+
 /// The process environment as a [`Lookup`].
 pub fn env(key: &str) -> Option<String> {
     std::env::var(key).ok()
@@ -131,7 +136,7 @@ impl Stt for ElevenLabsStt {
             form = form.text("language_code", lang);
         }
         let (ct, body) = form.file("file", "audio.wav", "audio/wav", &wav).finish();
-        let url = format!("{}/v1/speech-to-text", self.base_url.trim_end_matches('/'));
+        let url = http::v1_url(&self.base_url, "speech-to-text");
         let req = self
             .agent
             .post(&url)
@@ -153,13 +158,13 @@ fn text_of(reply: &serde_json::Value) -> Result<String> {
 
 /// Build the backend named by `PARACHUTE_STT` (`local` or `elevenlabs`).
 ///
-/// Unset: `local` when `SPEECH_BASE_URL` is set, else `elevenlabs` when
+/// Unset or `auto`: `local` when `SPEECH_BASE_URL` is set, else `elevenlabs` when
 /// `ELEVENLABS_API_KEY` is set. Other settings: `PARACHUTE_STT_MODEL` (default
 /// `whisper-1` for local, `scribe_v2` for ElevenLabs), `PARACHUTE_STT_LANGUAGE`,
 /// `SPEECH_API_KEY`, `ELEVENLABS_BASE_URL`.
 pub fn from_lookup(lookup: Lookup) -> Result<Arc<dyn Stt>> {
-    let choice = match get(lookup, "PARACHUTE_STT") {
-        Some(c) => c.to_lowercase(),
+    let choice = match choice(lookup, "PARACHUTE_STT") {
+        Some(c) => c,
         None if get(lookup, "SPEECH_BASE_URL").is_some() => "local".into(),
         None if get(lookup, "ELEVENLABS_API_KEY").is_some() => "elevenlabs".into(),
         None => {
