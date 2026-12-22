@@ -96,9 +96,33 @@ pub struct Turn {
     pub actions: Vec<String>,
 }
 
+/// How a run ended, so a front end can show and say the right thing without reading `summary`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum End {
+    /// The task is done and a check confirmed it (the only end with `ok` true).
+    Done,
+    /// The planner said done, but no checker could confirm it. The task may well be complete.
+    Unverified,
+    /// The user did not approve a risky step (or nobody could be asked).
+    Refused,
+    /// The user pressed Stop.
+    Stopped,
+    /// The planner answered `fail`: impossible, unsafe, or it needs something from the user.
+    GaveUp,
+    /// Three segments in a row were invalid or failed.
+    Failed,
+    /// The model could not be reached or answered with an error.
+    ModelError,
+    /// The turn limit was reached.
+    OutOfTurns,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Outcome {
     pub ok: bool,
+    /// Why the run ended; `ok` is true only for [`End::Done`].
+    pub end: End,
     pub summary: String,
     pub verdict: Option<Verdict>,
     pub turns: Vec<Turn>,
@@ -194,8 +218,9 @@ pub fn run_task<P: Platform + ?Sized>(
     let first_action: std::cell::Cell<Option<Instant>> = std::cell::Cell::new(None);
     let first_action_ms = |at: Option<Instant>| at.map_or(0, |a| a.duration_since(start).as_millis() as u64);
     let finish =
-        |ok: bool, summary: String, verdict: Option<Verdict>, turns: Vec<Turn>, calls, tin, tout| Outcome {
-            ok,
+        |end: End, summary: String, verdict: Option<Verdict>, turns: Vec<Turn>, calls, tin, tout| Outcome {
+            ok: end == End::Done,
+            end,
             summary,
             verdict,
             turns,
@@ -217,7 +242,7 @@ pub fn run_task<P: Platform + ?Sized>(
     for turn in 0..opts.max_turns {
         if opts.cancelled() {
             log(STOPPED);
-            return finish(false, STOPPED.into(), None, turns, calls, tin, tout);
+            return finish(End::Stopped, STOPPED.into(), None, turns, calls, tin, tout);
         }
         let (view_text, app) = observe(platform, opts.view_limit);
         let map = app.as_deref().and_then(maps::for_app).unwrap_or_default();
@@ -266,12 +291,12 @@ pub fn run_task<P: Platform + ?Sized>(
         let reply = match streamed {
             _ if opts.cancelled() => {
                 log(STOPPED);
-                return finish(false, STOPPED.into(), None, turns, calls, tin, tout);
+                return finish(End::Stopped, STOPPED.into(), None, turns, calls, tin, tout);
             }
             Ok(r) => r,
             Err(e) if live.ran.is_empty() && live.stop.is_none() => {
                 return finish(
-                    false,
+                    End::ModelError,
                     format!("model error: {e:#}"),
                     None,
                     turns,
@@ -328,7 +353,15 @@ pub fn run_task<P: Platform + ?Sized>(
                         "nothing of the planner's next reply ran"
                     }
                 ));
-                return finish(true, summary, Some(Verdict::Confirmed), turns, calls, tin, tout);
+                return finish(
+                    End::Done,
+                    summary,
+                    Some(Verdict::Confirmed),
+                    turns,
+                    calls,
+                    tin,
+                    tout,
+                );
             }
         } else if live.gate.is_some() {
             log("early check not used (the reply had no program)");
@@ -363,7 +396,11 @@ pub fn run_task<P: Platform + ?Sized>(
                     continue;
                 }
                 return finish(
-                    v == Verdict::Confirmed,
+                    if v == Verdict::Confirmed {
+                        End::Done
+                    } else {
+                        End::Unverified
+                    },
                     done.to_string(),
                     Some(v),
                     turns,
@@ -374,7 +411,7 @@ pub fn run_task<P: Platform + ?Sized>(
             }
             if let Some(why) = answer["fail"].as_str() {
                 log(&format!("model gives up: {why}"));
-                return finish(false, why.to_string(), None, turns, calls, tin, tout);
+                return finish(End::GaveUp, why.to_string(), None, turns, calls, tin, tout);
             }
         }
         let answer = answer.unwrap_or_default();
@@ -412,7 +449,7 @@ pub fn run_task<P: Platform + ?Sized>(
                 failures_in_a_row += 1;
                 if failures_in_a_row >= 3 {
                     return finish(
-                        false,
+                        End::Failed,
                         "three invalid or failed segments in a row".into(),
                         None,
                         turns,
@@ -495,13 +532,13 @@ pub fn run_task<P: Platform + ?Sized>(
         });
         if opts.cancelled() {
             log(STOPPED);
-            return finish(false, STOPPED.into(), None, turns, calls, tin, tout);
+            return finish(End::Stopped, STOPPED.into(), None, turns, calls, tin, tout);
         }
         if !refused.is_empty() {
             let what = refused.join(", ");
             log(&format!("stopped: the user did not approve {what}"));
             return finish(
-                false,
+                End::Refused,
                 format!("stopped before a risky action the user did not approve: {what}"),
                 None,
                 turns,
@@ -543,13 +580,13 @@ pub fn run_task<P: Platform + ?Sized>(
                         && !answer["program"]["steps"].to_string().contains("\"shell\"");
                     if has_file {
                         log("check (runtime): file goal held on disk");
-                        return finish(true, note, Some(Verdict::Confirmed), turns, calls, tin, tout);
+                        return finish(End::Done, note, Some(Verdict::Confirmed), turns, calls, tin, tout);
                     }
                     let (v, why) = verify(platform, decider, &evidence, opts, log);
                     match v {
-                        Verdict::Confirmed => return finish(true, note, Some(v), turns, calls, tin, tout),
+                        Verdict::Confirmed => return finish(End::Done, note, Some(v), turns, calls, tin, tout),
                         Verdict::Uncertain if decider.name() == "offline" => {
-                            return finish(true, format!("{note} (goal held; no independent checker)"), Some(v), turns, calls, tin, tout)
+                            return finish(End::Done, format!("{note} (goal held; no independent checker)"), Some(v), turns, calls, tin, tout)
                         }
                         _ => history.push(format!("turn {}: checker after the final segment: {why}. If the task is really complete answer done; otherwise continue.", turn + 1)),
                     }
@@ -559,7 +596,7 @@ pub fn run_task<P: Platform + ?Sized>(
                 failures_in_a_row += 1;
                 if failures_in_a_row >= 3 {
                     return finish(
-                        false,
+                        End::Failed,
                         "three failed segments in a row".into(),
                         None,
                         turns,
@@ -572,7 +609,7 @@ pub fn run_task<P: Platform + ?Sized>(
         }
     }
     finish(
-        false,
+        End::OutOfTurns,
         format!("not done after {} turns", opts.max_turns),
         None,
         turns,

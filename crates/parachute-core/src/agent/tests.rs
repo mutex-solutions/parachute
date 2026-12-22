@@ -319,3 +319,49 @@ fn an_early_check_keeps_the_answer_of_a_done_reply() {
     assert!(out.ok);
     assert_eq!(out.summary, "There are 35 files.");
 }
+
+#[test]
+fn the_outcome_says_why_the_run_ended() {
+    let end = |reply: String, risky_ok: bool| run(reply, None, true, risky_ok).0.end;
+    assert_eq!(end(reply(KEY), true), End::Done);
+    let send = r#"{"act":{"window":"w","target":{"role":"button","name":"Send"},"action":"click"}}"#;
+    assert_eq!(end(reply(send), false), End::Refused);
+    assert_eq!(end(r#"{"fail":"needs your password"}"#.into(), true), End::GaveUp);
+    // The offline checker never confirms, so a bare "done" stays unverified and is not ok.
+    let (out, _, _) = run(r#"{"done":"all set"}"#.into(), None, true, true);
+    assert_eq!((out.end, out.ok), (End::Unverified, false));
+    let missing = r#"{"act":{"window":"w","target":{"role":"button","name":"Nope"},"action":"click"}}"#;
+    assert_eq!(
+        end(reply(missing), true),
+        End::OutOfTurns,
+        "one turn, and it failed"
+    );
+
+    let effects = Rc::new(Cell::new(0));
+    let model = Scripted {
+        reply: reply(KEY),
+        later: RefCell::new(Vec::new()),
+        cut: None,
+        effects: effects.clone(),
+        seen: RefCell::new(Vec::new()),
+    };
+    let opts = Options {
+        cancel: Some(Arc::new(AtomicBool::new(true))),
+        ..Options::default()
+    };
+    let out = run_task(
+        &mut Phone::new(effects.clone()),
+        &model,
+        &mut Offline,
+        &mut AllowAll,
+        "t",
+        &opts,
+        &mut |_| (),
+    );
+    assert_eq!((out.end, effects.get()), (End::Stopped, 0));
+    assert_eq!(
+        serde_json::to_value(&out).unwrap()["end"],
+        "stopped",
+        "front ends read it as snake_case"
+    );
+}
