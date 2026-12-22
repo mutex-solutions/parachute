@@ -34,11 +34,11 @@ pub enum Extra {
     MicList,
     /// A live level meter of the default microphone.
     MicMeter,
-    /// Whether the keys are installed in Hyprland, and a button to install them.
+    /// The key list: each key with a button to change it, and whether Hyprland has it.
     Bindings,
     /// A live swatch of the smoky gradient in the theme's colours.
     SmokePreview,
-    /// The self-test button and its output.
+    /// The self-test, the setup check and the pill preview, with their results.
     SelfTest,
     /// Version, doctor, open the config file.
     About,
@@ -86,13 +86,6 @@ fn group(title: &'static str, help: &'static str, keys: &[&str], extra: Option<E
         rows: keys.iter().filter_map(|k| row(k)).collect(),
         extra,
     }
-}
-
-fn section_help(id: &str) -> &'static str {
-    schema::SECTIONS
-        .iter()
-        .find(|s| s.id == id)
-        .map_or("", |s| s.help)
 }
 
 fn page(
@@ -151,13 +144,13 @@ pub fn pages() -> Vec<Page> {
             "checker",
             "Checker",
             "checker",
-            section_help("checker"),
+            "When Parachute says “done”, something else looks at the screen and agrees first.",
             vec![
                 group("", "", &["checker.model", "checker.early_check"], None),
                 group(
                     "TypeSafe Jev",
-                    "",
-                    &["checker.jev", "checker.jev_model", "secrets.typesafe_api_key"],
+                    "A checker made for this one job. Optional.",
+                    &["secrets.typesafe_api_key", "checker.jev", "checker.jev_model"],
                     None,
                 ),
             ],
@@ -166,8 +159,18 @@ pub fn pages() -> Vec<Page> {
             "voice",
             "Voice",
             "voice",
-            section_help("voice"),
+            "How Parachute hears you and answers. It needs one speech service: your own server, or ElevenLabs.",
             vec![
+                group(
+                    "Speech service",
+                    "",
+                    &[
+                        "voice.speech_base_url",
+                        "secrets.speech_api_key",
+                        "secrets.elevenlabs_api_key",
+                    ],
+                    None,
+                ),
                 group("Microphone", "", &["voice.mic"], Some(Extra::MicList)),
                 group(
                     "Speech to text",
@@ -191,23 +194,13 @@ pub fn pages() -> Vec<Page> {
                     ],
                     None,
                 ),
-                group(
-                    "Servers and keys",
-                    "",
-                    &[
-                        "voice.speech_base_url",
-                        "secrets.speech_api_key",
-                        "secrets.elevenlabs_api_key",
-                    ],
-                    None,
-                ),
             ],
         ),
         page(
             "turn",
             "Turn detection",
             "turns",
-            section_help("turn"),
+            "How Parachute knows that you have finished speaking.",
             vec![
                 group(
                     "",
@@ -216,42 +209,42 @@ pub fn pages() -> Vec<Page> {
                     None,
                 ),
                 group(
-                    "Raw values",
-                    "Leave a field empty to take it from the preset.",
+                    "Volume",
+                    "Speak normally: the bar should move with your voice and rest when you are quiet.",
+                    &["turn.sensitivity_db", "turn.margin_db"],
+                    Some(Extra::MicMeter),
+                ),
+                group(
+                    "Fine tuning",
+                    "Empty fields follow the pace chosen above.",
                     &[
                         "turn.silence_ms",
                         "turn.min_silence_ms",
                         "turn.max_silence_ms",
-                        "turn.sensitivity_db",
-                        "turn.margin_db",
                         "turn.max_s",
                         "turn.pre_roll_ms",
                     ],
                     None,
                 ),
-                group("", "", &[], Some(Extra::MicMeter)),
             ],
         ),
         page(
             "keys",
             "Key bindings",
             "keys",
-            section_help("keys"),
-            vec![
-                group("", "", &[], Some(Extra::Bindings)),
-                group(
-                    "Change the keys",
-                    "Written the way Hyprland writes them. Then write the bindings with the button above.",
-                    &["keys.toggle", "keys.stop", "keys.hold"],
-                    None,
-                ),
-            ],
+            "Keys that work everywhere on your desktop. Hyprland listens for them.",
+            vec![group(
+                "",
+                "",
+                &["keys.toggle", "keys.stop", "keys.hold"],
+                Some(Extra::Bindings),
+            )],
         ),
         page(
             "look",
             "Look",
             "look",
-            section_help("look"),
+            "Colours and motion of the pill, the screen glow and this window.",
             vec![
                 group("", "", &[], Some(Extra::SmokePreview)),
                 group(
@@ -264,16 +257,16 @@ pub fn pages() -> Vec<Page> {
         ),
         page(
             "launch",
-            "Launch overrides",
+            "App commands",
             "apps",
-            "Which command opens an app when Parachute is asked for it. Stored in launch.json next to config.toml.",
+            "Choose the exact command that opens an app, for example a browser with your work profile.",
             vec![group("", "", &[], Some(Extra::Launch))],
         ),
         page(
             "advanced",
             "Advanced",
             "assist",
-            section_help("advanced"),
+            "Limits for reading the screen, and help for finding bugs. The standard values suit most computers.",
             vec![group(
                 "",
                 "",
@@ -290,14 +283,14 @@ pub fn pages() -> Vec<Page> {
             "selftest",
             "Self-test",
             "selftest",
-            "Checks four parts without calling any AI: a terminal, an app window, the keyboard and the voice. Same as parachute demo; Run doctor checks the setup.",
+            "See that everything works here. None of this uses AI or costs anything.",
             vec![group("", "", &[], Some(Extra::SelfTest))],
         ),
         page(
             "about",
             "Help & about",
             "about",
-            "An open, voice-triggered screen agent for Omarchy and Android.",
+            "Parachute is an open screen agent for Omarchy and Android. You talk, it works.",
             vec![group("", "", &[], Some(Extra::About))],
         ),
     ];
@@ -327,31 +320,15 @@ pub fn pages() -> Vec<Page> {
     pages
 }
 
-/// The small line under a row's title: the key as it is written in the file, then a short
-/// hint when the schema's first sentence is short enough.
-pub fn subtitle(key: &Key) -> String {
-    let path = if key.is_secret() {
-        format!("secrets: {}", key.name())
+/// The whole help of a setting, for the row's tooltip: the schema's text and the key as it
+/// is written in the file.
+pub fn tooltip(key: &Key) -> String {
+    let file = if key.is_secret() {
+        "secrets.toml"
     } else {
-        key.path.to_string()
+        "config.toml"
     };
-    let first = plain(key.help);
-    let first = first
-        .split(". ")
-        .next()
-        .unwrap_or("")
-        .trim_end_matches('.')
-        .to_string();
-    // Only when the whole line fits beside the control without wrapping.
-    if !first.is_empty() && path.chars().count() + first.chars().count() <= 41 {
-        let mut hint = first;
-        if let Some(c) = hint.get_mut(0..1) {
-            c.make_ascii_lowercase();
-        }
-        format!("{path} · {hint}")
-    } else {
-        path
-    }
+    format!("{}\n\n{} in {file}", plain(key.help), key.path)
 }
 
 /// A path as people write it: the home directory as `~`.
@@ -368,12 +345,13 @@ pub fn short(path: &std::path::Path) -> String {
     tilde(path, home.as_deref())
 }
 
-/// The command for the "Same from a terminal: ..." line at the foot of a page.
+/// The command shown at the foot of a page, for people who prefer the terminal.
 pub fn cli_hint(page: &Page) -> Option<String> {
     match page.id {
-        "selftest" => return Some("parachute demo (the self-test) · parachute doctor (the setup)".into()),
+        "selftest" => return Some("parachute demo".into()),
         "about" => return Some("parachute --help".into()),
-        "launch" => return Some("parachute config path".into()),
+        // launch.json is edited by hand; there is no command that does the same.
+        "launch" => return None,
         _ => {}
     }
     let key = page
@@ -390,25 +368,35 @@ pub fn cli_hint(page: &Page) -> Option<String> {
     Some(format!("parachute config set {} {example}", key.path))
 }
 
-/// A key combination as keycaps: `SUPER + ALT + P` gives Super, Alt, P.
-pub fn keycaps(keys: &str) -> Vec<String> {
-    keys.split(['+', ','])
-        .map(str::trim)
-        .filter(|k| !k.is_empty())
-        .map(|k| {
-            let lower = k.to_lowercase();
-            match lower.as_str() {
-                "escape" => "Esc".to_string(),
-                "return" | "enter" => "↵".to_string(),
-                _ if k.chars().count() > 1 => {
-                    let mut c = lower.chars();
-                    c.next()
-                        .map_or_else(String::new, |f| f.to_uppercase().chain(c).collect())
-                }
-                _ => k.to_uppercase(),
-            }
-        })
-        .collect()
+/// A combination in Hyprland's syntax from the held modifiers and the key's name:
+/// `SUPER + ALT + P`. `None` without a modifier: such a key would be lost to every app.
+pub fn chord(superkey: bool, ctrl: bool, shift: bool, alt: bool, key: &str) -> Option<String> {
+    let held = [
+        (superkey, "SUPER"),
+        (ctrl, "CTRL"),
+        (shift, "SHIFT"),
+        (alt, "ALT"),
+    ];
+    let mut parts: Vec<String> = held
+        .iter()
+        .filter(|(on, _)| *on)
+        .map(|(_, name)| (*name).to_string())
+        .collect();
+    // Shift alone only makes a capital letter.
+    if key.is_empty() || !(superkey || ctrl || alt) {
+        return None;
+    }
+    parts.push(key.to_uppercase());
+    Some(parts.join(" + "))
+}
+
+/// Why a value does not fit its setting, as a sentence for the row.
+pub fn problem(key: &Key) -> String {
+    match key.kind {
+        Kind::Int { min, max } => format!("Enter a whole number from {min} to {max}."),
+        Kind::Float { min, max } => format!("Enter a number from {min} to {max}."),
+        _ => "This value does not fit.".into(),
+    }
 }
 
 /// Help text for a row: the schema's sentence without Markdown backticks.
@@ -419,11 +407,11 @@ pub fn plain(help: &str) -> String {
 /// The greyed hint inside an empty field.
 pub fn placeholder(key: &Key) -> String {
     if key.section() == "turn" && key.default.is_empty() {
-        "from preset".into()
+        "Automatic".into()
     } else if !key.default.is_empty() {
         key.default.to_string()
     } else if key.is_secret() {
-        "not set".into()
+        "Paste your key".into()
     } else {
         format!("e.g. {}", key.example)
     }
@@ -432,15 +420,24 @@ pub fn placeholder(key: &Key) -> String {
 /// What a turn preset means, in a few words.
 pub fn preset_summary(preset: &str) -> String {
     let (min, normal, max) = schema::turn_preset_silences(preset);
-    format!("{normal} ms of silence ({min}–{max} ms)")
+    let s = |ms: u32| f64::from(ms) / 1000.0;
+    format!(
+        "Waits {} s after you stop talking ({} to {} s).",
+        s(normal),
+        s(min),
+        s(max)
+    )
 }
 
 /// The output of `parachute setup conflicts` (`KEYS<tab>WHAT`) as sentences:
-/// `SUPER + SPACE already runs “Omarchy menu”`.
+/// `Super + Space already runs “Omarchy menu”`.
 pub fn conflict_lines(text: &str) -> Vec<String> {
     text.lines()
         .filter_map(|l| l.split_once('\t'))
-        .map(|(keys, what)| format!("{} already runs “{}”", keys.trim(), what.trim()))
+        .map(|(keys, what)| {
+            let keys = parachute_config::keys::pretty(keys);
+            format!("{keys} already runs “{}”", what.trim())
+        })
         .collect()
 }
 
@@ -452,7 +449,7 @@ mod tests {
     fn conflicts_become_sentences() {
         assert_eq!(
             conflict_lines("SUPER + SPACE\tOmarchy menu\n\nnoise\n"),
-            vec!["SUPER + SPACE already runs “Omarchy menu”".to_string()]
+            vec!["Super + Space already runs “Omarchy menu”".to_string()]
         );
         assert!(conflict_lines("").is_empty());
     }
@@ -491,14 +488,35 @@ mod tests {
     }
 
     #[test]
-    fn hints() {
+    fn pressed_keys_become_a_binding() {
         assert_eq!(
-            placeholder(schema::key("turn.silence_ms").unwrap()),
-            "from preset"
+            chord(true, false, false, true, "p").as_deref(),
+            Some("SUPER + ALT + P")
         );
+        assert_eq!(
+            chord(false, true, true, false, "Escape").as_deref(),
+            Some("CTRL + SHIFT + ESCAPE")
+        );
+        assert_eq!(chord(false, false, true, false, "a"), None);
+        assert_eq!(chord(true, false, false, false, ""), None);
+        assert_eq!(
+            problem(schema::key("turn.merge_ms").unwrap()),
+            "Enter a whole number from 0 to 30000."
+        );
+    }
+
+    #[test]
+    fn hints() {
+        assert_eq!(placeholder(schema::key("turn.silence_ms").unwrap()), "Automatic");
         assert_eq!(placeholder(schema::key("model.max_turns").unwrap()), "12");
-        assert_eq!(placeholder(schema::key("secrets.api_key").unwrap()), "not set");
-        assert_eq!(preset_summary("fast"), "400 ms of silence (250–1000 ms)");
+        assert_eq!(
+            placeholder(schema::key("secrets.api_key").unwrap()),
+            "Paste your key"
+        );
+        assert_eq!(
+            preset_summary("fast"),
+            "Waits 0.4 s after you stop talking (0.25 to 1 s)."
+        );
         assert_eq!(plain("`auto` picks"), "auto picks");
         let home = std::path::Path::new("/home/me");
         assert_eq!(
@@ -506,11 +524,9 @@ mod tests {
             "~/.config/x.toml"
         );
         assert_eq!(tilde(std::path::Path::new("/etc/x"), Some(home)), "/etc/x");
-        assert_eq!(
-            subtitle(schema::key("secrets.api_key").unwrap()),
-            "secrets: api_key"
+        assert!(
+            tooltip(schema::key("secrets.api_key").unwrap()).ends_with("secrets.api_key in secrets.toml")
         );
-        assert_eq!(subtitle(schema::key("model.provider").unwrap()), "model.provider");
         let pages = pages();
         assert_eq!(
             cli_hint(&pages[0]).as_deref(),
@@ -520,8 +536,5 @@ mod tests {
             cli_hint(pages.last().unwrap()).as_deref(),
             Some("parachute --help")
         );
-        assert_eq!(keycaps("SUPER + ALT + P"), ["Super", "Alt", "P"]);
-        assert_eq!(keycaps("SUPER + ALT + ESCAPE"), ["Super", "Alt", "Esc"]);
-        assert!(keycaps("").is_empty());
     }
 }

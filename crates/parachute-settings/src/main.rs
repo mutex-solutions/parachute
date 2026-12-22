@@ -10,6 +10,7 @@
 
 #![cfg_attr(not(feature = "gui"), allow(dead_code))]
 
+mod copy;
 mod css;
 mod form;
 mod probe;

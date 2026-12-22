@@ -1,6 +1,7 @@
 //! One row per setting: a title, the schema's sentence under it, and the control at the end.
 
 use super::Ctx;
+use crate::copy;
 use crate::form::{self, Control, Row};
 use adw::prelude::*;
 use gtk::glib;
@@ -8,17 +9,20 @@ use parachute_config::{Config, Source};
 use std::cell::RefCell;
 use std::rc::Rc;
 
+/// The natural width of a text field; it gives way before the words next to it are cut.
+const FIELD_CHARS: i32 = 32;
+
 /// An empty row with the key's title and help.
 fn base(row: &Row) -> adw::ActionRow {
     let r = adw::ActionRow::builder()
-        .title(row.key.title)
-        .subtitle(form::subtitle(row.key))
+        .title(copy::title(row.key))
+        .subtitle(copy::hint(row.key))
         .use_markup(false)
-        .subtitle_lines(2)
-        .tooltip_text(form::plain(row.key.help))
+        .subtitle_lines(0)
+        .tooltip_text(form::tooltip(row.key))
         .build();
     // Two lines, so a narrow window wraps a title instead of cutting it.
-    r.set_title_lines(2);
+    r.set_title_lines(0);
     // Tab goes from control to control, not through the rows around them.
     r.set_focusable(false);
     r
@@ -27,8 +31,7 @@ fn base(row: &Row) -> adw::ActionRow {
 /// Under the help: say so when an environment variable overrides the file.
 fn note_override(r: &adw::ActionRow, row: &Row, cfg: &Config) {
     let (value, source) = cfg.effective(row.key.path);
-    let help = form::subtitle(row.key);
-    let help_full = form::plain(row.key.help);
+    let help_full = form::tooltip(row.key);
     if source == Source::Env {
         let shown = if row.key.is_secret() {
             parachute_config::store::mask(&value)
@@ -36,13 +39,15 @@ fn note_override(r: &adw::ActionRow, row: &Row, cfg: &Config) {
             value
         };
         let env = row.key.env.unwrap_or("the environment");
-        r.set_subtitle(&format!("{} · set by ${env}", row.key.path));
+        r.set_subtitle(&format!(
+            "Set by {env} in your environment. That wins over this field."
+        ));
         r.set_tooltip_text(Some(&format!(
             "{help_full}\n\nThe environment variable {env} = {shown} overrides the file."
         )));
         r.add_css_class("overridden");
     } else {
-        r.set_subtitle(&help);
+        r.set_subtitle(&copy::hint(row.key));
         r.set_tooltip_text(Some(&help_full));
         r.remove_css_class("overridden");
     }
@@ -83,7 +88,9 @@ fn switch(ctx: &Rc<Ctx>, row: Row) -> gtk::Widget {
 
 fn choice(ctx: &Rc<Ctx>, row: Row, words: &'static [&'static str]) -> gtk::Widget {
     let r = base(&row);
-    let drop = gtk::DropDown::from_strings(words);
+    let shown: Vec<String> = words.iter().map(|w| copy::choice(row.key.path, w)).collect();
+    let shown: Vec<&str> = shown.iter().map(String::as_str).collect();
+    let drop = gtk::DropDown::from_strings(&shown);
     drop.set_valign(gtk::Align::Center);
     r.add_suffix(&drop);
     let path = row.key.path;
@@ -119,18 +126,16 @@ fn segments(ctx: &Rc<Ctx>, row: Row, words: &'static [&'static str]) -> gtk::Wid
     let path = row.key.path;
     let mut buttons: Vec<gtk::ToggleButton> = Vec::new();
     for word in words {
-        let mut label = (*word).to_string();
-        if let Some(first) = label.get_mut(0..1) {
-            first.make_ascii_uppercase();
-        }
-        let b = gtk::ToggleButton::builder().label(label).build();
+        let b = gtk::ToggleButton::builder()
+            .label(copy::choice(path, word))
+            .build();
         if let Some(first) = buttons.first() {
             b.set_group(Some(first));
         }
         let (ctx, r) = (ctx.clone(), r.clone());
         b.connect_toggled(move |b| {
             if b.is_active() {
-                r.set_subtitle(&format!("{path} · {}", form::preset_summary(word)));
+                r.set_subtitle(&form::preset_summary(word));
                 ctx.set(path, word);
             }
         });
@@ -146,7 +151,7 @@ fn segments(ctx: &Rc<Ctx>, row: Row, words: &'static [&'static str]) -> gtk::Wid
             if let Some(b) = buttons.get(index) {
                 b.set_active(true);
             }
-            r.set_subtitle(&format!("{path} · {}", form::preset_summary(&value)));
+            r.set_subtitle(&form::preset_summary(&value));
         });
     }
     r.upcast()
@@ -166,14 +171,18 @@ fn entry(ctx: &Rc<Ctx>, row: Row, secret: bool) -> gtk::Widget {
             .show_peek_icon(true)
             .placeholder_text(form::placeholder(row.key))
             .valign(gtk::Align::Center)
-            .width_request(280)
+            .width_request(150)
+            .width_chars(8)
+            .max_width_chars(FIELD_CHARS)
             .build()
             .upcast()
     } else {
         let e = gtk::Entry::builder()
             .placeholder_text(form::placeholder(row.key))
             .valign(gtk::Align::Center)
-            .width_request(if numeric { 150 } else { 280 })
+            .width_request(if numeric { 110 } else { 150 })
+            .width_chars(4)
+            .max_width_chars(if numeric { 13 } else { FIELD_CHARS })
             .build();
         // An empty field shows the default: that is the value in use, so it reads as one.
         if !row.key.default.is_empty() {
@@ -181,14 +190,33 @@ fn entry(ctx: &Rc<Ctx>, row: Row, secret: bool) -> gtk::Widget {
         }
         e.upcast()
     };
-    r.add_suffix(&field);
+    match copy::unit(path) {
+        // The unit stands inside the field, at its end.
+        Some(unit) => {
+            let label = gtk::Label::builder()
+                .label(unit)
+                .halign(gtk::Align::End)
+                .valign(gtk::Align::Center)
+                .margin_end(12)
+                .can_target(false)
+                .build();
+            label.add_css_class("unit");
+            let over = gtk::Overlay::builder()
+                .child(&field)
+                .valign(gtk::Align::Center)
+                .build();
+            over.add_overlay(&label);
+            r.add_suffix(&over);
+        }
+        None => r.add_suffix(&field),
+    }
     let editable = field.clone().dynamic_cast::<gtk::Editable>().ok();
     let Some(editable) = editable else {
         return r.upcast();
     };
     let pending: Rc<RefCell<Option<glib::SourceId>>> = Rc::new(RefCell::new(None));
     {
-        let (ctx, field, pending) = (ctx.clone(), field.clone(), pending.clone());
+        let (ctx, field, pending, r) = (ctx.clone(), field.clone(), pending.clone(), r.clone());
         editable.connect_changed(move |e| {
             if ctx.loading() {
                 return;
@@ -200,10 +228,15 @@ fn entry(ctx: &Rc<Ctx>, row: Row, secret: bool) -> gtk::Widget {
             let fits = text.trim().is_empty() || row.key.check(&text).is_ok();
             if fits {
                 field.remove_css_class("error");
-                field.set_tooltip_text(None);
+                if r.has_css_class("result-bad") {
+                    r.remove_css_class("result-bad");
+                    note_override(&r, &row, &ctx.cfg.borrow());
+                }
             } else {
+                // Said in the row itself: a red field alone does not tell what is wrong.
                 field.add_css_class("error");
-                field.set_tooltip_text(row.key.check(&text).err().as_deref());
+                r.add_css_class("result-bad");
+                r.set_subtitle(&form::problem(row.key));
                 return;
             }
             let (ctx, pending2) = (ctx.clone(), pending.clone());
