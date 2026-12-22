@@ -32,17 +32,23 @@ fn dir() -> PathBuf {
 /// Let `cancel` be set from outside until the result is dropped. `None`: no socket could be
 /// made; the task runs all the same.
 pub fn stoppable(cancel: Arc<AtomicBool>) -> Option<Run> {
-    stoppable_in(&dir(), cancel)
+    match stoppable_in(&dir(), cancel) {
+        Ok(run) => Some(run),
+        Err(e) => {
+            eprintln!("parachute: `parachute stop` cannot reach this task ({e}); Ctrl+C ends it");
+            None
+        }
+    }
 }
 
-fn stoppable_in(dir: &Path, cancel: Arc<AtomicBool>) -> Option<Run> {
+fn stoppable_in(dir: &Path, cancel: Arc<AtomicBool>) -> std::io::Result<Run> {
     static NEXT: AtomicU32 = AtomicU32::new(0);
-    state::private_dir(dir).ok()?;
+    state::private_dir(dir)?;
     let n = NEXT.fetch_add(1, Ordering::SeqCst);
-    let path = dir.join(format!("{}-{n}.sock", std::process::id()));
+    let path = dir.join(format!("{}-{n}", std::process::id()));
     // Left by a process that had this number before.
     let _ = std::fs::remove_file(&path);
-    let listener = UnixListener::bind(&path).ok()?;
+    let listener = UnixListener::bind(&path)?;
     let over = Arc::new(AtomicBool::new(false));
     let done = over.clone();
     std::thread::spawn(move || {
@@ -59,7 +65,7 @@ fn stoppable_in(dir: &Path, cancel: Arc<AtomicBool>) -> Option<Run> {
             }
         }
     });
-    Some(Run { path, over })
+    Ok(Run { path, over })
 }
 
 /// Stop every running task. Returns how many there were.
@@ -107,10 +113,10 @@ mod tests {
             .iter()
             .map(|f| stoppable_in(&dir, f.clone()).unwrap())
             .collect();
-        drop(UnixListener::bind(dir.join("dead.sock")).unwrap());
+        drop(UnixListener::bind(dir.join("dead")).unwrap());
         assert_eq!(stop_all_in(&dir), 2);
         assert!(flags.iter().all(|f| f.load(Ordering::SeqCst)));
-        assert!(!dir.join("dead.sock").exists());
+        assert!(!dir.join("dead").exists());
         drop(runs);
         assert_eq!(stop_all_in(&dir), 0);
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
