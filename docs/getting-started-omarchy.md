@@ -1,7 +1,7 @@
 # Getting started on Omarchy
 
 This page takes you from nothing to a working voice assistant on Omarchy (Hyprland). It
-takes about ten minutes. Every command here was run on Omarchy 4 with Parachute 0.2.1.
+takes about ten minutes. The commands here were run on Omarchy 4; this page is for Parachute 0.3.0.
 
 Other Linux desktops: the same steps work on plain Hyprland and on GNOME. The bar item and
 the key bindings are for Hyprland only.
@@ -32,8 +32,8 @@ The installer:
 
 ```console
 == Getting parachute
-  ok: SHA256 verified: parachute-0.2.1-x86_64-linux.tar.gz
-  ok: installed /home/me/.local/bin/parachute (parachute 0.2.1)
+  ok: SHA256 verified: parachute-0.3.0-x86_64-linux.tar.gz
+  ok: installed /home/me/.local/bin/parachute (parachute 0.3.0)
   ok: installed /home/me/.local/bin/parachute-settings (the Settings window: parachute settings)
 ...
 == Keyboard (/dev/uinput)
@@ -45,7 +45,7 @@ Options go after `sh -s --`:
 | Option | Does |
 |---|---|
 | `--yes` | Answer yes to every question. |
-| `--version v0.2.1` | Install that release. |
+| `--version v0.3.0` | Install that release. |
 | `--from-source` | Build with `cargo` instead of downloading. |
 | `--no-packages`, `--no-uinput`, `--no-bindings` | Skip that part. |
 | `--uninstall` | Remove what the installer added (see [Uninstall](#12-uninstall)). |
@@ -65,7 +65,7 @@ One line per check: `✓` works, `!` warning, `✗` broken, `-` not set up. Unde
 line it prints the fix. On a fresh install only the model is missing:
 
 ```console
-parachute doctor (0.2.1)
+parachute doctor (0.3.0)
 ✓ desktop        Hyprland on Omarchy
 ✓ accessibility  AT-SPI bus reachable, 1 window visible (soffice)
 ✓ keyboard       keys are sent with uinput
