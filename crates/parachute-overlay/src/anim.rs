@@ -18,6 +18,9 @@ pub struct Anim {
     ph: f32,
     fl: f32,
     bandp: f32,
+    /// The travelling crest of the working rim: phase 0..1 and amount.
+    trav: f32,
+    trav_a: f32,
     pal: [Rgb; 4],
     /// Fast and slow microphone followers.
     pub l: f32,
@@ -42,10 +45,12 @@ impl Anim {
             radius: Spring::morph(layout.radius),
             dy: Spring::pop(-10.0),
             presence: 0.0,
-            drift: [0.0, 0.25, 3.0, 0.0, 1.6, 0.0, 0.0].map(Spring::settle),
+            drift: [0.0, 0.25, 0.55, 0.0, 1.6, 0.0, 0.0].map(Spring::settle),
             ph: 0.0,
             fl: 0.0,
             bandp: 0.0,
+            trav: 0.0,
+            trav_a: 0.0,
             pal: [[0.0; 3]; 4],
             l: 0.0,
             ls: 0.0,
@@ -171,6 +176,11 @@ impl Anim {
         self.ph += dt * speed;
         self.fl += dt * self.drift[3].value;
         self.bandp += dt / 2.4;
+        let working = m.phase == Phase::Working && !self.reduce_motion;
+        if !self.reduce_motion {
+            self.trav = (self.trav + dt / 3.2).fract();
+        }
+        self.trav_a += (if working { 1.0 } else { 0.0 } - self.trav_a) * (1.0 - (-dt / 0.3).exp());
         let want = Self::palette(m, theme, since);
         let k = 1.0 - (-dt / 0.13).exp();
         for i in 0..4 {
@@ -264,6 +274,8 @@ impl Anim {
             ph: self.ph,
             fl: self.fl,
             bandp: self.bandp,
+            trav: self.trav,
+            trav_a: self.trav_a,
             pal: self.pal,
             light: theme.light,
         }

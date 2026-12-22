@@ -8,7 +8,6 @@ use crate::theme::Rgb;
 
 /// Grid pitch in logical pixels.
 pub const CELL: f32 = 4.0;
-const WARP_SCALE: f32 = 0.34;
 /// How far the halo reaches outside the pill, logical pixels.
 pub const MARGIN: f32 = 28.0;
 /// Halo and shadow never exceed this alpha, so Hyprland's `ignore_alpha = 0.3` leaves them unblurred.
@@ -69,14 +68,15 @@ pub fn fbm(mut x: f32, mut y: f32, octaves: u32) -> f32 {
     sum
 }
 
-/// The density noise of the reference shader: three octaves, a little softer than `fbm`.
+/// The density noise of the reference shader (`fbm3`): three octaves that fall off fast, so the
+/// smoke billows instead of marbling.
 fn fbm_soft(mut x: f32, mut y: f32) -> f32 {
-    let (mut sum, mut amp) = (0.0, 0.58);
+    let (mut sum, mut amp) = (0.0, 0.62);
     for _ in 0..3 {
         sum += amp * snoise(x, y);
         x = x * 1.9 + 17.1;
         y = y * 1.9 + 3.7;
-        amp *= 0.42;
+        amp *= 0.32;
     }
     sum
 }
@@ -92,6 +92,9 @@ pub struct Params {
     pub ph: f32,
     pub fl: f32,
     pub bandp: f32,
+    /// The travelling crest on the rim while working: phase 0..1 and amount 0..1.
+    pub trav: f32,
+    pub trav_a: f32,
     pub pal: [Rgb; 4],
     pub light: bool,
 }
@@ -106,6 +109,8 @@ pub struct Shape {
     pub mark: (f32, f32),
     /// Peak alpha of the drop shadow.
     pub shadow: f32,
+    /// The quiet zone: bounds of the text and the meta (x0, y0, x1, y1). Smoke is halved in it.
+    pub text: (f32, f32, f32, f32),
 }
 
 /// Signed distance to a rounded rectangle at the origin with size `w` x `h` (negative inside).
@@ -163,24 +168,32 @@ impl Field {
         }
         let hh = 40.0; // pattern scale is tied to the collapsed pill height
         let band_at = p.bandp.fract();
-        // The reference shader runs per pixel; on a 4-pixel grid its double warp would alias into
-        // grain, so the CPU tier warps less: the same motion, softer smoke.
-        let warp = p.warp * WARP_SCALE;
+        let warp = p.warp;
         let pal = p.pal.map(|c| c.map(|v| v.max(0.0).powf(2.2)));
+        let light = if p.light { 1.0 } else { 0.0 };
+        let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
+        let expand = ((s.h - hh) / 30.0).clamp(0.0, 1.0);
+        let floor = lerp(0.24, 0.07, expand);
+        let crest_at = s.mark.0 + p.trav * (0.80 * s.w - s.mark.0);
+        let crest_amp = p.trav_a * 1.1 * (std::f32::consts::PI * p.trav).sin();
         for row in 0..rows {
             let y = row as f32 * CELL - MARGIN;
             for col in 0..cols {
                 let x = col as f32 * CELL - MARGIN;
                 let sd = sd_round_rect(x, y, s.w, s.h, s.radius);
                 let i = row * cols + col;
-                // Shadow: a soft step of the distance to the pill moved 6 down.
-                let sd_shadow = sd_round_rect(x, y - 6.0, s.w, s.h, s.radius);
-                let shadow = s.shadow / (1.0 + (sd_shadow / 6.0).exp());
+                // Two shadows lift the pill off the app: a tight one and a wide one.
+                let near = sd_round_rect(x, y - 2.0, s.w, s.h, s.radius);
+                let far = sd_round_rect(x, y - 7.0, s.w, s.h, s.radius);
+                let shadow =
+                    s.shadow / (1.0 + (near / 3.0).exp()) + s.shadow * 0.73 / (1.0 + (far / 8.0).exp());
+                let shadow = shadow.min(MAX_OUTSIDE_ALPHA);
                 if sd > MARGIN + CELL {
-                    self.halo[i] = px([0.0; 3], shadow.min(MAX_OUTSIDE_ALPHA));
+                    self.halo[i] = px([0.0; 3], shadow);
                     continue;
                 }
-                let (ux, uy) = (x / hh * 0.26 - p.fl, y / hh * 0.40);
+                // Low frequency: billows, not marble.
+                let (ux, uy) = (x / hh * 0.18 - p.fl, y / hh * 0.29);
                 let qx = fbm(ux, uy + 0.21 * p.ph, 2);
                 let qy = fbm(ux + 5.2 - 0.17 * p.ph, uy + 1.3, 2);
                 let rx = fbm(
@@ -194,39 +207,97 @@ impl Field {
                     2,
                 );
                 let f = fbm_soft(ux + warp * rx, uy + warp * ry);
-                let d = (0.5 + 0.62 * f).clamp(0.0, 1.0);
+                let d = (0.5 + 0.66 * f).clamp(0.0, 1.0);
 
-                // Mixed in linear light, as the reference shader does.
-                let mut lin = mix3(pal[0], pal[1], smoothstep(0.15, 0.85, 0.5 + 0.9 * qx));
-                lin = mix3(lin, pal[2], 0.85 * smoothstep(0.30, 0.90, 0.5 + 0.9 * ry));
-                lin = mix3(lin, pal[3], 0.70 * smoothstep(0.55, 1.0, d));
-                let gain = if p.light { 1.0 - 0.10 * d } else { 1.0 + 0.45 * d };
+                // Colour, mixed in linear light: the accent leads, the second colour follows,
+                // the rest only touches the densest smoke.
+                let mut lin = mix3(pal[0], pal[1], 0.80 * smoothstep(0.42, 0.95, 0.5 + 0.9 * qx));
+                lin = mix3(lin, pal[2], 0.55 * smoothstep(0.55, 0.98, 0.5 + 0.9 * ry));
+                lin = mix3(lin, pal[3], 0.35 * smoothstep(0.60, 1.0, d));
+                let gain = lerp(1.0 + 0.40 * d, 1.0 - 0.08 * d, light);
                 let lum = (0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]) * gain;
-                let vib = if p.light { 1.15 } else { 1.30 };
+                let vib = lerp(1.16, 1.24, light);
                 let col_ = lin.map(|c| (lum + (c * gain - lum) * vib).max(0.0).powf(1.0 / 2.2));
 
-                let wisp = smoothstep(0.08, 0.92, d);
-                let (dx, dy) = (x - s.mark.0, y - s.mark.1);
-                let knot = (-(dx * dx + dy * dy) / (0.62 * hh * 0.62 * hh)).exp();
+                let wisp = smoothstep(0.05, 0.95, d);
+                // Atmosphere: a soft volume around the mark, brightest just above the dome.
+                let (dx, dy) = (x - s.mark.0, y - (s.mark.1 - 0.10 * hh));
+                let knot = (-(dx * dx + dy * dy) / (0.85 * hh * 0.85 * hh)).exp();
+                // Plume: the front that reaches across the pill, heavier along the lower edge.
                 let xn = x / s.w.max(1.0);
+                let yn = y / s.h.max(1.0);
                 let edge = p.reach + 0.10 * qy;
                 let plume = 1.0 - smoothstep(edge - 0.32, edge + 0.04, xn);
                 let bx = (xn - band_at) / 0.20;
-                let bandm = 1.0 + p.band * (0.30 + 0.70 * (-bx * bx).exp() - 1.0);
-                // Smoke hugs the edges; the centre band stays calm for the text.
-                let floor = 0.40 + (0.13 - 0.40) * ((s.h - hh) / 30.0).clamp(0.0, 1.0);
-                let rimw = 1.0 + p.calm * (floor + (1.0 - floor) * (sd.min(0.0) / (0.30 * hh)).exp() - 1.0);
-                let lit = knot.max(plume * bandm);
+                let bandm = lerp(1.0, 0.30 + 0.70 * (-bx * bx).exp(), p.band);
+                let lower = lerp(0.72, 1.0, smoothstep(0.15, 0.95, yn));
+                // A second, fainter light behind the control at the right end.
+                let endc = (-(s.w - x).max(0.0) / (1.1 * hh)).exp() * (1.0 - expand);
+                let body = (knot * 0.9).max(plume * bandm * lower * (1.0 + 0.22 * endc));
+                // Quiet centre: smoke hugs the edges; behind the words it is halved again.
+                let rimw = lerp(
+                    1.0,
+                    floor + (1.0 - floor) * (sd.min(0.0) / (0.36 * hh)).exp(),
+                    p.calm,
+                );
+                let tqx = (s.text.0 - x).max(x - s.text.2).max(0.0);
+                let tqy = (s.text.1 - y).max(y - s.text.3).max(0.0);
+                let quiet = lerp(
+                    1.0,
+                    lerp(0.50, 1.0, smoothstep(0.0, 26.0, tqx.hypot(tqy))),
+                    p.calm,
+                );
+                let mut a_inside =
+                    p.intensity * body * rimw.max(0.55 * endc * plume) * quiet * (0.35 + 0.65 * wisp) * a_in;
+                // The atmosphere is never masked by the text zone.
+                a_inside = a_inside.max(p.intensity * knot * 0.72 * a_in * (0.6 + 0.4 * wisp));
+                // Fold: the canopy lets go of a ribbon of smoke that runs along the lower edge.
+                let sx = (x - s.mark.0) / hh;
+                let lf = lerp(1.6, 2.4, 0.5 + 0.5 * qy) * (p.reach + 0.35).clamp(0.0, 1.2);
+                let yc = s.h - 0.24 * hh + 0.07 * hh * rx;
+                let thick = lerp(0.20, 0.11, (sx / lf.max(0.01)).clamp(0.0, 1.0)) * hh;
+                let fy = (y - yc) / thick;
+                let fold =
+                    (-fy * fy).exp() * smoothstep(-0.2, 0.5, sx) * (1.0 - smoothstep(0.55 * lf, lf, sx));
+                let fy2 = (y - (0.20 * hh + 0.05 * hh * qx)) / (0.11 * hh);
+                let sx2 = sx - 0.5;
+                let fold2 = 0.35
+                    * (-fy2 * fy2).exp()
+                    * smoothstep(0.0, 0.6, sx2)
+                    * (1.0 - smoothstep(0.5 * lf, 0.9 * lf, sx2));
+                let fold_a = (fold + fold2)
+                    * (1.0 - 0.8 * expand)
+                    * p.calm
+                    * p.intensity.min(1.1)
+                    * (0.55 + 0.45 * wisp)
+                    * lerp(0.62, 0.50, light);
+                a_inside = a_inside.max(fold_a * a_in);
 
                 if sd < CELL * 2.0 {
-                    self.inside[i] = px(col_, p.intensity * lit * rimw * wisp * a_in);
+                    self.inside[i] = px(col_, a_inside);
+                    // The rim is lit only where the smoke is dense, and by the travelling crest.
+                    let tx = (x - crest_at) / (0.055 * s.w.max(1.0));
+                    let crest = (0.22
+                        + 0.78 * smoothstep(0.50, 0.85, d)
+                        + crest_amp * (-tx * tx).exp() * smoothstep(0.35, 0.9, yn))
+                    .min(1.0);
                     self.rim[i] = px(
                         col_,
-                        if p.light { 0.55 } else { 0.70 } * p.intensity.min(1.0) * knot.max(plume),
+                        crest * lerp(0.80, 0.60, light) * p.intensity.min(1.0) * knot.max(plume),
                     );
                 }
-                // Halo over shadow, capped so the compositor never blurs behind it.
-                let halo = p.intensity * lit * (0.55 + 0.45 * wisp) * a_out * (-sd.max(0.0) / 9.0).exp();
+                // Halo over shadow, capped so the compositor never blurs behind it. Less halo under
+                // the middle: the pill must not look welded to the app below.
+                let mut halo = p.intensity
+                    * knot.max(plume * bandm)
+                    * (0.45 + 0.55 * wisp)
+                    * a_out
+                    * (-sd.max(0.0) / 9.0).exp();
+                halo *= 1.0
+                    - 0.30
+                        * smoothstep(0.5, 0.8, yn)
+                        * smoothstep(0.20, 0.30, xn)
+                        * (1.0 - smoothstep(0.70, 0.80, xn));
                 let a = (halo + shadow * (1.0 - halo)).min(MAX_OUTSIDE_ALPHA);
                 let k = if halo + shadow > 1e-4 {
                     a / (halo + shadow * (1.0 - halo))
@@ -331,23 +402,23 @@ impl Preset {
     }
 }
 
-pub const OPEN: Preset = Preset::new(1.0, 1.0, 3.0, 0.0, 1.6, 0.0, 0.0);
-pub const HEARD: Preset = Preset::new(0.60, 0.22, 2.6, 0.0, 0.6, 0.0, 1.0);
-pub const THINK: Preset = Preset::new(0.80, 1.05, 3.0, 0.05, 0.9, 1.0, 1.0);
-pub const ASK: Preset = Preset::new(0.55, 1.05, 2.4, 0.0, 0.35, 0.0, 1.0);
-pub const APPROVE: Preset = Preset::new(0.62, 1.05, 2.4, 0.0, 0.35, 0.0, 1.0);
-pub const WORK: Preset = Preset::new(0.85, 1.05, 3.2, 0.22, 1.0, 0.0, 1.0);
-pub const ERROR: Preset = Preset::new(0.6, 1.05, 3.6, 0.0, 0.5, 0.0, 1.0);
-pub const DONE: Preset = Preset::new(0.55, 0.22, 2.4, 0.0, 0.2, 0.0, 1.0);
-pub const IDLE: Preset = Preset::new(0.50, 0.0, 2.4, 0.0, 0.25, 0.0, 1.0);
-pub const CLOSE: Preset = Preset::new(0.0, 0.0, 2.4, 0.0, 2.0, 0.0, 1.0);
+pub const OPEN: Preset = Preset::new(1.0, 1.0, 0.55, 0.0, 1.6, 0.0, 0.0);
+pub const HEARD: Preset = Preset::new(0.65, 0.22, 0.50, 0.0, 0.6, 0.0, 1.0);
+pub const THINK: Preset = Preset::new(0.85, 1.05, 0.56, 0.04, 0.9, 1.0, 1.0);
+pub const ASK: Preset = Preset::new(0.55, 1.05, 0.45, 0.0, 0.35, 0.0, 1.0);
+pub const APPROVE: Preset = Preset::new(0.62, 1.05, 0.45, 0.0, 0.35, 0.0, 1.0);
+pub const WORK: Preset = Preset::new(0.90, 1.05, 0.56, 0.10, 1.0, 0.0, 1.0);
+pub const ERROR: Preset = Preset::new(0.6, 1.05, 0.65, 0.0, 0.5, 0.0, 1.0);
+pub const DONE: Preset = Preset::new(0.60, 0.10, 0.45, 0.0, 0.2, 0.0, 1.0);
+pub const IDLE: Preset = Preset::new(0.55, 0.0, 0.45, 0.0, 0.25, 0.0, 1.0);
+pub const CLOSE: Preset = Preset::new(0.0, 0.0, 0.45, 0.0, 2.0, 0.0, 1.0);
 
 /// Listening follows the microphone: `l` is the fast level, `ls` the slow one.
 pub fn listen(l: f32, ls: f32) -> Preset {
     Preset::new(
-        0.62 + 0.55 * l,
+        0.70 + 0.55 * l,
         0.30 + 0.75 * ls,
-        2.6 + 2.2 * l,
+        0.45 + 0.45 * l,
         0.0,
         0.9 + 1.8 * l,
         0.0,
@@ -363,12 +434,14 @@ mod tests {
         Params {
             intensity: 0.85,
             reach: 1.05,
-            warp: 3.2,
+            warp: 0.56,
             band: 0.0,
             calm: 1.0,
             ph: 3.0,
             fl: 0.4,
             bandp: 0.0,
+            trav: 0.3,
+            trav_a: 1.0,
             pal: [[0.5, 0.4, 1.0], [1.0, 0.4, 0.7], [0.3, 0.8, 0.9], [1.0, 0.7, 0.4]],
             light: false,
         }
@@ -381,6 +454,7 @@ mod tests {
             radius: 20.0,
             mark: (20.0, 20.0),
             shadow: 0.22,
+            text: (44.0, 8.0, 250.0, 32.0),
         }
     }
 

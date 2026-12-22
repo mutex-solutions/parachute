@@ -201,7 +201,16 @@ impl Painter {
             h: d.h,
             radius: f.radius,
             mark: (H / 2.0, H / 2.0),
-            shadow: if t.light { 0.14 } else { 0.22 },
+            shadow: if t.light { 0.12 } else { 0.22 },
+            text: {
+                let c = f.content;
+                let end = if c.end == End::None { 0.0 } else { 36.0 };
+                if c.expanded() {
+                    (16.0, 8.0, d.w - 16.0, d.h - 12.0)
+                } else {
+                    (TEXT_X, 8.0, (d.w - end - 6.0).max(TEXT_X), H - 8.0)
+                }
+            },
         };
         // The contrast rule caps the smoke under light text bodies.
         let a_in = if t.light { 0.62 } else { 0.90 };
