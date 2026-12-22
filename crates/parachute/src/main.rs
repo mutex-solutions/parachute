@@ -437,9 +437,8 @@ fn run_task<P: parachute_core::agent::Platform>(
             eprintln!("why: {}", out.summary.trim());
         }
         println!(
-            "{} {}\n{} model calls, {} in + {} out tokens, {:.1} s",
-            if out.ok { "DONE:" } else { "NOT DONE:" },
-            told,
+            "{}\n{} model calls, {} in + {} out tokens, {:.1} s",
+            verdict_line(out.ok, &told),
             out.model_calls,
             out.input_tokens,
             out.output_tokens,
@@ -768,5 +767,15 @@ fn log_outcome(task: &str, out: &parachute_core::agent::Outcome) {
         .open(dir.join("runs.jsonl"))
     {
         let _ = writeln!(f, "{line}");
+    }
+}
+
+/// The last line of a run: `DONE: ` and the words for the person (`Outcome::user_text`), or
+/// just `DONE` when there are none.
+fn verdict_line(ok: bool, summary: &str) -> String {
+    let verdict = if ok { "DONE" } else { "NOT DONE" };
+    match summary.trim() {
+        "" => verdict.to_string(),
+        text => format!("{verdict}: {text}"),
     }
 }

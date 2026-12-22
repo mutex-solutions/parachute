@@ -272,7 +272,18 @@ pub fn assistant(action: &str) -> anyhow::Result<i32> {
             parachute_overlay::client::control(&UiEvent::Dismiss);
         }
         ("close", None) => {}
-        ("toggle" | "open", None) => spawn_overlay(&["--assistant"])?,
+        ("toggle" | "open", None) => {
+            spawn_overlay(&["--assistant"])?;
+            // The pill leaves at once when its listening session cannot start (no speech
+            // set up, no microphone). A key press must never end in nothing at all.
+            if !crate::shell::menu::came_up() {
+                crate::shell::menu::tell(
+                    "Parachute could not start listening",
+                    "Set up speech in Settings → Voice, or run `parachute doctor`.",
+                );
+                return Ok(1);
+            }
+        }
         ("open", Some(_)) => {}
         (other, _) => anyhow::bail!("unknown action {other:?}: use toggle, open, close or status"),
     }
