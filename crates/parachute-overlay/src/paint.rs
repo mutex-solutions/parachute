@@ -1,0 +1,491 @@
+//! The pill painter: Drift, body, rim, mark, text and controls into a tiny-skia pixmap.
+//! A pure function of its input, so the same code draws the live surface and the PNG shots.
+use crate::drift::{Field, MARGIN, Params, Shape};
+use crate::layout::{BUTTON_H, Content, Drawn, End, Glyph, H, Layout, META_SIZE, TEXT_SIZE, TEXT_X};
+use crate::state::Control;
+use crate::text::{Fonts, TextMask};
+use crate::theme::{Rgb, Theme, mix};
+use tiny_skia::{
+    Color, FillRule, GradientStop, LineCap, LineJoin, LinearGradient, Mask, Paint, Path, PathBuilder, Pixmap, Point,
+    Rect as SkRect, SpreadMode, Stroke, Transform,
+};
+
+/// Everything one frame needs.
+pub struct Frame<'a> {
+    /// Physical pixels per logical pixel.
+    pub scale: f32,
+    pub drawn: Drawn,
+    pub radius: f32,
+    pub content: &'a Content,
+    pub layout: &'a Layout,
+    /// Opacity and vertical offset of the content.
+    pub content_in: (f32, f32),
+    /// The outgoing content with its opacity and offset.
+    pub prev: Option<(&'a Content, &'a Layout, (f32, f32))>,
+    pub params: Params,
+    pub theme: &'a Theme,
+    /// The compositor blurs behind the pill.
+    pub blur: bool,
+    pub hover: Option<Control>,
+    pub pressed: Option<Control>,
+    /// Countdown: fraction left and whole seconds left.
+    pub ring: (f32, u32),
+    /// Microphone level, 0..1 (pulses the mark).
+    pub level: f32,
+    /// Seconds, for the small loops of the mark.
+    pub t: f32,
+}
+
+/// Scratch buffers kept between frames.
+#[derive(Default)]
+pub struct Painter {
+    field: Field,
+    body: Option<Mask>,
+    rim: Option<Mask>,
+}
+
+/// Path of a rounded rectangle.
+pub fn rounded(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<Path> {
+    let r = r.min(w / 2.0).min(h / 2.0).max(0.0);
+    let k = 0.552_284_8 * r;
+    let mut p = PathBuilder::new();
+    p.move_to(x + r, y);
+    p.line_to(x + w - r, y);
+    p.cubic_to(x + w - r + k, y, x + w, y + r - k, x + w, y + r);
+    p.line_to(x + w, y + h - r);
+    p.cubic_to(x + w, y + h - r + k, x + w - r + k, y + h, x + w - r, y + h);
+    p.line_to(x + r, y + h);
+    p.cubic_to(x + r - k, y + h, x, y + h - r + k, x, y + h - r);
+    p.line_to(x, y + r);
+    p.cubic_to(x, y + r - k, x + r - k, y, x + r, y);
+    p.close();
+    p.finish()
+}
+
+fn paint(c: Rgb, a: f32) -> Paint<'static> {
+    let mut p = Paint::default();
+    p.set_color(Color::from_rgba(c[0], c[1], c[2], a.clamp(0.0, 1.0)).unwrap_or(Color::TRANSPARENT));
+    p.anti_alias = true;
+    p
+}
+
+fn fill(px: &mut Pixmap, path: Option<Path>, c: Rgb, a: f32) {
+    if let Some(path) = path
+        && a > 0.003
+    {
+        px.fill_path(&path, &paint(c, a), FillRule::Winding, Transform::identity(), None);
+    }
+}
+
+fn stroke(px: &mut Pixmap, path: Option<Path>, c: Rgb, a: f32, width: f32, ts: Transform) {
+    if let Some(path) = path
+        && a > 0.003
+    {
+        let s = Stroke {
+            width,
+            line_cap: LineCap::Round,
+            line_join: LineJoin::Round,
+            ..Stroke::default()
+        };
+        px.stroke_path(&path, &paint(c, a), &s, ts, None);
+    }
+}
+
+/// Blend a text mask at physical (`x`, `y`). Pixels right of `clip_r` are dropped and the
+/// last `fade` pixels before it fade out, so cut text ends softly instead of with an ellipsis.
+#[allow(clippy::too_many_arguments)]
+pub fn blit(px: &mut Pixmap, m: &TextMask, x: f32, y: f32, c: Rgb, a: f32, clip_r: f32, fade: f32) {
+    if a <= 0.003 {
+        return;
+    }
+    let (pw, ph) = (px.width() as i32, px.height() as i32);
+    let (ox, oy) = (x.round() as i32, y.round() as i32);
+    let overflow = (ox + m.w as i32) as f32 > clip_r + 2.0;
+    let col = [(c[0] * 255.0) as u32, (c[1] * 255.0) as u32, (c[2] * 255.0) as u32];
+    let data = px.data_mut();
+    for my in 0..m.h as i32 {
+        let dy = oy + my;
+        if dy < 0 || dy >= ph {
+            continue;
+        }
+        for mx in 0..m.w as i32 {
+            let dx = ox + mx;
+            if dx < 0 || dx >= pw || dx as f32 >= clip_r {
+                continue;
+            }
+            let cov = m.alpha[(my as u32 * m.w + mx as u32) as usize];
+            if cov == 0 {
+                continue;
+            }
+            let mut k = a * f32::from(cov);
+            if overflow && fade > 0.0 {
+                k *= ((clip_r - dx as f32) / fade).min(1.0);
+            }
+            let sa = k as u32;
+            let i = 4 * (dy * pw + dx) as usize;
+            for ch in 0..3 {
+                data[i + ch] = ((col[ch] * sa + u32::from(data[i + ch]) * (255 - sa) + 127) / 255) as u8;
+            }
+            data[i + 3] = ((255 * sa + u32::from(data[i + 3]) * (255 - sa) + 127) / 255) as u8;
+        }
+    }
+}
+
+/// The canopy in a 24x24 box: dome, scallop, cords.
+fn canopy(cords: bool) -> Option<Path> {
+    let k = 0.5523 * 8.0;
+    let mut p = PathBuilder::new();
+    p.move_to(4.0, 12.5);
+    p.cubic_to(4.0, 12.5 - k, 12.0 - k, 4.5, 12.0, 4.5);
+    p.cubic_to(12.0 + k, 4.5, 20.0, 12.5 - k, 20.0, 12.5);
+    p.move_to(4.0, 12.5);
+    p.quad_to(6.67, 10.6, 9.33, 12.5);
+    p.quad_to(12.0, 10.6, 14.67, 12.5);
+    p.quad_to(17.33, 10.6, 20.0, 12.5);
+    if cords {
+        p.move_to(4.0, 12.5);
+        p.line_to(12.0, 20.2);
+        p.move_to(20.0, 12.5);
+        p.line_to(12.0, 20.2);
+    }
+    p.finish()
+}
+
+fn line(a: (f32, f32), b: (f32, f32)) -> Option<Path> {
+    let mut p = PathBuilder::new();
+    p.move_to(a.0, a.1);
+    p.line_to(b.0, b.1);
+    p.finish()
+}
+
+/// An arc as a polyline, clockwise from 12 o'clock, `frac` of a full turn.
+fn arc(cx: f32, cy: f32, r: f32, frac: f32) -> Option<Path> {
+    let n = (64.0 * frac.clamp(0.0, 1.0)).ceil().max(1.0) as usize;
+    let mut p = PathBuilder::new();
+    for i in 0..=n {
+        let a = -std::f32::consts::FRAC_PI_2 + std::f32::consts::TAU * frac * i as f32 / n as f32;
+        let (x, y) = (cx + r * a.cos(), cy + r * a.sin());
+        if i == 0 {
+            p.move_to(x, y);
+        } else {
+            p.line_to(x, y);
+        }
+    }
+    p.finish()
+}
+
+impl Painter {
+    /// Draw one frame of the pill. The pixmap is cleared first.
+    pub fn paint(&mut self, px: &mut Pixmap, f: &Frame, fonts: &mut Fonts) {
+        px.fill(Color::TRANSPARENT);
+        let s = f.scale;
+        let d = f.drawn;
+        let t = f.theme;
+        let (pw, ph) = (px.width(), px.height());
+
+        // 1. The smoke field for this shape.
+        let shape = Shape {
+            w: d.w,
+            h: d.h,
+            radius: f.radius,
+            mark: (H / 2.0, H / 2.0),
+            shadow: if t.light { 0.14 } else { 0.22 },
+        };
+        // The contrast rule caps the smoke under light text bodies.
+        let a_in = if t.light { 0.62 } else { 0.90 };
+        self.field.render(&shape, &f.params, a_in, 0.26);
+
+        // 2. Coverage of the body and of the lit rim.
+        let fresh = |m: &mut Option<Mask>| {
+            if m.as_ref().is_none_or(|m| m.width() != pw || m.height() != ph) {
+                *m = Mask::new(pw, ph);
+            }
+            if let Some(m) = m {
+                m.clear();
+            }
+        };
+        fresh(&mut self.body);
+        fresh(&mut self.rim);
+        let (Some(body), Some(rim)) = (&mut self.body, &mut self.rim) else {
+            return;
+        };
+        let (bx, by, bw, bh, br) = (d.x * s, d.y * s, d.w * s, d.h * s, f.radius * s);
+        if let Some(p) = rounded(bx, by, bw, bh, br) {
+            body.fill_path(&p, FillRule::Winding, true, Transform::identity());
+        }
+        let inset = 0.75 * s;
+        let rim_path = rounded(bx + inset, by + inset, bw - 2.0 * inset, bh - 2.0 * inset, br - inset);
+        let rim_stroke = Stroke {
+            width: 1.25 * s,
+            ..Stroke::default()
+        };
+        if let Some(p) = rim_path.as_ref().and_then(|p| p.stroke(&rim_stroke, 1.0)) {
+            rim.fill_path(&p, FillRule::Winding, true, Transform::identity());
+        }
+
+        // 3. Composite halo, body, smoke and rim in one pass over the pill's surroundings.
+        let alpha = t.surface_alpha(f.blur);
+        let base = [
+            (t.surface[0] * alpha * 255.0) as u32,
+            (t.surface[1] * alpha * 255.0) as u32,
+            (t.surface[2] * alpha * 255.0) as u32,
+            (alpha * 255.0) as u32,
+        ];
+        let hair_a = if t.light { 0.14 } else { 0.12 };
+        let hair = [
+            (t.on_surface[0] * hair_a * 255.0) as u32,
+            (t.on_surface[1] * hair_a * 255.0) as u32,
+            (t.on_surface[2] * hair_a * 255.0) as u32,
+            (hair_a * 255.0) as u32,
+        ];
+        let x0 = (((d.x - MARGIN) * s).floor().max(0.0)) as u32;
+        let x1 = (((d.x + d.w + MARGIN) * s).ceil() as u32).min(pw);
+        let y0 = (((d.y - MARGIN) * s).floor().max(0.0)) as u32;
+        let y1 = (((d.y + d.h + MARGIN + 6.0) * s).ceil() as u32).min(ph);
+        let (body_m, rim_m) = (body.data(), rim.data());
+        let field = &self.field;
+        let data = px.data_mut();
+        for y in y0..y1 {
+            let uy = (y as f32 + 0.5) / s - d.y;
+            for x in x0..x1 {
+                let i = (y * pw + x) as usize;
+                let ux = (x as f32 + 0.5) / s - d.x;
+                let cov = u32::from(body_m[i]);
+                let mut out = if cov == 0 {
+                    field.sample(&field.halo, ux, uy)
+                } else {
+                    let smoke = field.sample(&field.inside, ux, uy);
+                    let mut o = [0u32; 4];
+                    for k in 0..4 {
+                        o[k] = smoke[k] + base[k] * (255 - smoke[3]) / 255;
+                    }
+                    if cov < 255 {
+                        let halo = field.sample(&field.halo, ux, uy);
+                        for k in 0..4 {
+                            o[k] = (o[k] * cov + halo[k] * (255 - cov)) / 255;
+                        }
+                    }
+                    o
+                };
+                let rc = u32::from(rim_m[i]);
+                if rc > 0 {
+                    let lit = field.sample(&field.rim, ux, uy);
+                    for k in 0..4 {
+                        let src = (lit[k] + hair[k] * (255 - lit[3]) / 255) * rc / 255;
+                        let sa = (lit[3] + hair[3] * (255 - lit[3]) / 255) * rc / 255;
+                        out[k] = src + out[k] * (255 - sa) / 255;
+                    }
+                }
+                data[4 * i] = out[0].min(255) as u8;
+                data[4 * i + 1] = out[1].min(255) as u8;
+                data[4 * i + 2] = out[2].min(255) as u8;
+                data[4 * i + 3] = out[3].min(255) as u8;
+            }
+        }
+
+        // 4. Top inner highlight: a white hairline on the upper half.
+        if let Some(p) = &rim_path {
+            let top = if t.light { 0.6 } else { 0.10 };
+            let stops = vec![
+                GradientStop::new(0.0, Color::from_rgba(1.0, 1.0, 1.0, top).unwrap_or(Color::WHITE)),
+                GradientStop::new(1.0, Color::from_rgba(1.0, 1.0, 1.0, 0.0).unwrap_or(Color::TRANSPARENT)),
+            ];
+            if let Some(shader) = LinearGradient::new(
+                Point::from_xy(0.0, by),
+                Point::from_xy(0.0, by + (H * s) / 2.0),
+                stops,
+                SpreadMode::Pad,
+                Transform::identity(),
+            ) {
+                let paint = Paint {
+                    shader,
+                    anti_alias: true,
+                    ..Paint::default()
+                };
+                let st = Stroke {
+                    width: s,
+                    ..Stroke::default()
+                };
+                px.stroke_path(p, &paint, &st, Transform::identity(), None);
+            }
+        }
+
+        // 5. Content: the outgoing words fade under the incoming ones.
+        if let Some((c, l, (a, dy))) = f.prev {
+            self.content(px, f, c, l, a, dy, fonts);
+        }
+        self.content(px, f, f.content, f.layout, f.content_in.0, f.content_in.1, fonts);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn content(&mut self, px: &mut Pixmap, f: &Frame, c: &Content, l: &Layout, a: f32, dy: f32, fonts: &mut Fonts) {
+        if a <= 0.003 {
+            return;
+        }
+        let (s, d, t) = (f.scale, f.drawn, f.theme);
+        let on = t.on_surface;
+        let (left, top, right) = (d.x * s, (d.y + dy) * s, (d.x + d.w) * s);
+        let cy = top + H * s / 2.0;
+
+        // The mark, on the Drift knot.
+        let (mx, my) = (left + H * s / 2.0, cy);
+        match c.glyph {
+            Glyph::Ring => {
+                let r = 11.0 * s;
+                stroke(px, arc(mx, my, r, 1.0), on, 0.12 * a, 2.4 * s, Transform::identity());
+                stroke(px, arc(mx, my, r, f.ring.0), t.warn, a, 2.4 * s, Transform::identity());
+                let m = fonts.mask(&f.ring.1.to_string(), 11.0 * s, true, None, 1);
+                blit(px, &m, mx - m.w as f32 / 2.0, my - m.h as f32 / 2.0, on, a, f32::MAX, 0.0);
+            }
+            glyph => {
+                let k = 0.92 * s;
+                let breathe = if c.phase == crate::state::Phase::Working { 1.0 + 0.03 * (f.t * 2.6).sin() } else { 1.0 };
+                let ts = Transform::from_translate(-12.0, -12.0)
+                    .post_scale(k * breathe, k * breathe)
+                    .post_translate(mx, my);
+                stroke(px, canopy(glyph == Glyph::Canopy), on, a, 1.75, ts);
+                match glyph {
+                    Glyph::Canopy => {
+                        stroke(px, line((12.0, 11.6), (12.0, 20.2)), on, 0.6 * a, 1.75, ts);
+                        let r = 1.5 + 0.9 * f.level;
+                        if let Some(p) = PathBuilder::from_circle(12.0, 20.6, r) {
+                            px.fill_path(&p, &paint(on, a), FillRule::Winding, ts, None);
+                        }
+                    }
+                    Glyph::Check => {
+                        let mut p = PathBuilder::new();
+                        p.move_to(8.2, 17.0);
+                        p.line_to(11.0, 19.8);
+                        p.line_to(16.2, 14.6);
+                        stroke(px, p.finish(), t.ok, a, 2.0, ts);
+                    }
+                    Glyph::Bang => {
+                        stroke(px, line((12.0, 14.4), (12.0, 18.0)), t.err, a, 2.0, ts);
+                        if let Some(p) = PathBuilder::from_circle(12.0, 21.0, 1.2) {
+                            px.fill_path(&p, &paint(t.err, a), FillRule::Winding, ts, None);
+                        }
+                    }
+                    Glyph::Ring => {}
+                }
+            }
+        }
+
+        // The row: title, detail, meta.
+        let end_block = if c.end == End::None { 0.0 } else { 36.0 };
+        let meta_block = if c.meta.is_empty() { 0.0 } else { 12.0 + l.meta_w };
+        let text_right = right - (meta_block + end_block + 6.0).max(14.0) * s;
+        let mut x = left + TEXT_X * s;
+        let room = (text_right - x).max(0.0);
+        if !c.title.is_empty() && room > 4.0 {
+            let title = fonts.mask(&c.title, TEXT_SIZE * s, c.phase == crate::state::Phase::Working, None, 1);
+            let detail = (!c.detail.is_empty()).then(|| fonts.mask(&format!(" · {}", c.detail), TEXT_SIZE * s, false, None, 1));
+            let dw = detail.as_ref().map_or(0.0, |m| m.w as f32);
+            // When both do not fit, the title keeps at least 60 % of the room.
+            let title_room = if title.w as f32 + dw > room { (room - dw).max(room * 0.6) } else { room };
+            let fade = 18.0 * s;
+            blit(px, &title, x, cy - title.h as f32 / 2.0, on, a, x + title_room, fade);
+            x += (title.w as f32).min(title_room);
+            if let Some(m) = detail {
+                blit(px, &m, x, cy - m.h as f32 / 2.0, on, 0.72 * a, text_right, fade);
+            }
+        }
+        if !c.meta.is_empty() {
+            let m = fonts.mask(&c.meta, META_SIZE * s, false, None, 1);
+            let x = right - l.meta_right * s - m.w as f32;
+            if x > left + TEXT_X * s {
+                blit(px, &m, x, cy - m.h as f32 / 2.0, on, 0.52 * a, f32::MAX, 0.0);
+            }
+        }
+
+        // The end control: Stop while working, Close otherwise.
+        if c.end != End::None && d.w > 80.0 {
+            let (ex, ey, r) = (right - 20.0 * s, cy, 14.0 * s);
+            let state = |k: Control| {
+                if f.pressed == Some(k) {
+                    0.22
+                } else if f.hover == Some(k) {
+                    0.15
+                } else {
+                    0.09
+                }
+            };
+            fill(px, PathBuilder::from_circle(ex, ey, r), on, state(Control::End) * a);
+            if c.end == End::Stop {
+                let g = 5.0 * s;
+                let col = if f.hover == Some(Control::End) { t.err } else { mix(on, t.err, 0.55) };
+                fill(px, rounded(ex - g, ey - g, 2.0 * g, 2.0 * g, 2.2 * s), col, a);
+            } else {
+                let g = 4.2 * s;
+                let id = Transform::identity();
+                stroke(px, line((ex - g, ey - g), (ex + g, ey + g)), on, 0.8 * a, 1.6 * s, id);
+                stroke(px, line((ex + g, ey - g), (ex - g, ey + g)), on, 0.8 * a, 1.6 * s, id);
+            }
+        }
+
+        // Expanded: body text (in a well for approvals), hint and buttons.
+        if c.phase.expanded() && d.h > H + 30.0 {
+            // Fade the body in as the pill opens.
+            let open = ((d.h - H) / (l.h - H).max(1.0)).clamp(0.0, 1.0);
+            let a = a * open * open;
+            if c.body_in_well {
+                let w = l.well;
+                fill(px, rounded(left + w.x * s, top + w.y * s, (d.w - 32.0) * s, w.h * s, 8.0 * s), on, 0.07 * a);
+            }
+            let m = fonts.mask(&c.body, TEXT_SIZE * s, false, Some(l.body.w * s), 3);
+            blit(px, &m, left + l.body.x * s, top + l.body.y * s, on, if c.body_in_well { a } else { 0.86 * a }, f32::MAX, 0.0);
+            let button = |px: &mut Pixmap, fonts: &mut Fonts, (from_right, y, w): (f32, f32, f32), label: &str, k: Control| {
+                let (x, y, w, h) = (right - from_right * s, top + y * s, w * s, BUTTON_H * s);
+                let primary = k == Control::Primary;
+                let (bg, bg_a, fg) = match (primary, f.pressed == Some(k), f.hover == Some(k)) {
+                    (true, true, _) => (on, 0.80, t.surface),
+                    (true, _, true) => (on, 0.92, t.surface),
+                    (true, ..) => (on, 1.0, t.surface),
+                    (false, true, _) => (on, 0.22, on),
+                    (false, _, true) => (on, 0.15, on),
+                    (false, ..) => (on, 0.09, on),
+                };
+                fill(px, rounded(x, y, w, h, h / 2.0), bg, bg_a * a);
+                let m = fonts.mask(label, TEXT_SIZE * s, true, None, 1);
+                blit(px, &m, x + (w - m.w as f32) / 2.0, y + (h - m.h as f32) / 2.0, fg, a, f32::MAX, 0.0);
+            };
+            button(px, fonts, l.primary, &c.primary, Control::Primary);
+            button(px, fonts, l.secondary, &c.secondary, Control::Secondary);
+            if !c.hint.is_empty() {
+                let m = fonts.mask(&c.hint, META_SIZE * s, false, None, 1);
+                let clip = right - (l.secondary.0 + 10.0) * s;
+                blit(px, &m, left + 16.0 * s, top + l.hint_y * s - m.h as f32 / 2.0, on, 0.52 * a, clip, 14.0 * s);
+            }
+        }
+
+        // The note under the pill ("Esc stops").
+        if !c.below.is_empty() {
+            let m = fonts.mask(&c.below, META_SIZE * s, false, None, 1);
+            let (w, h) = (m.w as f32 + 20.0 * s, 22.0 * s);
+            let (x, y) = ((d.x + d.w / 2.0) * s - w / 2.0, (d.y + d.h + 8.0) * s);
+            fill(px, rounded(x, y, w, h, h / 2.0), t.surface, 0.86 * a);
+            blit(px, &m, x + 10.0 * s, y + (h - m.h as f32) / 2.0, on, 0.72 * a, f32::MAX, 0.0);
+        }
+    }
+}
+
+/// Copy a premultiplied RGBA pixmap into a `wl_shm` ARGB8888 buffer, scaled by `opacity`.
+pub fn to_argb(src: &[u8], dst: &mut [u8], opacity: f32) {
+    let k = (opacity.clamp(0.0, 1.0) * 256.0) as u32;
+    if k >= 256 {
+        for (d, s) in dst.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
+            d.copy_from_slice(&[s[2], s[1], s[0], s[3]]);
+        }
+    } else {
+        for (d, s) in dst.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
+            let q = |v: u8| ((u32::from(v) * k) >> 8) as u8;
+            d.copy_from_slice(&[q(s[2]), q(s[1]), q(s[0]), q(s[3])]);
+        }
+    }
+}
+
+/// A plain fill, for marks and tests.
+pub fn fill_rect(px: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, c: Rgb, a: f32) {
+    if let Some(r) = SkRect::from_xywh(x, y, w, h) {
+        px.fill_rect(r, &paint(c, a), Transform::identity(), None);
+    }
+}

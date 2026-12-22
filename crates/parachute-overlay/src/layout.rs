@@ -1,0 +1,489 @@
+//! Layout maths: what the pill says in each phase and where every part sits.
+//! Pure; text is measured through [`Measure`], so tests need no fonts.
+use crate::state::{Control, Model, Phase};
+
+/// Collapsed pill height, logical pixels.
+pub const H: f32 = 40.0;
+/// The layer surface that holds the pill (it never resizes; the pill animates inside it).
+pub const SURFACE_W: f32 = 616.0;
+pub const SURFACE_H: f32 = 300.0;
+/// Gap between the top of the surface (the bar's lower edge) and the pill.
+pub const TOP_GAP: f32 = 8.0;
+pub const EXPANDED_W: f32 = 440.0;
+const MIN_FIT: f32 = 260.0;
+const MAX_FIT: f32 = 560.0;
+/// Left edge of the text: 6 padding + 28 mark + 10 gap.
+pub const TEXT_X: f32 = 44.0;
+pub const TEXT_SIZE: f32 = 13.0;
+pub const META_SIZE: f32 = 11.5;
+pub const BUTTON_H: f32 = 30.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Rect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl Rect {
+    pub const fn new(x: f32, y: f32, w: f32, h: f32) -> Self {
+        Self { x, y, w, h }
+    }
+    pub fn contains(&self, x: f32, y: f32) -> bool {
+        x >= self.x && x < self.x + self.w && y >= self.y && y < self.y + self.h
+    }
+    pub fn right(&self) -> f32 {
+        self.x + self.w
+    }
+    pub fn bottom(&self) -> f32 {
+        self.y + self.h
+    }
+}
+
+/// The glyph at the right end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum End {
+    None,
+    Stop,
+    Close,
+}
+
+/// What the mark shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Glyph {
+    Canopy,
+    Check,
+    Bang,
+    /// Countdown ring instead of the mark.
+    Ring,
+}
+
+/// The words of one phase.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Content {
+    pub phase: Phase,
+    pub glyph: Glyph,
+    pub title: String,
+    /// Second part of the row, dimmer (the step).
+    pub detail: String,
+    /// Right-aligned small print (step number, elapsed).
+    pub meta: String,
+    pub end: End,
+    /// Expanded phases: the text under the header, and whether it sits in a well.
+    pub body: String,
+    pub body_in_well: bool,
+    pub primary: String,
+    pub secondary: String,
+    pub hint: String,
+    /// Small note under the pill.
+    pub below: String,
+}
+
+fn clock(secs: f64) -> String {
+    let s = secs.max(0.0) as u64;
+    format!("{}:{:02}", s / 60, s % 60)
+}
+
+fn first_upper(s: &str) -> String {
+    let mut c = s.chars();
+    match c.next() {
+        Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+        None => String::new(),
+    }
+}
+
+/// Cut to `max` characters at a word end.
+pub fn shorten(s: &str, max: usize) -> String {
+    let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    if s.chars().count() <= max {
+        return s;
+    }
+    let cut: String = s.chars().take(max.saturating_sub(1)).collect();
+    let cut = match cut.rfind(' ') {
+        Some(i) if i > max / 2 => &cut[..i],
+        _ => &cut,
+    };
+    format!("{}…", cut.trim_end_matches([',', '.', ';', ':', ' ']))
+}
+
+impl Content {
+    /// The words for the model's current phase.
+    pub fn of(m: &Model, now: f64) -> Self {
+        let mut c = Self {
+            phase: m.phase,
+            glyph: Glyph::Canopy,
+            title: String::new(),
+            detail: String::new(),
+            meta: String::new(),
+            end: End::Close,
+            body: String::new(),
+            body_in_well: false,
+            primary: String::new(),
+            secondary: String::new(),
+            hint: String::new(),
+            below: String::new(),
+        };
+        match m.phase {
+            Phase::Hidden | Phase::Dismissing | Phase::Opening => c.end = End::None,
+            Phase::Listening => c.title = "Listening".into(),
+            Phase::Heard => c.title = format!("“{}”", shorten(&m.heard, 56)),
+            Phase::Idle => c.title = "Ready".into(),
+            Phase::Working => {
+                c.end = End::Stop;
+                if m.stopping {
+                    c.title = "Stopping…".into();
+                    c.end = End::Close;
+                } else {
+                    c.title = shorten(&first_upper(&m.task), 30);
+                    c.detail = if m.checking {
+                        "checking the result".into()
+                    } else if m.step_title.is_empty() {
+                        "thinking".into()
+                    } else {
+                        shorten(&m.step_title, 26)
+                    };
+                    let t = clock(m.elapsed(now));
+                    c.meta = if m.step_index > 0 {
+                        format!("step {} · {t}", m.step_index)
+                    } else {
+                        t
+                    };
+                    if now - m.since < 4.0 {
+                        c.below = "Esc stops".into();
+                    }
+                }
+            }
+            Phase::Approval => {
+                c.glyph = Glyph::Ring;
+                c.end = End::Stop;
+                c.title = "Allow this?".into();
+                c.body_in_well = true;
+                c.primary = "Allow".into();
+                c.secondary = "Don’t allow".into();
+                if let Some(a) = &m.ask {
+                    c.body = shorten(&first_upper(&a.text), 150);
+                    c.hint = format!("No in {} s · hover to pause", a.left.ceil().max(0.0) as u32);
+                }
+            }
+            Phase::PlanCheck => {
+                c.title = "Here’s the plan".into();
+                c.primary = "Okay".into();
+                c.secondary = "Cancel".into();
+                if let Some(a) = &m.ask {
+                    c.body = shorten(&a.text, 210);
+                    c.hint = format!("Starts nothing by itself · {} s", a.left.ceil().max(0.0) as u32);
+                }
+            }
+            Phase::Error => {
+                c.glyph = Glyph::Bang;
+                c.title = shorten(&first_upper(&m.error), 60);
+            }
+            Phase::Done => {
+                c.glyph = if m.result_ok { Glyph::Check } else { Glyph::Canopy };
+                c.title = shorten(&first_upper(&m.result), 60);
+                if m.result.is_empty() {
+                    c.title = "Done".into();
+                }
+            }
+        }
+        c
+    }
+}
+
+/// Text measuring, in logical pixels.
+pub trait Measure {
+    fn width(&mut self, text: &str, size: f32, bold: bool) -> f32;
+    /// Height of `text` wrapped to `width`, at most `max_lines` lines.
+    fn wrapped_height(&mut self, text: &str, size: f32, width: f32, max_lines: usize) -> f32;
+}
+
+/// Where everything sits, relative to the pill's top-left corner. Parts on the
+/// right are given as distances from the right edge, because the drawn width
+/// is animated and the end control must not move against that edge.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Layout {
+    pub w: f32,
+    pub h: f32,
+    pub radius: f32,
+    /// Width available for title + detail.
+    pub text_w: f32,
+    pub title_w: f32,
+    pub detail_w: f32,
+    /// Meta text: distance of its right edge from the pill's right edge, and its width.
+    pub meta_right: f32,
+    pub meta_w: f32,
+    /// End control circle: distance of its left edge from the pill's right edge (28 wide, at y 6).
+    pub end_from_right: f32,
+    /// Expanded parts (zero-sized when collapsed).
+    pub body: Rect,
+    pub well: Rect,
+    /// Buttons: (x from the right edge, y, width).
+    pub primary: (f32, f32, f32),
+    pub secondary: (f32, f32, f32),
+    pub hint_y: f32,
+}
+
+/// Compute the target layout of `c`.
+pub fn layout(c: &Content, m: &mut dyn Measure) -> Layout {
+    let mut l = Layout {
+        w: H,
+        h: H,
+        radius: H / 2.0,
+        text_w: 0.0,
+        title_w: 0.0,
+        detail_w: 0.0,
+        meta_right: 0.0,
+        meta_w: 0.0,
+        end_from_right: 34.0,
+        body: Rect::default(),
+        well: Rect::default(),
+        primary: (0.0, 0.0, 0.0),
+        secondary: (0.0, 0.0, 0.0),
+        hint_y: 0.0,
+    };
+    let end_w = if c.end == End::None { 0.0 } else { 8.0 + 28.0 };
+    l.title_w = m.width(&c.title, TEXT_SIZE, c.phase == Phase::Working) + 3.0;
+    l.detail_w = if c.detail.is_empty() {
+        0.0
+    } else {
+        m.width(&format!(" · {}", c.detail), TEXT_SIZE, false)
+    };
+    l.meta_w = if c.meta.is_empty() { 0.0 } else { m.width(&c.meta, META_SIZE, false) };
+    let meta_block = if c.meta.is_empty() { 0.0 } else { 12.0 + l.meta_w };
+    l.meta_right = end_w + 6.0;
+    let right = meta_block + end_w + 6.0;
+    l.w = match c.phase {
+        Phase::Hidden | Phase::Opening | Phase::Dismissing => H,
+        Phase::Idle => 148.0,
+        Phase::Listening => 228.0,
+        Phase::PlanCheck | Phase::Approval => EXPANDED_W,
+        _ => (TEXT_X + l.title_w + l.detail_w + right.max(14.0)).clamp(MIN_FIT, MAX_FIT),
+    };
+    l.text_w = (l.w - TEXT_X - right.max(14.0)).max(0.0);
+    if c.phase.expanded() {
+        let inner = l.w - 32.0;
+        let (pad, size) = if c.body_in_well { (10.0, TEXT_SIZE) } else { (0.0, TEXT_SIZE) };
+        let text_h = m.wrapped_height(&c.body, size, inner - 2.0 * pad, 3);
+        l.body = Rect::new(16.0 + pad, H + 4.0 + pad, inner - 2.0 * pad, text_h);
+        l.well = if c.body_in_well {
+            Rect::new(16.0, H + 4.0, inner, text_h + 2.0 * pad)
+        } else {
+            Rect::default()
+        };
+        let by = H + 4.0 + text_h + 2.0 * pad + 12.0;
+        let pw = m.width(&c.primary, TEXT_SIZE, true) + 32.0;
+        let sw = m.width(&c.secondary, TEXT_SIZE, true) + 32.0;
+        l.primary = (16.0 + pw, by, pw);
+        l.secondary = (16.0 + pw + 8.0 + sw, by, sw);
+        l.hint_y = by + BUTTON_H / 2.0;
+        l.h = by + BUTTON_H + 14.0;
+        l.radius = 22.0;
+    }
+    l
+}
+
+/// The pill as drawn this frame, in surface coordinates.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Drawn {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl Drawn {
+    /// Centred in the surface under the top gap.
+    pub fn centred(w: f32, h: f32, dy: f32) -> Self {
+        Self {
+            x: (SURFACE_W - w) / 2.0,
+            y: TOP_GAP + dy,
+            w,
+            h,
+        }
+    }
+    pub fn rect(&self) -> Rect {
+        Rect::new(self.x, self.y, self.w, self.h)
+    }
+}
+
+/// Rectangles of the controls in surface coordinates (hit areas are a little larger than the drawing).
+pub fn controls(c: &Content, l: &Layout, d: &Drawn) -> Vec<(Control, Rect)> {
+    let mut out = Vec::new();
+    let right = d.x + d.w;
+    if c.end != End::None {
+        out.push((Control::End, Rect::new(right - 38.0, d.y, 38.0, H)));
+    }
+    if c.phase.expanded() {
+        out.push((
+            Control::Primary,
+            Rect::new(right - l.primary.0, d.y + l.primary.1, l.primary.2, BUTTON_H),
+        ));
+        out.push((
+            Control::Secondary,
+            Rect::new(right - l.secondary.0, d.y + l.secondary.1, l.secondary.2, BUTTON_H),
+        ));
+    }
+    out
+}
+
+/// The control under a point of the surface.
+pub fn hit(c: &Content, l: &Layout, d: &Drawn, x: f32, y: f32) -> Option<Control> {
+    controls(c, l, d).into_iter().find(|(_, r)| r.contains(x, y)).map(|(c, _)| c)
+}
+
+/// Map a rectangle in global logical pixels to an output: `Some((x, y, w, h))` relative to the
+/// output's top-left corner when its centre lies on that output.
+pub fn to_output(rect: [i32; 4], out_pos: (i32, i32), out_size: (i32, i32)) -> Option<[i32; 4]> {
+    let (cx, cy) = (rect[0] + rect[2] / 2, rect[1] + rect[3] / 2);
+    let (lx, ly) = (cx - out_pos.0, cy - out_pos.1);
+    if lx < 0 || ly < 0 || lx >= out_size.0 || ly >= out_size.1 {
+        return None;
+    }
+    Some([rect[0] - out_pos.0, rect[1] - out_pos.1, rect[2], rect[3]])
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use parachute_core::ui_event::UiEvent;
+
+    /// 8 pixels per character at size 13, scaled with the size.
+    pub struct Mono;
+    impl Measure for Mono {
+        fn width(&mut self, text: &str, size: f32, _: bool) -> f32 {
+            text.chars().count() as f32 * 8.0 * size / 13.0
+        }
+        fn wrapped_height(&mut self, text: &str, size: f32, width: f32, max_lines: usize) -> f32 {
+            let per_line = (width / (8.0 * size / 13.0)).floor().max(1.0);
+            let lines = (text.chars().count() as f32 / per_line).ceil().clamp(1.0, max_lines as f32);
+            lines * (size * 1.4).round()
+        }
+    }
+
+    fn model(events: &[UiEvent]) -> Model {
+        let mut m = Model::new();
+        for (i, e) in events.iter().enumerate() {
+            m.apply(e, i as f64 * 0.01);
+        }
+        m
+    }
+
+    #[test]
+    fn fixed_widths_of_the_small_states() {
+        let m = model(&[UiEvent::Open]);
+        let l = layout(&Content::of(&m, 0.0), &mut Mono);
+        assert_eq!((l.w, l.h), (40.0, 40.0));
+        let m = model(&[UiEvent::Open, UiEvent::Listening]);
+        let c = Content::of(&m, 0.0);
+        assert_eq!(c.title, "Listening");
+        assert_eq!(layout(&c, &mut Mono).w, 228.0);
+        let m = model(&[UiEvent::Open, UiEvent::Idle]);
+        assert_eq!(layout(&Content::of(&m, 0.0), &mut Mono).w, 148.0);
+    }
+
+    #[test]
+    fn working_fits_its_text_between_the_limits() {
+        let m = model(&[UiEvent::Working { task: "open files".into() }]);
+        let c = Content::of(&m, 2.0);
+        assert_eq!(c.title, "Open files");
+        assert_eq!(c.detail, "thinking");
+        assert_eq!(c.meta, "0:02");
+        assert_eq!(c.end, End::Stop);
+        assert_eq!(c.below, "Esc stops");
+        let l = layout(&c, &mut Mono);
+        assert!(l.w >= 260.0 && l.w <= 560.0);
+        // A long task hits the cap and the text area shrinks to fit.
+        let m = model(&[
+            UiEvent::Working { task: "Open the Files app and then go to the Documents folder please".into() },
+            UiEvent::Step { index: 3, title: "open the Files application window now".into() },
+        ]);
+        let c = Content::of(&m, 75.0);
+        assert_eq!(c.meta, "step 3 · 1:15");
+        assert_eq!(c.below, "");
+        let l = layout(&c, &mut Mono);
+        assert_eq!(l.w, 560.0);
+        assert!(l.text_w < l.title_w + l.detail_w);
+        assert!((TEXT_X + l.text_w + 12.0 + l.meta_w + 8.0 + 28.0 + 6.0 - l.w).abs() < 0.01);
+    }
+
+    #[test]
+    fn approval_expands_and_buttons_sit_bottom_right() {
+        let m = model(&[
+            UiEvent::Working { task: "t".into() },
+            UiEvent::Approval { id: 1, what: "click \"Empty Trash\" in Files".into(), timeout_ms: 20_000 },
+        ]);
+        let c = Content::of(&m, 1.0);
+        assert_eq!(c.glyph, Glyph::Ring);
+        assert_eq!(c.primary, "Allow");
+        assert!(c.hint.starts_with("No in 20 s"));
+        let l = layout(&c, &mut Mono);
+        assert_eq!(l.w, 440.0);
+        assert!(l.h > 110.0 && l.h < 170.0, "{}", l.h);
+        assert_eq!(l.radius, 22.0);
+        let d = Drawn::centred(l.w, l.h, 0.0);
+        let cs = controls(&c, &l, &d);
+        let primary = cs.iter().find(|(k, _)| *k == Control::Primary).map(|(_, r)| *r).unwrap_or_default();
+        let secondary = cs.iter().find(|(k, _)| *k == Control::Secondary).map(|(_, r)| *r).unwrap_or_default();
+        assert!((primary.right() - (d.x + d.w - 16.0)).abs() < 0.01);
+        assert!((secondary.right() - (primary.x - 8.0)).abs() < 0.01);
+        assert!((primary.bottom() - (d.y + d.h - 14.0)).abs() < 0.01);
+        assert!(l.well.bottom() < l.primary.1);
+        // Everything stays inside the surface.
+        assert!(d.h + TOP_GAP + 28.0 <= SURFACE_H);
+    }
+
+    #[test]
+    fn hit_testing_finds_the_controls_only() {
+        let m = model(&[UiEvent::Working { task: "t".into() }]);
+        let c = Content::of(&m, 1.0);
+        let l = layout(&c, &mut Mono);
+        let d = Drawn::centred(l.w, l.h, 0.0);
+        assert_eq!(hit(&c, &l, &d, d.x + d.w - 20.0, d.y + 20.0), Some(Control::End));
+        assert_eq!(hit(&c, &l, &d, d.x + 60.0, d.y + 20.0), None);
+        assert_eq!(hit(&c, &l, &d, d.x + d.w + 5.0, d.y + 20.0), None);
+    }
+
+    #[test]
+    fn the_stop_control_keeps_its_place_at_the_right_edge() {
+        // Working -> approval: the pill is centred, so the right edge moves, but the control's
+        // offset from that edge is the same in every phase.
+        let w = model(&[UiEvent::Working { task: "t".into() }]);
+        let a = model(&[
+            UiEvent::Working { task: "t".into() },
+            UiEvent::Approval { id: 1, what: "x".into(), timeout_ms: 1000 },
+        ]);
+        let lw = layout(&Content::of(&w, 0.0), &mut Mono);
+        let la = layout(&Content::of(&a, 0.0), &mut Mono);
+        assert_eq!(lw.end_from_right, la.end_from_right);
+    }
+
+    #[test]
+    fn shorten_cuts_at_words() {
+        assert_eq!(shorten("short", 10), "short");
+        assert_eq!(shorten("open the files app now", 14), "open the…");
+        assert_eq!(shorten("a  b\n c", 10), "a b c");
+        assert!(shorten("supercalifragilistic", 8).chars().count() <= 8);
+    }
+
+    #[test]
+    fn rect_maps_to_the_output_that_holds_its_centre() {
+        // The mini PC: DP-5 at (400, 1350), 1600x1000 logical.
+        assert_eq!(to_output([500, 1400, 100, 40], (400, 1350), (1600, 1000)), Some([100, 50, 100, 40]));
+        assert_eq!(to_output([0, 0, 100, 40], (400, 1350), (1600, 1000)), None);
+        assert_eq!(to_output([1990, 1400, 100, 40], (400, 1350), (1600, 1000)), None);
+    }
+
+    #[test]
+    fn done_and_error_words() {
+        let m = model(&[
+            UiEvent::Working { task: "t".into() },
+            UiEvent::Done { ok: true, summary: "documents is open.".into(), ms: 1 },
+        ]);
+        let c = Content::of(&m, 1.0);
+        assert_eq!((c.glyph, c.title.as_str(), c.end), (Glyph::Check, "Documents is open.", End::Close));
+        let m = model(&[UiEvent::Error { message: "no microphone found".into() }]);
+        let c = Content::of(&m, 1.0);
+        assert_eq!((c.glyph, c.title.as_str()), (Glyph::Bang, "No microphone found"));
+    }
+}

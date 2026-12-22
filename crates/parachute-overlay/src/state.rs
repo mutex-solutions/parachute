@@ -1,0 +1,645 @@
+//! The pill's state machine. Pure: events and clock ticks go in, replies and
+//! side effects come out, and the painter reads the fields.
+use parachute_core::ui_event::{ActionKind, UiEvent, UiReply};
+
+/// What the pill shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Phase {
+    Hidden,
+    Opening,
+    Listening,
+    Heard,
+    PlanCheck,
+    Working,
+    Approval,
+    Error,
+    Done,
+    Idle,
+    Dismissing,
+}
+
+impl Phase {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Hidden => "hidden",
+            Self::Opening => "opening",
+            Self::Listening => "listening",
+            Self::Heard => "heard",
+            Self::PlanCheck => "plan_check",
+            Self::Working => "working",
+            Self::Approval => "approval",
+            Self::Error => "error",
+            Self::Done => "done",
+            Self::Idle => "idle",
+            Self::Dismissing => "dismissing",
+        }
+    }
+
+    /// Two-row phases with buttons.
+    pub fn expanded(self) -> bool {
+        matches!(self, Self::PlanCheck | Self::Approval)
+    }
+}
+
+/// A clickable part of the pill.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Control {
+    /// The round control at the right end: Stop while working, Close otherwise.
+    End,
+    /// Allow / Okay.
+    Primary,
+    /// Don't allow / Cancel.
+    Secondary,
+}
+
+/// The screen-edge glow.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Aura {
+    Off,
+    /// Parachute is acting.
+    Work,
+    /// It waits for an approval in the middle of a task.
+    Hold,
+}
+
+/// A question to the user with a time-out.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Ask {
+    pub id: u64,
+    pub text: String,
+    pub total: f32,
+    pub left: f32,
+    pub shown_at: f64,
+    pub plan: bool,
+}
+
+/// Something the caller must do after `apply`, `tick` or `click`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Out {
+    /// Send to every connected agent.
+    Reply(UiReply),
+    /// Show an action mark.
+    Mark {
+        rect: [i32; 4],
+        label: String,
+        kind: ActionKind,
+    },
+    /// The pill is gone: end the process.
+    Quit,
+}
+
+/// How long a phase stays up before a calmer one may replace it (seconds).
+const HOLD_HEARD: f64 = 0.9;
+const HOLD_DONE: f64 = 3.5;
+const HOLD_ERROR: f64 = 4.0;
+/// A yes in the first moments after a question appears is a mis-click.
+pub const CLICK_GUARD: f64 = 0.4;
+/// After Esc stopped the work, a second Esc within this time closes the assistant.
+pub const ESC_GRACE: f64 = 2.5;
+const DISMISS_TIME: f64 = 0.22;
+/// A pill nobody opened as an assistant leaves this long after the result.
+const LINGER: f64 = 5.0;
+
+#[derive(Debug, Clone)]
+pub struct Model {
+    pub phase: Phase,
+    /// When the phase began.
+    pub since: f64,
+    /// Opened as an assistant: stays until dismissed.
+    pub persistent: bool,
+    pub heard: String,
+    pub task: String,
+    pub step_index: u32,
+    pub step_title: String,
+    pub actions: u32,
+    pub checking: bool,
+    pub stopping: bool,
+    pub work_started: f64,
+    /// Raw microphone level, 0..1.
+    pub level: f32,
+    pub ask: Option<Ask>,
+    pub result: String,
+    pub result_ok: bool,
+    pub error: String,
+    hold_until: f64,
+    pending: Option<Phase>,
+    last_tick: f64,
+    agent_escape_at: f64,
+    esc_grace_until: f64,
+}
+
+impl Default for Model {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Model {
+    pub fn new() -> Self {
+        Self {
+            phase: Phase::Hidden,
+            since: 0.0,
+            persistent: false,
+            heard: String::new(),
+            task: String::new(),
+            step_index: 0,
+            step_title: String::new(),
+            actions: 0,
+            checking: false,
+            stopping: false,
+            work_started: 0.0,
+            level: 0.0,
+            ask: None,
+            result: String::new(),
+            result_ok: true,
+            error: String::new(),
+            hold_until: 0.0,
+            pending: None,
+            last_tick: 0.0,
+            agent_escape_at: -10.0,
+            esc_grace_until: -10.0,
+        }
+    }
+
+    /// Parachute is acting on the screen (or waits for a yes in the middle of acting).
+    pub fn in_charge(&self) -> bool {
+        matches!(self.phase, Phase::Working | Phase::Approval)
+    }
+
+    pub fn aura(&self) -> Aura {
+        match self.phase {
+            Phase::Working => Aura::Work,
+            Phase::Approval => Aura::Hold,
+            _ => Aura::Off,
+        }
+    }
+
+    /// Should the Escape key belong to Parachute right now?
+    pub fn wants_escape(&self, now: f64) -> bool {
+        self.in_charge() || self.phase == Phase::PlanCheck || now < self.esc_grace_until
+    }
+
+    /// Seconds since the work began.
+    pub fn elapsed(&self, now: f64) -> f64 {
+        (now - self.work_started).max(0.0)
+    }
+
+    fn enter(&mut self, phase: Phase, now: f64) {
+        self.pending = None;
+        if self.phase != phase {
+            self.phase = phase;
+            self.since = now;
+        }
+        self.hold_until = now
+            + match phase {
+                Phase::Heard => HOLD_HEARD,
+                Phase::Done => HOLD_DONE,
+                Phase::Error => HOLD_ERROR,
+                _ => 0.0,
+            };
+    }
+
+    /// Enter `phase`, unless the current one has not been up long enough: then it waits its turn.
+    fn go(&mut self, phase: Phase, now: f64) {
+        if now < self.hold_until && self.phase != phase {
+            self.pending = Some(phase);
+        } else {
+            self.enter(phase, now);
+        }
+    }
+
+    fn answer_ask(&mut self, yes: bool, out: &mut Vec<Out>) {
+        if let Some(a) = self.ask.take() {
+            out.push(Out::Reply(if a.plan {
+                UiReply::PlanReply { id: a.id, ok: yes }
+            } else {
+                UiReply::ApprovalReply { id: a.id, allow: yes }
+            }));
+        }
+    }
+
+    fn stop(&mut self, now: f64, from_key: bool, out: &mut Vec<Out>) {
+        if from_key && now - self.agent_escape_at < 0.4 {
+            return; // the agent's own Escape
+        }
+        if self.in_charge() || matches!(self.phase, Phase::PlanCheck | Phase::Heard) {
+            let was_plan = self.phase == Phase::PlanCheck;
+            self.answer_ask(false, out);
+            out.push(Out::Reply(UiReply::Stop));
+            if was_plan {
+                self.enter(if self.persistent { Phase::Idle } else { Phase::Dismissing }, now);
+            } else {
+                self.stopping = true;
+                if self.phase == Phase::Approval {
+                    self.enter(Phase::Working, now);
+                }
+            }
+            if from_key {
+                self.esc_grace_until = now + ESC_GRACE;
+            }
+        } else if from_key && now < self.esc_grace_until && self.phase != Phase::Hidden {
+            self.dismiss(now, out);
+        }
+    }
+
+    fn dismiss(&mut self, now: f64, out: &mut Vec<Out>) {
+        if matches!(self.phase, Phase::Dismissing | Phase::Hidden) {
+            return;
+        }
+        self.answer_ask(false, out);
+        if self.in_charge() || self.phase == Phase::Heard {
+            out.push(Out::Reply(UiReply::Stop));
+        }
+        out.push(Out::Reply(UiReply::Dismissed));
+        self.esc_grace_until = -10.0;
+        self.enter(Phase::Dismissing, now);
+    }
+
+    /// Feed one event.
+    pub fn apply(&mut self, ev: &UiEvent, now: f64) -> Vec<Out> {
+        let mut out = Vec::new();
+        match ev {
+            UiEvent::Open => {
+                self.persistent = true;
+                if matches!(self.phase, Phase::Hidden | Phase::Dismissing) {
+                    self.enter(Phase::Opening, now);
+                }
+            }
+            UiEvent::Listening => {
+                self.level = 0.0;
+                self.go(Phase::Listening, now);
+            }
+            UiEvent::Level { level } => self.level = level.clamp(0.0, 1.0),
+            UiEvent::Heard { text } => {
+                self.heard = text.clone();
+                self.enter(Phase::Heard, now);
+            }
+            UiEvent::PlanCheck { id, tldr, timeout_ms } => {
+                self.answer_ask(false, &mut out);
+                let total = (*timeout_ms as f32 / 1000.0).max(1.0);
+                self.ask = Some(Ask {
+                    id: *id,
+                    text: tldr.clone(),
+                    total,
+                    left: total,
+                    shown_at: now,
+                    plan: true,
+                });
+                self.last_tick = now;
+                self.enter(Phase::PlanCheck, now);
+            }
+            UiEvent::Working { task } => {
+                self.task = task.clone();
+                self.step_index = 0;
+                self.step_title.clear();
+                self.actions = 0;
+                self.checking = false;
+                self.stopping = false;
+                self.work_started = now;
+                self.go(Phase::Working, now);
+            }
+            UiEvent::Step { index, title } => {
+                self.step_index = *index;
+                self.step_title = title.clone();
+                self.checking = false;
+                if !matches!(self.phase, Phase::Working | Phase::Approval) && self.pending != Some(Phase::Working)
+                {
+                    self.go(Phase::Working, now);
+                }
+            }
+            UiEvent::Action { label, kind, rect } => {
+                self.actions += 1;
+                if let Some(rect) = rect {
+                    out.push(Out::Mark {
+                        rect: *rect,
+                        label: label.clone(),
+                        kind: *kind,
+                    });
+                }
+            }
+            UiEvent::Checking => self.checking = true,
+            UiEvent::Approval { id, what, timeout_ms } => {
+                self.answer_ask(false, &mut out);
+                let total = (*timeout_ms as f32 / 1000.0).max(1.0);
+                self.ask = Some(Ask {
+                    id: *id,
+                    text: what.clone(),
+                    total,
+                    left: total,
+                    shown_at: now,
+                    plan: false,
+                });
+                self.last_tick = now;
+                self.enter(Phase::Approval, now);
+            }
+            UiEvent::Done { ok, summary, .. } => {
+                self.answer_ask(false, &mut out);
+                let stopped = self.stopping || summary == parachute_core::agent::STOPPED;
+                self.stopping = false;
+                self.checking = false;
+                if *ok || stopped {
+                    self.result_ok = *ok;
+                    self.result = if stopped { "Stopped".into() } else { summary.clone() };
+                    self.enter(Phase::Done, now);
+                } else {
+                    self.error = summary.clone();
+                    self.enter(Phase::Error, now);
+                }
+            }
+            UiEvent::Error { message } => {
+                self.answer_ask(false, &mut out);
+                self.error = message.clone();
+                self.enter(Phase::Error, now);
+            }
+            UiEvent::Stopped => self.stopping = true,
+            UiEvent::Idle => self.go(Phase::Idle, now),
+            UiEvent::Dismiss => self.dismiss(now, &mut out),
+            UiEvent::StopRequest { from_key } => self.stop(now, *from_key, &mut out),
+            UiEvent::AgentKey { chord } => {
+                if chord.to_ascii_lowercase().contains("esc") {
+                    self.agent_escape_at = now;
+                }
+            }
+            UiEvent::Ping => out.push(Out::Reply(UiReply::Status {
+                phase: self.phase.name().into(),
+            })),
+            UiEvent::Unknown => {}
+        }
+        out
+    }
+
+    /// Advance the clock. `hover` is true while the pointer rests on the pill (pauses a countdown).
+    pub fn tick(&mut self, now: f64, hover: bool) -> Vec<Out> {
+        let mut out = Vec::new();
+        let dt = (now - self.last_tick).clamp(0.0, 0.25) as f32;
+        self.last_tick = now;
+        if let Some(p) = self.pending
+            && now >= self.hold_until
+        {
+            self.enter(p, now);
+        }
+        if let Some(a) = &mut self.ask {
+            if !hover {
+                a.left -= dt;
+            }
+            if a.left <= 0.0 {
+                let plan = a.plan;
+                self.answer_ask(false, &mut out);
+                // A time-out is a no. The agent says what comes next.
+                self.enter(if plan { Phase::Idle } else { Phase::Working }, now);
+            }
+        }
+        match self.phase {
+            Phase::Done | Phase::Error if now >= self.hold_until && self.pending.is_none() => {
+                if !self.persistent && now - self.since > LINGER {
+                    self.enter(Phase::Dismissing, now);
+                } else if self.persistent && now - self.since > LINGER + 3.0 {
+                    self.enter(Phase::Idle, now);
+                }
+            }
+            Phase::Dismissing if now - self.since > DISMISS_TIME => {
+                self.enter(Phase::Hidden, now);
+                out.push(Out::Quit);
+            }
+            _ => {}
+        }
+        out
+    }
+
+    /// The user clicked a control.
+    pub fn click(&mut self, c: Control, now: f64) -> Vec<Out> {
+        let mut out = Vec::new();
+        match c {
+            Control::End if self.in_charge() && !self.stopping => self.stop(now, false, &mut out),
+            Control::End => self.dismiss(now, &mut out),
+            Control::Primary => {
+                if let Some(a) = &self.ask
+                    && now - a.shown_at >= CLICK_GUARD
+                {
+                    self.answer_ask(true, &mut out);
+                    self.enter(Phase::Working, now);
+                }
+            }
+            Control::Secondary => {
+                if let Some(a) = &self.ask {
+                    let plan = a.plan;
+                    self.answer_ask(false, &mut out);
+                    self.enter(
+                        match (plan, self.persistent) {
+                            (true, true) => Phase::Idle,
+                            (true, false) => Phase::Dismissing,
+                            (false, _) => Phase::Working,
+                        },
+                        now,
+                    );
+                }
+            }
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn working(m: &mut Model, now: f64) {
+        m.apply(&UiEvent::Working { task: "Open Files".into() }, now);
+    }
+
+    #[test]
+    fn a_spoken_task_walks_through_the_phases() {
+        let mut m = Model::new();
+        m.apply(&UiEvent::Open, 0.0);
+        assert_eq!(m.phase, Phase::Opening);
+        assert!(m.persistent);
+        m.apply(&UiEvent::Listening, 0.3);
+        assert_eq!(m.phase, Phase::Listening);
+        m.apply(&UiEvent::Level { level: 3.0 }, 0.4);
+        assert_eq!(m.level, 1.0);
+        m.apply(&UiEvent::Heard { text: "open files".into() }, 2.0);
+        assert_eq!(m.phase, Phase::Heard);
+        // Working arrives at once, but the transcript stays readable for a moment.
+        working(&mut m, 2.05);
+        assert_eq!(m.phase, Phase::Heard);
+        assert_eq!(m.aura(), Aura::Off);
+        m.tick(2.5, false);
+        assert_eq!(m.phase, Phase::Heard);
+        m.tick(3.0, false);
+        assert_eq!(m.phase, Phase::Working);
+        assert_eq!(m.aura(), Aura::Work);
+        m.apply(&UiEvent::Step { index: 1, title: "open Files".into() }, 3.5);
+        assert_eq!((m.step_index, m.step_title.as_str()), (1, "open Files"));
+        let out = m.apply(
+            &UiEvent::Action { label: "click Documents".into(), kind: ActionKind::Click, rect: Some([10, 20, 30, 40]) },
+            4.0,
+        );
+        assert!(matches!(out[0], Out::Mark { rect: [10, 20, 30, 40], .. }));
+        m.apply(&UiEvent::Done { ok: true, summary: "Documents is open.".into(), ms: 1 }, 6.0);
+        assert_eq!(m.phase, Phase::Done);
+        assert_eq!(m.aura(), Aura::Off);
+        // The next listening turn waits until the result has been up for a while.
+        m.apply(&UiEvent::Listening, 6.1);
+        assert_eq!(m.phase, Phase::Done);
+        m.tick(9.6, false);
+        assert_eq!(m.phase, Phase::Listening);
+    }
+
+    #[test]
+    fn approval_times_out_as_no_and_hover_pauses_it() {
+        let mut m = Model::new();
+        working(&mut m, 0.0);
+        m.apply(&UiEvent::Approval { id: 9, what: "click Send".into(), timeout_ms: 2000 }, 1.0);
+        assert_eq!(m.phase, Phase::Approval);
+        assert_eq!(m.aura(), Aura::Hold);
+        m.tick(1.0, false);
+        // Hovering: the clock does not run.
+        for i in 0..40 {
+            assert!(m.tick(1.0 + f64::from(i) * 0.1, true).is_empty());
+        }
+        assert_eq!(m.ask.as_ref().map(|a| a.left), Some(2.0));
+        let mut out = Vec::new();
+        for i in 0..30 {
+            out.extend(m.tick(5.0 + f64::from(i) * 0.1, false));
+        }
+        assert_eq!(out, vec![Out::Reply(UiReply::ApprovalReply { id: 9, allow: false })]);
+        assert_eq!(m.phase, Phase::Working);
+        assert!(m.ask.is_none());
+    }
+
+    #[test]
+    fn allow_needs_the_click_guard_and_answers_once() {
+        let mut m = Model::new();
+        working(&mut m, 0.0);
+        m.apply(&UiEvent::Approval { id: 1, what: "x".into(), timeout_ms: 20_000 }, 1.0);
+        assert!(m.click(Control::Primary, 1.2).is_empty(), "too early");
+        assert_eq!(
+            m.click(Control::Primary, 1.5),
+            vec![Out::Reply(UiReply::ApprovalReply { id: 1, allow: true })]
+        );
+        assert!(m.click(Control::Primary, 1.6).is_empty());
+        assert_eq!(m.phase, Phase::Working);
+    }
+
+    #[test]
+    fn dont_allow_and_plan_cancel() {
+        let mut m = Model::new();
+        working(&mut m, 0.0);
+        m.apply(&UiEvent::Approval { id: 2, what: "x".into(), timeout_ms: 20_000 }, 1.0);
+        assert_eq!(
+            m.click(Control::Secondary, 1.1),
+            vec![Out::Reply(UiReply::ApprovalReply { id: 2, allow: false })]
+        );
+        let mut m = Model::new();
+        m.apply(&UiEvent::Open, 0.0);
+        m.apply(&UiEvent::PlanCheck { id: 3, tldr: "I will…".into(), timeout_ms: 20_000 }, 1.0);
+        assert_eq!(m.phase, Phase::PlanCheck);
+        assert_eq!(m.aura(), Aura::Off);
+        assert_eq!(m.click(Control::Secondary, 2.0), vec![Out::Reply(UiReply::PlanReply { id: 3, ok: false })]);
+        assert_eq!(m.phase, Phase::Idle);
+    }
+
+    #[test]
+    fn stop_button_stops_then_closes() {
+        let mut m = Model::new();
+        working(&mut m, 0.0);
+        assert_eq!(m.click(Control::End, 1.0), vec![Out::Reply(UiReply::Stop)]);
+        assert!(m.stopping);
+        m.apply(&UiEvent::Done { ok: false, summary: "stopped by the user".into(), ms: 0 }, 1.2);
+        assert_eq!(m.phase, Phase::Done);
+        assert_eq!(m.result, "Stopped");
+        // Now the same control closes.
+        assert_eq!(m.click(Control::End, 2.0), vec![Out::Reply(UiReply::Dismissed)]);
+        assert_eq!(m.phase, Phase::Dismissing);
+        assert_eq!(m.tick(2.5, false), vec![Out::Quit]);
+        assert_eq!(m.phase, Phase::Hidden);
+    }
+
+    #[test]
+    fn escape_stops_work_and_a_second_escape_dismisses() {
+        let mut m = Model::new();
+        m.apply(&UiEvent::Open, 0.0);
+        assert!(!m.wants_escape(0.0), "Esc belongs to apps while idle");
+        working(&mut m, 0.0);
+        assert!(m.wants_escape(0.5));
+        let out = m.apply(&UiEvent::StopRequest { from_key: true }, 1.0);
+        assert_eq!(out, vec![Out::Reply(UiReply::Stop)]);
+        m.apply(&UiEvent::Done { ok: false, summary: "stopped by the user".into(), ms: 0 }, 1.1);
+        assert!(m.wants_escape(2.0));
+        let out = m.apply(&UiEvent::StopRequest { from_key: true }, 2.0);
+        assert_eq!(out, vec![Out::Reply(UiReply::Dismissed)]);
+        assert!(!m.wants_escape(2.1));
+    }
+
+    #[test]
+    fn escape_grace_ends_and_escape_when_idle_does_nothing() {
+        let mut m = Model::new();
+        m.apply(&UiEvent::Open, 0.0);
+        working(&mut m, 0.0);
+        m.apply(&UiEvent::StopRequest { from_key: true }, 1.0);
+        m.apply(&UiEvent::Done { ok: false, summary: "stopped by the user".into(), ms: 0 }, 1.1);
+        assert!(!m.wants_escape(1.0 + ESC_GRACE + 0.1));
+        assert!(m.apply(&UiEvent::StopRequest { from_key: true }, 9.0).is_empty());
+        assert_eq!(m.phase, Phase::Done);
+    }
+
+    #[test]
+    fn the_agents_own_escape_is_not_a_stop() {
+        let mut m = Model::new();
+        working(&mut m, 0.0);
+        m.apply(&UiEvent::AgentKey { chord: "Escape".into() }, 1.0);
+        assert!(m.apply(&UiEvent::StopRequest { from_key: true }, 1.1).is_empty());
+        assert!(!m.stopping);
+        // The Stop button and a later Esc still work.
+        assert_eq!(m.apply(&UiEvent::StopRequest { from_key: true }, 2.0), vec![Out::Reply(UiReply::Stop)]);
+    }
+
+    #[test]
+    fn a_failed_task_is_an_error_and_a_transient_pill_leaves() {
+        let mut m = Model::new();
+        working(&mut m, 0.0);
+        m.apply(&UiEvent::Done { ok: false, summary: "The file is missing.".into(), ms: 0 }, 1.0);
+        assert_eq!(m.phase, Phase::Error);
+        assert_eq!(m.error, "The file is missing.");
+        m.tick(4.0, false);
+        assert_eq!(m.phase, Phase::Error);
+        m.tick(6.5, false);
+        assert_eq!(m.phase, Phase::Dismissing);
+        assert_eq!(m.tick(7.0, false), vec![Out::Quit]);
+    }
+
+    #[test]
+    fn a_persistent_pill_goes_idle_after_the_result() {
+        let mut m = Model::new();
+        m.apply(&UiEvent::Open, 0.0);
+        working(&mut m, 0.0);
+        m.apply(&UiEvent::Done { ok: true, summary: "ok".into(), ms: 0 }, 1.0);
+        m.tick(8.0, false);
+        assert_eq!(m.phase, Phase::Done);
+        m.tick(9.5, false);
+        assert_eq!(m.phase, Phase::Idle);
+    }
+
+    #[test]
+    fn dismiss_answers_an_open_question_with_no() {
+        let mut m = Model::new();
+        working(&mut m, 0.0);
+        m.apply(&UiEvent::Approval { id: 4, what: "x".into(), timeout_ms: 20_000 }, 1.0);
+        let out = m.apply(&UiEvent::Dismiss, 1.5);
+        assert_eq!(
+            out,
+            vec![
+                Out::Reply(UiReply::ApprovalReply { id: 4, allow: false }),
+                Out::Reply(UiReply::Stop),
+                Out::Reply(UiReply::Dismissed)
+            ]
+        );
+    }
+
+    #[test]
+    fn ping_reports_the_phase() {
+        let mut m = Model::new();
+        working(&mut m, 0.0);
+        assert_eq!(m.apply(&UiEvent::Ping, 0.1), vec![Out::Reply(UiReply::Status { phase: "working".into() })]);
+    }
+}

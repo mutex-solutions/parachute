@@ -1,0 +1,23 @@
+[package]
+name = "parachute-overlay"
+description = "Parachute's on-screen pill, screen-edge glow and action marks for Wayland (wlr-layer-shell)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+
+[dependencies]
+parachute-core = { path = "../parachute-core" }
+anyhow.workspace = true
+serde_json.workspace = true
+smithay-client-toolkit = { version = "0.19", default-features = false, features = ["calloop"] }
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd", "png-format"] }
+cosmic-text = { version = "0.12", default-features = false, features = ["std", "swash", "fontconfig"] }
+rustix = { version = "1", features = ["fs", "process"] }
+
+[lints]
+workspace = true
