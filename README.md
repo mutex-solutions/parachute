@@ -16,6 +16,8 @@ Status: early. Omarchy (Hyprland) is the first-class desktop. GNOME works too. A
 | `parachute-voice` | Microphone, endpointing, speech-to-text and text-to-speech backends, playback. |
 | `parachute` | The `parachute` command. |
 
+How the pieces work together, from a spoken task to the done-check, is in [docs/how-it-works.md](docs/how-it-works.md).
+
 ## Build
 
 ```sh
