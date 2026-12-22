@@ -7,8 +7,10 @@
 //! words Parachute spoke in the last seconds. What is left is what the user said;
 //! if nothing is left, the recording was only echo and is dropped without a word.
 //!
-//! A run must be at least three words long to be removed from the middle of a
-//! transcript, two at its start or end, and a transcript that is wholly a piece of
+//! A run must be at least three words long to be removed from a transcript. Two are
+//! enough at its start or end when they also start or end what was spoken. The echo
+//! comes in the order it was spoken, so words are matched only once and forwards:
+//! in "Shall I go ahead? Go ahead." the second "go ahead" is the user's. A transcript that is wholly a piece of
 //! what was spoken is removed whatever its length ("On it."). Words match when they
 //! are equal or, for words of five letters or more, one edit apart, because
 //! speech-to-text of a loudspeaker is not exact.
@@ -45,15 +47,18 @@ fn same(a: &str, b: &str) -> bool {
     }
 }
 
-/// The length of the longest run starting at `heard[i]` that also occurs in `said`.
-fn run_at(heard: &[String], i: usize, said: &[String]) -> usize {
-    let mut best = 0;
-    for j in 0..said.len() {
+/// The longest run starting at `heard[i]` that also occurs in `said` from `from` on:
+/// its length and where it starts in `said`.
+fn run_at(heard: &[String], i: usize, said: &[String], from: usize) -> (usize, usize) {
+    let mut best = (0, from);
+    for j in from..said.len() {
         let mut n = 0;
         while i + n < heard.len() && j + n < said.len() && same(&heard[i + n], &said[j + n]) {
             n += 1;
         }
-        best = best.max(n);
+        if n > best.0 {
+            best = (n, j);
+        }
     }
     best
 }
@@ -66,25 +71,35 @@ pub fn strip(heard: &str, said: &str) -> String {
     if said_w.is_empty() {
         return heard.trim().to_string();
     }
-    // Keep the original tokens so the result reads as it was written.
+    // Keep the original tokens so the result reads as it was written. A token can be
+    // more than one word ("Wi-Fi", "index.html"); it goes when all of them do.
     let tokens: Vec<&str> = heard.split_whitespace().collect();
-    let heard_w: Vec<String> = tokens.iter().map(|t| words(t).join("")).collect();
-    let mut keep = vec![true; tokens.len()];
-    let mut i = 0;
-    while i < heard_w.len() {
-        if heard_w[i].is_empty() {
-            i += 1;
-            continue;
+    let mut heard_w: Vec<String> = Vec::new();
+    let mut token_of: Vec<usize> = Vec::new();
+    for (t, token) in tokens.iter().enumerate() {
+        for w in words(token) {
+            heard_w.push(w);
+            token_of.push(t);
         }
-        let n = run_at(&heard_w, i, &said_w);
+    }
+    let mut mine = vec![true; heard_w.len()];
+    let (mut i, mut from) = (0, 0);
+    while i < heard_w.len() {
+        let (n, j) = run_at(&heard_w, i, &said_w, from);
         let at_edge = i == 0 || i + n == heard_w.len();
+        let said_edge = j == 0 || j + n == said_w.len();
         let whole = n == heard_w.len();
-        if whole || n >= 3 || (n >= 2 && at_edge) {
-            keep[i..i + n].iter_mut().for_each(|k| *k = false);
+        if whole || n >= 3 || (n >= 2 && at_edge && said_edge) {
+            mine[i..i + n].iter_mut().for_each(|k| *k = false);
             i += n;
+            from = j + n;
         } else {
             i += 1;
         }
+    }
+    let mut keep = vec![false; tokens.len()];
+    for (w, t) in token_of.iter().enumerate() {
+        keep[*t] |= mine[w];
     }
     let left: Vec<&str> = tokens
         .iter()
@@ -172,8 +187,33 @@ mod tests {
         );
         assert_eq!(strip("stop", "On it."), "stop");
         assert_eq!(strip("yes do it", "I'll open Settings. Okay?"), "yes do it");
+        // The same words again after the echo are the answer.
+        assert_eq!(
+            strip(
+                "Shall I go ahead? Go ahead.",
+                "I'll open Files. Shall I go ahead?"
+            ),
+            "Go ahead."
+        );
+        // A request that begins like the answer keeps its first words.
+        assert_eq!(
+            strip(
+                "Open the calculator.",
+                "Done. I opened the files app. Open the settings app?"
+            ),
+            "Open the calculator."
+        );
         // Nothing was spoken: nothing to strip.
         assert_eq!(strip(" open files ", ""), "open files");
+    }
+
+    #[test]
+    fn echo_with_a_hyphen_or_a_dot_is_removed() {
+        assert_eq!(strip("Wi-Fi is off.", "Wi-Fi is off."), "");
+        assert_eq!(
+            strip("Opened index.html. Now close the window.", "Opened index.html."),
+            "Now close the window."
+        );
     }
 
     #[test]

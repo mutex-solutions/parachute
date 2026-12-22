@@ -1909,6 +1909,7 @@ dependencies = [
  "anyhow",
  "cpal",
  "hound",
+ "parachute-config",
  "rubato",
  "serde_json",
  "ureq",

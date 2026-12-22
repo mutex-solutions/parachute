@@ -31,12 +31,15 @@ pub fn stays_local(url: &str) -> bool {
     } else {
         authority.split(':').next().unwrap_or("")
     };
-    if host.eq_ignore_ascii_case("localhost") || host.ends_with(".local") {
+    let host = host.strip_suffix('.').unwrap_or(host).to_ascii_lowercase();
+    if host == "localhost" || host.ends_with(".local") {
         return true;
     }
     match host.parse::<std::net::IpAddr>() {
         Ok(std::net::IpAddr::V4(ip)) => ip.is_loopback() || ip.is_private() || ip.is_link_local(),
-        Ok(std::net::IpAddr::V6(ip)) => ip.is_loopback(),
+        Ok(std::net::IpAddr::V6(ip)) => {
+            ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local()
+        }
         Err(_) => false,
     }
 }
@@ -128,6 +131,24 @@ pub fn answer(result: Result<ureq::Response, ureq::Error>) -> anyhow::Result<ure
     }
 }
 
+/// Refuse a text-to-speech reply that says it is something else than PCM or WAV: an
+/// error message in JSON or an MP3 would be played as noise.
+pub fn audio(reply: ureq::Response) -> anyhow::Result<ureq::Response> {
+    let kind = reply.content_type().to_ascii_lowercase();
+    let pcm = ["wav", "wave", "pcm", "l16", "raw"]
+        .iter()
+        .any(|k| kind.contains(k));
+    let other = kind.starts_with("text/")
+        || kind.contains("json")
+        || kind.contains("xml")
+        || (kind.starts_with("audio/") && !pcm);
+    // ureq says text/plain when the header is missing.
+    if other && reply.header("content-type").is_some() {
+        anyhow::bail!("the speech server sent {kind} instead of PCM or WAV audio");
+    }
+    Ok(reply)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -153,6 +174,10 @@ mod tests {
             "http://10.1.2.3",
             "http://[::1]:80/x",
             "http://u:p@127.0.0.1",
+            "http://[fd00::1]:8000",
+            "http://[fe80::1]:8000",
+            "http://SPEECH.LOCAL:8000",
+            "http://localhost.:8000",
         ] {
             assert!(stays_local(u), "{u}");
         }
@@ -160,6 +185,7 @@ mod tests {
             "https://api.elevenlabs.io",
             "https://8.8.8.8",
             "https://example.com:443/v1",
+            "https://[2606:4700::1]",
         ] {
             assert!(!stays_local(u), "{u}");
         }
