@@ -64,6 +64,26 @@ pub fn find(target: &str) -> Option<String> {
         .map(|(id, _)| id.clone())
 }
 
+/// The entry whose id or name is exactly `target` (case ignored), or the key of a user
+/// override. Unlike [`find`] nothing is guessed: used before the planner is asked, when a wrong
+/// app would be opened with nobody having chosen it.
+pub fn find_exact(target: &str) -> Option<String> {
+    let t = target.trim();
+    if t.is_empty() {
+        return None;
+    }
+    if override_for(t, None).is_some() {
+        return Some(t.to_string());
+    }
+    let all = entries();
+    let mut hits = all
+        .iter()
+        .filter(|(id, n)| id.eq_ignore_ascii_case(t) || n.eq_ignore_ascii_case(t));
+    let hit = hits.next()?;
+    // Two apps with the same name: the planner sees both and picks.
+    hits.next().is_none().then(|| hit.0.clone())
+}
+
 /// User overrides: `~/.config/parachute/launch.json`, `{"chromium": ["chromium", "--user-data-dir=..."]}`.
 /// Keys match a desktop id or app name, case ignored.
 fn override_for(target: &str, id: Option<&str>) -> Option<Vec<String>> {

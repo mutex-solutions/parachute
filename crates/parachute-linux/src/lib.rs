@@ -5,6 +5,7 @@ pub mod hypr;
 pub mod hypr_lua;
 pub mod input;
 pub mod launch;
+pub mod launch_wait;
 pub mod mutter;
 pub mod term_context;
 pub mod terminal;
@@ -349,6 +350,45 @@ impl LinuxBackend {
         Ok("inserted with EditableText (uinput unavailable)".into())
     }
 
+    /// The bus names of the apps on the accessibility bus.
+    fn a11y_apps(&self) -> BTreeSet<String> {
+        self.rt
+            .block_on(async { tokio::time::timeout(Duration::from_millis(500), self.atspi.apps()).await })
+            .ok()
+            .and_then(Result::ok)
+            .map(|apps| apps.into_iter().map(|(_, o)| o.bus).collect())
+            .unwrap_or_default()
+    }
+
+    /// After a launched window came to the front: wait until its accessibility tree can be read.
+    ///
+    /// A window is mapped a few hundred milliseconds before its app publishes the tree. A look
+    /// in between shows an empty window under the compositor's class name ("libreoffice-writer")
+    /// instead of the app's own id ("soffice"), and a plan made from that fails on its first
+    /// step. An app that never joins the accessibility bus (a terminal, Files on Omarchy) is
+    /// given up on after [`launch_wait::TREE_GRACE`]; one that joined gets [`launch_wait::TREE_WAIT`].
+    /// Returns how long the tree took, or `None` if there is none to read.
+    fn wait_for_tree(&mut self, apps_before: &BTreeSet<String>) -> Option<u128> {
+        let start = Instant::now();
+        let mut joined = false;
+        loop {
+            self.refresh();
+            if !self.ui.nodes.is_empty() {
+                return Some(start.elapsed().as_millis());
+            }
+            joined = joined || self.a11y_apps().difference(apps_before).next().is_some();
+            let limit = if joined {
+                launch_wait::TREE_WAIT
+            } else {
+                launch_wait::TREE_GRACE
+            };
+            if start.elapsed() >= limit {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(40));
+        }
+    }
+
     fn atspi_conn(&self) -> zbus::Connection {
         self.atspi.connection().clone()
     }
@@ -427,10 +467,20 @@ impl LinuxBackend {
                 self.type_text(text).map_err(fail)
             }
             Effect::Open(target) => {
-                let before = open_windows();
-                launch::open(target)
-                    .map(|id| format!("launched {id}{}", wait_for_window(&before)))
-                    .map_err(|e| (DispatchError::Denied, format!("{e:#}")))
+                let before = launch_wait::Before::now();
+                let apps_before = self.a11y_apps();
+                let id = launch::open(target).map_err(|e| (DispatchError::Denied, format!("{e:#}")))?;
+                // The step ends when the app's window is in front, so the next step (or the next
+                // look at the screen) meets the app, not the desktop it was started from.
+                Ok(
+                    match before.wait(self.events.as_ref(), launch_wait::LAUNCH_WAIT) {
+                        Some(note) => match self.wait_for_tree(&apps_before) {
+                            Some(ms) => format!("launched {id}; {note}, readable {ms} ms later"),
+                            None => format!("launched {id}; {note}"),
+                        },
+                        None => format!("launched {id}"),
+                    },
+                )
             }
             Effect::Switch(target) => switch_to(target)
                 .map(|w| format!("switched to {w}"))
@@ -441,40 +491,6 @@ impl LinuxBackend {
                 .map_err(|e| (DispatchError::Denied, format!("{e:#}"))),
         }
     }
-}
-
-/// How long `open` waits for the app's window. Starting a process is not the app being
-/// ready: without the wait the next read still shows the old screen, and the planner
-/// opens the app a second time or types into the wrong window.
-const OPEN_WAIT: Duration = Duration::from_millis(6000);
-
-/// The compositor's windows and the one in front (Hyprland only; empty elsewhere).
-fn open_windows() -> (Vec<String>, Option<String>) {
-    if !hypr::detected() {
-        return (Vec::new(), None);
-    }
-    (
-        hypr::clients().into_iter().map(|w| w.address).collect(),
-        hypr::active_window().map(|w| w.address),
-    )
-}
-
-/// Waits until a window that was not there `before` shows, or another window comes to the
-/// front (an app that was already running), then lets it draw. Says what happened.
-fn wait_for_window(before: &(Vec<String>, Option<String>)) -> String {
-    if !hypr::detected() {
-        return String::new();
-    }
-    let start = std::time::Instant::now();
-    while start.elapsed() < OPEN_WAIT {
-        std::thread::sleep(Duration::from_millis(100));
-        let (now, front) = open_windows();
-        if now.iter().any(|a| !before.0.contains(a)) || (front.is_some() && front != before.1) {
-            std::thread::sleep(Duration::from_millis(400));
-            return format!("; window after {} ms", start.elapsed().as_millis());
-        }
-    }
-    format!("; no new window within {} ms", OPEN_WAIT.as_millis())
 }
 
 impl Backend for LinuxBackend {
@@ -661,6 +677,25 @@ impl parachute_core::agent::Platform for LinuxBackend {
 
     fn watch_files(&mut self, files: Vec<String>) {
         LinuxBackend::watch_files(self, files)
+    }
+
+    fn can_open(&mut self, name: &str) -> bool {
+        // Only where `open` can wait for the window (Hyprland), and only an app with no
+        // window yet: whether to reuse an open window is the planner's call.
+        if self.dry_run || !hypr::detected() {
+            return false;
+        }
+        let Some(id) = launch::find_exact(name) else {
+            return false;
+        };
+        let (id, name) = (id.to_lowercase(), name.to_lowercase());
+        !hypr::clients().iter().any(|w| {
+            let (class, title) = (w.class.to_lowercase(), w.title.to_lowercase());
+            class == id
+                || class.contains(&name)
+                || id.contains(&class) && !class.is_empty()
+                || title.contains(&name)
+        })
     }
 
     fn drain_log(&mut self) -> Vec<String> {

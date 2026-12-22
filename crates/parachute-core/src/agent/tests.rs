@@ -452,6 +452,114 @@ fn what_the_person_hears_is_a_plain_sentence() {
     assert_eq!(out.user_text(), "Done.");
 }
 
+/// A desktop where "Calculator" is an installed app that is not open yet.
+struct Desk(Phone);
+
+impl Backend for Desk {
+    fn now(&self) -> u64 {
+        self.0.now()
+    }
+    fn refresh(&mut self) {}
+    fn snapshot(&self) -> &Ui {
+        self.0.snapshot()
+    }
+    fn advance(&mut self, until: u64) {
+        self.0.advance(until)
+    }
+    fn dispatch(&mut self, effect: Effect) -> Result<(), crate::DispatchError> {
+        self.0.dispatch(effect)
+    }
+}
+
+impl Platform for Desk {
+    fn platform(&self) -> &'static str {
+        "test"
+    }
+    fn other_windows(&mut self) -> String {
+        String::new()
+    }
+    fn watch_files(&mut self, _: Vec<String>) {}
+    fn drain_log(&mut self) -> Vec<String> {
+        Vec::new()
+    }
+    fn can_open(&mut self, name: &str) -> bool {
+        name.eq_ignore_ascii_case("calculator")
+    }
+}
+
+/// Confirms every final check.
+struct Yes;
+
+impl Decider for Yes {
+    fn name(&self) -> &'static str {
+        "yes"
+    }
+    fn is_done(&mut self, _: &str, _: &str) -> anyhow::Result<decider::Decision> {
+        Ok(decider::Decision {
+            verdict: Verdict::Confirmed,
+            why: String::new(),
+            ms: 0,
+            tokens: 0,
+        })
+    }
+}
+
+fn fast_open(task: &str, fast: bool) -> (Outcome, usize, Vec<String>) {
+    let effects = Rc::new(Cell::new(0));
+    let mut desk = Desk(Phone::new(effects.clone()));
+    let model = Scripted {
+        reply: r#"{"done":"It is open."}"#.into(),
+        later: RefCell::new(Vec::new()),
+        cut: None,
+        effects: effects.clone(),
+        seen: RefCell::new(Vec::new()),
+    };
+    let opts = Options {
+        fast_open: fast,
+        ..Options::default()
+    };
+    let mut lines = Vec::new();
+    let out = run_task(
+        &mut desk,
+        &model,
+        &mut Yes,
+        &mut AllowAll,
+        task,
+        &opts,
+        &mut |l| lines.push(l.to_string()),
+    );
+    (out, effects.get(), lines)
+}
+
+#[test]
+fn a_task_that_only_opens_an_app_needs_no_planner_call() {
+    let (out, effects, lines) = fast_open("Open the calculator.", true);
+    assert_eq!((out.end, out.model_calls, effects), (End::Done, 0, 1));
+    assert_eq!(out.turns[0].note, "Open calculator");
+    // The pill hears about it at once.
+    assert!(
+        lines.iter().any(|l| l == "status: Opening calculator"),
+        "{lines:?}"
+    );
+    // Switched off, or an app the platform does not know: the planner decides, as before.
+    let (out, effects, _) = fast_open("Open the calculator.", false);
+    assert_eq!((out.model_calls, effects), (1, 0));
+    let (out, effects, _) = fast_open("Open the door.", true);
+    assert_eq!((out.model_calls, effects), (1, 0));
+}
+
+#[test]
+fn an_app_opened_ahead_is_in_the_history_of_the_first_planner_call() {
+    let (out, effects, lines) = fast_open("Open the calculator and add 2 and 2.", true);
+    // The app was opened by the runtime, then the planner was asked (and said done).
+    assert_eq!((out.end, out.model_calls, effects), (End::Done, 1, 1));
+    assert!(
+        lines
+            .iter()
+            .any(|l| l == "status: Thinking" || l == "status: Planning the next step")
+    );
+}
+
 #[test]
 fn a_done_that_reads_like_a_step_is_not_kept_but_an_answer_is() {
     // The planner sometimes answers `done` with its next order: nobody is told to do it.
@@ -480,6 +588,63 @@ fn a_done_that_reads_like_a_step_is_not_kept_but_an_answer_is() {
         "{}",
         out.spoken_text()
     );
+}
+
+#[test]
+fn text_typed_by_a_failed_segment_is_not_typed_again_unasked() {
+    // Every turn types "Hello" and then asserts something that is not on screen.
+    let typing = r#"{"note":"type","program":{"version":1,"steps":[{"type":{"window":"w","text":"Hello"}}],"goal":{"exists":{"name":"Nowhere"}}},"finishes_task":true}"#;
+    let effects = Rc::new(Cell::new(0));
+    let mut phone = Phone::new(effects.clone());
+    let model = Scripted {
+        reply: typing.into(),
+        later: RefCell::new(Vec::new()),
+        cut: None,
+        effects: effects.clone(),
+        seen: RefCell::new(Vec::new()),
+    };
+    let opts = Options {
+        max_turns: 2,
+        ..Options::default()
+    };
+    let mut lines = Vec::new();
+    let out = run_task(
+        &mut phone,
+        &model,
+        &mut Offline,
+        &mut AllowAll,
+        "t",
+        &opts,
+        &mut |l| lines.push(l.to_string()),
+    );
+    // Turn 1 typed and failed on its goal; turn 2's identical typing was refused, not run.
+    assert_eq!(effects.get(), 1, "{lines:?}");
+    assert_eq!(out.end, End::OutOfTurns);
+    assert!(lines.iter().any(|l| l.contains("already typed")), "{lines:?}");
+    // Asked a third time, it runs: the planner has been told and insists.
+    let effects = Rc::new(Cell::new(0));
+    let mut phone = Phone::new(effects.clone());
+    let model = Scripted {
+        reply: typing.into(),
+        later: RefCell::new(Vec::new()),
+        cut: None,
+        effects: effects.clone(),
+        seen: RefCell::new(Vec::new()),
+    };
+    let opts = Options {
+        max_turns: 3,
+        ..Options::default()
+    };
+    run_task(
+        &mut phone,
+        &model,
+        &mut Offline,
+        &mut AllowAll,
+        "t",
+        &opts,
+        &mut |_| (),
+    );
+    assert_eq!(effects.get(), 2);
 }
 
 #[test]
