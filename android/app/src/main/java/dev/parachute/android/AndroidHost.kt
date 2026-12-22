@@ -103,7 +103,10 @@ class AndroidHost : Host {
     /** Tells the overlay where the agent is about to act, for the tap mark. */
     private fun actingAt(node: UiNode) {
         val b = node.uncovered ?: node.bounds
-        if (!b.isEmpty) UiBus.publish(UiState.ActingAt(b.left, b.top, b.right, b.bottom))
+        if (b.isEmpty || UiBus.current is UiState.Hidden) return
+        UiBus.publish(UiState.ActingAt(b.left, b.top, b.right, b.bottom))
+        // The mark lands just before the input, so the eye is already there when the screen reacts.
+        runCatching { Thread.sleep(MARK_LEAD_MS) }
     }
 
     private fun node(a: JSONObject): UiNode {
@@ -164,6 +167,9 @@ class AndroidHost : Host {
 
     companion object {
         private const val MAX_TEXT = 400
+
+        /** How long a tap mark shows before the input it announces. */
+        private const val MARK_LEAD_MS = 80L
 
         /** One dispatcher for the whole process, so both transports share node handles. */
         val shared: AndroidHost by lazy { AndroidHost() }

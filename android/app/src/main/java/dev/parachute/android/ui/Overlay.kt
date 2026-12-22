@@ -178,6 +178,7 @@ object Overlay : UiBus.StateListener, OverlayHooks, Aura.Host {
         } else {
             move(existing, b)
         }
+        touch?.contentDescription = p.describe()
     }
 
     private fun setTouchable(on: Boolean) {
@@ -215,7 +216,7 @@ object Overlay : UiBus.StateListener, OverlayHooks, Aura.Host {
     override suspend fun <T> passThrough(starts: List<Pair<Int, Int>>, block: suspend () -> T): T {
         val under = withContext(Dispatchers.Main.immediate) {
             val hit = touch != null && starts.any { (x, y) -> touchBounds.contains(x, y) }
-            if (hit) setTouchable(false)
+            if (hit) { setTouchable(false); if (!hiddenForShot) pill?.alpha = 0.4f }
             hit
         }
         if (!under) return block()
@@ -223,7 +224,7 @@ object Overlay : UiBus.StateListener, OverlayHooks, Aura.Host {
         try {
             return block()
         } finally {
-            withContext(Dispatchers.Main.immediate) { setTouchable(true) }
+            withContext(Dispatchers.Main.immediate) { setTouchable(true); if (!hiddenForShot) pill?.alpha = 1f }
         }
     }
 
@@ -255,6 +256,8 @@ object Overlay : UiBus.StateListener, OverlayHooks, Aura.Host {
     @SuppressLint("ViewConstructor")
     private class TouchView(context: Context, private val pill: PillView) : View(context) {
         private var down: PillView.Hit? = null
+        private var downY = 0f
+        private var swiped = false
         private val longPress = Runnable {
             if (down != null) {
                 down = null
@@ -270,12 +273,23 @@ object Overlay : UiBus.StateListener, OverlayHooks, Aura.Host {
         override fun onTouchEvent(e: MotionEvent): Boolean {
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    down = pill.hitAt(e.x, e.y)
+                    downY = e.y
+                    swiped = false
+                    down = pill.hitAt(e.x, e.y)?.takeIf { pill.accepts(it) }
                     pill.setPressed(down?.id ?: -1)
                     removeCallbacks(longPress)
                     postDelayed(longPress, 550)
                 }
-                MotionEvent.ACTION_MOVE -> if (down != null && pill.hitAt(e.x, e.y)?.id != down?.id) cancel()
+                MotionEvent.ACTION_MOVE -> {
+                    if (!swiped && downY - e.y > 20 * resources.displayMetrics.density) {
+                        // A swipe up puts the pill away.
+                        swiped = true
+                        cancel()
+                        UiBus.act(UiAction.Dismiss)
+                    } else if (down != null && pill.hitAt(e.x, e.y)?.id != down?.id) {
+                        cancel()
+                    }
+                }
                 MotionEvent.ACTION_UP -> {
                     val hit = down
                     cancel()

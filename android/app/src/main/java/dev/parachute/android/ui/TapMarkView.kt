@@ -8,8 +8,9 @@ import android.os.SystemClock
 import android.view.View
 
 /**
- * Shows where the agent acts: the target's outline lights up and a ring opens from its middle, like a canopy
- * opening. Each mark lives [LIFE_MS]. A white under-stroke keeps it readable on any background.
+ * Shows where the agent acts (design/spec.md section 4): a dot lands on the spot, two rings open from it like a
+ * canopy seen from above, and the target gets an outline. An under-stroke in the body colour keeps it readable
+ * on any background. Each mark lives [LIFE_MS].
  *
  * The view sits in a small window of its own that [Overlay] puts round the live marks and removes when the last
  * one has faded ([onIdle]); marks are given in screen pixels and [originX], [originY] say where the window is.
@@ -19,7 +20,7 @@ internal class TapMarkView(context: Context) : View(context) {
     var onIdle: (() -> Unit)? = null
 
     /** How far a mark draws beyond its target, in pixels. */
-    val reach: Int get() = (64 * dp).toInt()
+    val reach: Int get() = (40 * dp).toInt()
 
     /** The targets of the marks that are still showing. */
     fun live(): List<RectF> = marks.map { it.rect }
@@ -46,48 +47,63 @@ internal class TapMarkView(context: Context) : View(context) {
         if (marks.isEmpty()) { onIdle?.invoke(); return }
         canvas.translate(-originX.toFloat(), -originY.toFloat())
         val still = Palette.reduceMotion(context)
+        val ink = palette.smoke[0]
+        val edge = Palette.withAlpha(palette.surface, 1f)
         for (m in marks) {
-            val p = ((now - m.at) / LIFE_MS.toFloat()).coerceIn(0f, 1f)
-            val out = 1f - (1f - p) * (1f - p) * (1f - p)
-            val fade = (1f - p) * (1f - p)
+            val age = (now - m.at).toFloat()
             val cx = m.rect.centerX(); val cy = m.rect.centerY()
-            val c1 = palette.smoke[0]; val c2 = palette.smoke[1]
 
-            // The target's outline: pops slightly outwards and fades.
-            val grow = (if (still) 4f else 3f + 7f * out) * dp
-            box.set(m.rect); box.inset(-grow, -grow)
-            val r = minOf(minOf(box.width(), box.height()) / 2f, 18 * dp)
-            paint.style = Paint.Style.FILL
-            paint.color = Palette.withAlpha(c1, 0.16f * fade)
-            canvas.drawRoundRect(box, r, r, paint)
+            // The target's outline: in from slightly smaller, holds, out by the end.
+            val into = (age / 120f).coerceIn(0f, 1f)
+            val out = ((LIFE_MS - age) / 200f).coerceIn(0f, 1f)
+            val oa = into * out
+            box.set(m.rect); box.inset(-6 * dp, -6 * dp)
+            if (!still) { val k = 0.96f + 0.04f * into; box.inset(box.width() * (1f - k) / 2f, box.height() * (1f - k) / 2f) }
+            val r = minOf(minOf(box.width(), box.height()) / 2f, 10 * dp)
             paint.style = Paint.Style.STROKE
-            paint.strokeWidth = 4.5f * dp
-            paint.color = Palette.withAlpha(0xFFFFFFFF.toInt(), 0.75f * fade)
+            paint.strokeWidth = 5f * dp
+            paint.color = Palette.withAlpha(edge, 0.85f * oa)
             canvas.drawRoundRect(box, r, r, paint)
-            paint.strokeWidth = 2.5f * dp
-            paint.color = Palette.withAlpha(c1, fade)
+            paint.strokeWidth = 2f * dp
+            paint.color = Palette.withAlpha(ink, oa)
             canvas.drawRoundRect(box, r, r, paint)
 
-            if (still) continue
-            // The ring from the touch point, and the touch point itself.
-            val ring = (10f + 46f * out) * dp
-            paint.strokeWidth = (5f - 3f * out) * dp
-            paint.color = Palette.withAlpha(0xFFFFFFFF.toInt(), 0.6f * fade)
-            canvas.drawCircle(cx, cy, ring, paint)
-            paint.strokeWidth = (3f - 1.5f * out) * dp
-            paint.color = Palette.withAlpha(c2, 0.95f * fade)
-            canvas.drawCircle(cx, cy, ring, paint)
+            // Two landing rings, the second a moment after the first.
+            if (!still) for (i in 0..1) {
+                val p = ((age - i * RING_GAP_MS) / RING_MS).coerceIn(0f, 1f)
+                if (p <= 0f || p >= 1f) continue
+                val e = 1f - (1f - p) * (1f - p) * (1f - p)
+                val rr = RING_R_DP * dp * (0.3f + 0.7f * e)
+                val fade = (1f - p) * (1f - p * 0.4f)
+                paint.strokeWidth = 12f * dp
+                paint.color = Palette.withAlpha(ink, 0.16f * fade)
+                canvas.drawCircle(cx, cy, rr, paint)
+                paint.strokeWidth = 5f * dp
+                paint.color = Palette.withAlpha(edge, 0.85f * fade)
+                canvas.drawCircle(cx, cy, rr, paint)
+                paint.strokeWidth = 2f * dp
+                paint.color = Palette.withAlpha(ink, fade)
+                canvas.drawCircle(cx, cy, rr, paint)
+            }
+
+            // The dot: presses in before the real input and stays until the rings have gone.
+            val press = if (still) 1f else (age / 80f).coerceIn(0f, 1f)
+            val gone = ((DOT_MS - age) / 150f).coerceIn(0f, 1f)
             paint.style = Paint.Style.FILL
-            paint.color = Palette.withAlpha(0xFFFFFFFF.toInt(), 0.9f * fade)
-            canvas.drawCircle(cx, cy, 7f * dp * (1f - 0.4f * out), paint)
-            paint.color = Palette.withAlpha(c1, fade)
-            canvas.drawCircle(cx, cy, 5f * dp * (1f - 0.4f * out), paint)
+            paint.color = Palette.withAlpha(edge, gone)
+            canvas.drawCircle(cx, cy, 7f * dp * (1.5f - 0.5f * press), paint)
+            paint.color = Palette.withAlpha(ink, gone)
+            canvas.drawCircle(cx, cy, 5f * dp * (1.5f - 0.5f * press), paint)
         }
         postInvalidateOnAnimation()
     }
 
     private companion object {
-        const val LIFE_MS = 750L
+        const val LIFE_MS = 650L
+        const val DOT_MS = 600f
+        const val RING_MS = 550f
+        const val RING_GAP_MS = 90f
+        const val RING_R_DP = 22f
         const val MAX = 6
     }
 }

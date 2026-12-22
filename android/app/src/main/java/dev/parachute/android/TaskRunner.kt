@@ -51,8 +51,11 @@ object TaskRunner {
     @Volatile private var runningId = 0L
     @Volatile private var stopped = false
 
+    /** What the pill says after the user's Stop (the pill draws this one without a warning sign). */
+    private const val STOPPED = "Stopped."
+
     /** How long a risky step waits for the user's answer on the pill. No answer means no. */
-    private const val APPROVAL_MS = 60_000L
+    private const val APPROVAL_MS = 20_000L
 
     /** What the pill shows while the task runs. */
     @Volatile private var title = ""
@@ -215,9 +218,18 @@ object TaskRunner {
         if (UiBus.current !is UiState.Hidden) {
             UiBus.publish(
                 when {
-                    stopped -> UiState.Idle
+                    stopped -> UiState.Done(false, STOPPED)
                     outcome == null -> UiState.Error(summary.take(200))
                     else -> UiState.Done(ok, summary.take(240))
+                }.also { shown ->
+                    // A good result stays long enough to read, then the pill goes back to waiting; a failure stays
+                    // until the user closes it or asks for something else.
+                    val stay = when {
+                        stopped -> 1_500L
+                        shown is UiState.Done && ok -> (4_000L + 40L * summary.take(240).length).coerceAtMost(10_000L)
+                        else -> 0L
+                    }
+                    if (stay > 0) main.postDelayed({ if (UiBus.current === shown) UiBus.publish(UiState.Idle) }, stay)
                 },
             )
         }
