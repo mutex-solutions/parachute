@@ -527,6 +527,8 @@ Streamed steps go through the same wrapper (`Live::run` in `core/agent/segment.r
 | Permanent delete | The chord `Shift+Delete`. |
 | Enter that sends | `Enter` (also with modifiers), or typed text with a line break in it, when the app in front is a chat app: Google Messages, Telegram, WhatsApp, Signal, Slack, Discord, Messenger, Element. |
 | Shell commands | Every `shell` step asks, unless each command on the line is on the read-only list (`ls`, `cat`, `grep`, `find`, `git status`, `cargo build`, …). These always ask: `sudo`, `rm`, `mkfs`, `dd`, `shutdown`, `reboot`, `chmod -R`, `chown -R`, pipes into `sh` or `bash`, `curl`, `wget`, `git push`, `git reset --hard`, `pacman`, `yay`, `npm publish`; a redirect into a file (`>`, `>>`, except to `/dev/null`); command substitution (`$(…)`, backticks); `find` with `-delete` or `-exec`; `env NAME=value command`; `git branch -d`. |
+| Reading secrets | A read-only command still asks when it may print a key: `env`, `ps e`, `$..._KEY` and similar variables, `/proc/*/environ`, and anything in `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.config/parachute`, `.env` files and the like, also through a shell pattern, and `grep -r` over the home folder (`agent/private.rs`). |
+| Sending terminal text | Putting a web address in a field, or pressing Enter on one, asks when the address holds a piece of the agent terminal's output, or a long code while there is such output. The question names the site only. |
 
 The prompt also tells the model never to press Allow or Grant and never to delete, send, buy, post or install unless the task asks. The policy does not rely on that.
 
