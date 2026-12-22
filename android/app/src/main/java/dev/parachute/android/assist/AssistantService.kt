@@ -65,12 +65,12 @@ class AssistantService : Service(), TaskRunner.Listener {
         val (title, text) = when (state) {
             is UiState.Listening -> "Listening" to mic
             is UiState.Heard -> "On it" to state.text
-            is UiState.Plan -> "Here's the plan" to "${state.summary} · Waiting for your answer"
-            is UiState.Approval -> state.action to "Waiting for your answer"
-            is UiState.Working -> state.step.ifBlank { "Working" } to (state.title + if (state.stepsDone > 0) " · step ${state.stepsDone + 1}" else "")
+            is UiState.Plan -> "Asking: shall I go ahead?" to state.summary
+            is UiState.Approval -> "Asking: ${state.action}" to "Waiting for your answer"
+            is UiState.Working -> ("Working" + if (state.step.isBlank()) "" else " · ${state.step}") to (state.title + if (state.stepsDone > 0) " · step ${state.stepsDone + 1}" else "")
             is UiState.Done -> (if (state.ok) "Done" else "Not done") to state.result
             is UiState.Error -> "Something is missing" to state.message
-            else -> "Listening" to mic
+            else -> "Parachute is open" to "Tap the pill, or just talk"
         }
         val approval = (state as? UiState.Approval)?.id
         val key = "$title\n$text"
@@ -100,6 +100,7 @@ class AssistantService : Service(), TaskRunner.Listener {
         when (intent?.action) {
             ACTION_CLOSE -> { dismiss(); return START_NOT_STICKY }
             ACTION_STOP -> { TaskRunner.stop(); return START_NOT_STICKY }
+            ACTION_ALLOW -> { UiBus.act(UiAction.Answer(intent.getLongExtra("id", 0), true)); return START_NOT_STICKY }
             ACTION_DENY -> { UiBus.act(UiAction.Answer(intent.getLongExtra("id", 0), false)); return START_NOT_STICKY }
             ACTION_TASK -> {
                 open(listen = false)
@@ -274,11 +275,8 @@ class AssistantService : Service(), TaskRunner.Listener {
         }
         Speaker.stop()
         if (PlanCheck.pending) {
-            when (PlanCheck.spoken(text)) {
-                true -> PlanCheck.answer(true)
-                false -> PlanCheck.answer(false)
-                null -> listenLater(200) // Neither yes nor no: ask again by listening on; the plan stays on the pill.
-            }
+            // "Yes", "no", or a change in the user's words: the core reads it (and plans again after a change).
+            PlanCheck.said(text)
             return
         }
         UiBus.publish(UiState.Heard(text))
@@ -335,7 +333,7 @@ class AssistantService : Service(), TaskRunner.Listener {
                 voice.listening && !quiet() -> { voice.stop() }
                 else -> { Speaker.stop(); listen() }
             }
-            UiAction.Stop -> TaskRunner.stop()
+            UiAction.Stop -> { PlanCheck.answer(false); TaskRunner.stop() }
             UiAction.Dismiss -> dismiss()
             UiAction.OpenSettings -> startActivity(Intent(this, SettingsActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             is UiAction.PlanAnswer -> PlanCheck.answer(action.go)
@@ -365,6 +363,7 @@ class AssistantService : Service(), TaskRunner.Listener {
         const val ACTION_CLOSE = "dev.parachute.android.assist.CLOSE"
         const val ACTION_STOP = "dev.parachute.android.assist.STOP"
         /** Refuses the open question (the "id" extra is the approval's id). */
+        const val ACTION_ALLOW = "dev.parachute.android.assist.ALLOW"
         const val ACTION_DENY = "dev.parachute.android.assist.DENY"
         const val ACTION_TASK = "dev.parachute.android.assist.TASK"
         const val EXTRA_SOURCE = "source"
@@ -429,8 +428,8 @@ class AssistantService : Service(), TaskRunner.Listener {
         )
 
         /**
-         * Quiet and ongoing; a tap opens the app. Actions follow the state: working = Stop, Show; a question =
-         * Show, Don't do it; otherwise Close, Show.
+         * Quiet and ongoing; a tap opens the app. Actions follow the state: working = Stop; a question =
+         * Do it, Don't; otherwise Close.
          */
         private fun notification(c: Context, title: String, text: String, working: Boolean, approval: Long?): Notification {
             val open = PendingIntent.getActivity(c, 10, Intent(c, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
@@ -442,9 +441,9 @@ class AssistantService : Service(), TaskRunner.Listener {
                 .setOngoing(true).setOnlyAlertOnce(true).setContentIntent(open)
             fun action(label: String, intent: PendingIntent) = b.addAction(Notification.Action.Builder(null, label, intent).build())
             when {
-                approval != null -> { action("Show", open); action("Don't do it", service(13, ACTION_DENY, approval)) }
-                working -> { action("Stop", service(12, ACTION_STOP)); action("Show", open) }
-                else -> { action("Close", service(11, ACTION_CLOSE)); action("Show", open) }
+                approval != null -> { action("Do it", service(14, ACTION_ALLOW, approval)); action("Don't", service(13, ACTION_DENY, approval)) }
+                working -> action("Stop", service(12, ACTION_STOP))
+                else -> action("Close", service(11, ACTION_CLOSE))
             }
             return b.build()
         }

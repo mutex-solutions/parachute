@@ -494,6 +494,8 @@ pub(crate) mod tests {
         pub(crate) calls: Vec<String>,
         /// What the user answers when asked about a risky step.
         pub(crate) approve: bool,
+        /// What the app answers to a plan (host method `plan`); `None` is an empty answer.
+        pub(crate) plan: Option<Value>,
     }
 
     #[derive(Clone, Default)]
@@ -507,6 +509,7 @@ pub(crate) mod tests {
             }
             let fresh = |p: &Phone| args["gen"].as_u64() == Some(p.generation);
             match method {
+                "plan" => Ok(p.plan.clone().unwrap_or_else(|| json!({}))),
                 "apps" => Ok(json!({"apps": [
                     {"package": "com.android.settings", "label": "Settings"},
                     {"package": "com.google.android.dialer", "label": "Phone"},

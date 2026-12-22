@@ -6,6 +6,7 @@ import android.os.Build
 import android.os.Bundle
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.view.View
 import android.widget.TextView
 import dev.parachute.android.app.Kit
 import dev.parachute.android.app.Kit.dp
@@ -27,6 +28,8 @@ class SettingsActivity : Activity() {
     /** Text fields of this page, by the setting they hold. */
     private val fields = HashMap<String, EditText>()
     private var status: TextView? = null
+    private var statusRow: View? = null
+    private var statusIcon: android.widget.ImageView? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -66,7 +69,7 @@ class SettingsActivity : Activity() {
         root = Kit.screen(this, "Settings")
         val speaks = if (s.speak) "speaks replies" else "silent replies"
         section("Agent") {
-            addView(Kit.navRow(context, R.drawable.ic_l_model, "Model", if (s.ready) "${s.model} · key is set" else "Not set yet") { open("model") })
+            addView(Kit.navRow(context, R.drawable.ic_l_model, "Model", if (s.ready) "${s.model} · ${if (s.api == "openai") "OpenAI-compatible" else "Anthropic"}" else "Not set yet") { open("model") })
             addView(Kit.navRow(context, R.drawable.ic_l_shield, "Checker and safety", if (s.jevKey.isNotEmpty()) "Jev checks the result first" else "The model checks its own result") { open("checker") })
             addView(Kit.switchRow(context, "Check the plan with me first", "Show a short plan and wait for “start”", s.planCheck, R.drawable.ic_l_lock) { s = s.copy(planCheck = it) })
         }
@@ -98,8 +101,17 @@ class SettingsActivity : Activity() {
             background = Kit.pressable(context, Kit.col(context, R.color.primary_container), 20)
             setTextColor(Kit.col(context, R.color.on_primary_container))
         }, Kit.lp(Kit.WRAP, Kit.WRAP, top = dp(this, 16)))
-        status = Kit.text(this, "", 14f, R.color.ok).apply { setTextIsSelectable(true) }
-        root.addView(status, Kit.lp(top = dp(this, 8), start = dp(this, 4)))
+        // The result row: green "Works · 0.8 s", or red with the plain reason and what to do.
+        statusIcon = Kit.icon(this, R.drawable.ic_l_ok, R.color.ok, 20)
+        status = Kit.text(this, "", 14f, R.color.on_surface)
+        statusRow = Kit.row(this) {
+            visibility = View.GONE
+            minimumHeight = dp(context, 48)
+            setPadding(dp(context, 14), dp(context, 10), dp(context, 14), dp(context, 10))
+            addView(statusIcon, Kit.lp(dp(context, 20), dp(context, 20)))
+            addView(status, Kit.lp(0, Kit.WRAP, 1f, start = dp(context, 12)))
+        }
+        root.addView(statusRow, Kit.lp(top = dp(this, 12)))
         root.addView(Kit.group(this) {
             addView(Kit.switchRow(context, "Check the plan with me first", "Show a short plan and wait for “start”", s.planCheck, R.drawable.ic_l_lock) { s = s.copy(planCheck = it) })
         }, Kit.lp(top = dp(this, 12)))
@@ -221,15 +233,18 @@ class SettingsActivity : Activity() {
     private fun test() {
         val now = save()
         val line = status ?: return
-        line.setTextColor(Kit.col(this, R.color.on_surface))
-        if (!now.ready) { line.text = "Enter the key and the model first."; return }
-        line.text = "Asking ${now.model}…"
+        fun show(text: String, tone: Int, icon: Int) {
+            line.text = text
+            statusRow?.visibility = View.VISIBLE
+            statusRow?.background = Kit.round(Kit.alpha(Kit.col(this, tone), 0.14f), dp(this, 16).toFloat())
+            statusIcon?.setImageResource(icon)
+            statusIcon?.imageTintList = android.content.res.ColorStateList.valueOf(Kit.col(this, tone))
+        }
+        if (!now.ready) { show("Enter the key and the model first.", R.color.warn, R.drawable.ic_l_alert); return }
+        show("Asking ${now.model}…", R.color.on_surface_variant, R.drawable.ic_l_pulse)
         thread {
             val text = ModelTest.run(now)
-            runOnUiThread {
-                line.setTextColor(Kit.col(this, if (text.startsWith("Works")) R.color.ok else R.color.bad))
-                line.text = (if (text.startsWith("Works")) "✓ " else "") + text
-            }
+            runOnUiThread { if (ModelTest.ok(text)) show(text, R.color.ok, R.drawable.ic_l_ok) else show(text, R.color.bad, R.drawable.ic_l_fail) }
         }
     }
 }

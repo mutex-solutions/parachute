@@ -147,10 +147,10 @@ class OnboardingActivity : Activity() {
         step(R.drawable.ic_l_mic, "Microphone", "So it can hear you, only while the pill is open", micOk(), "Allow") {
             if (!micOk()) requestPermissions(listOfNotNull(Manifest.permission.RECORD_AUDIO, if (Build.VERSION.SDK_INT >= 33) Manifest.permission.POST_NOTIFICATIONS else null).toTypedArray(), 1)
         }
-        step(R.drawable.ic_l_access, "Accessibility", "So it can read and tap the screen", accessOk(), "Allow") {
+        step(R.drawable.ic_l_access, "Accessibility", "So it can read and tap the screen", accessOk(), "Open settings") {
             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
         }
-        if (!accessOk()) steps.addView(Kit.text(this, "In the list, open “Parachute” and turn it on. If the switch is greyed out (the app was installed from a file): App info → ⋮ → Allow restricted settings.", 12.5f, R.color.on_surface_variant), Kit.lp(start = dp(this, 66), end = dp(this, 16), bottom = dp(this, 8)))
+        if (!accessOk()) steps.addView(Kit.soft(this, "Open “Parachute” in the list and turn it on. Greyed out? App info → ⋮ → Allow restricted settings.").apply { maxLines = 2 }, Kit.lp(start = dp(this, 16), end = dp(this, 16), bottom = dp(this, 12)))
         step(R.drawable.ic_l_model, "Model", "Your own key, called straight from this phone", modelOk(), if (modelOpen) "Close" else "Add") {
             if (modelOpen) saveModel()
             modelOpen = !modelOpen
@@ -198,7 +198,7 @@ class OnboardingActivity : Activity() {
         say("Asking ${s.model}…")
         thread {
             val text = ModelTest.run(s)
-            runOnUiThread { say(text); if (text.startsWith("Works")) show() }
+            runOnUiThread { say(text); if (ModelTest.ok(text)) show() }
         }
     }
 
@@ -227,9 +227,27 @@ object ModelTest {
         val request = JSONObject().put("op", "test_model").put("settings", s.forCore())
         val reply = runCatching { JSONObject(Core.nativeRun(AndroidHost.shared, request.toString())) }.getOrNull()
         return when {
-            reply == null -> "The core failed."
-            reply.optBoolean("ok") -> "Works: ${s.model} answered in ${reply.optLong("ms")} ms."
-            else -> "Failed: ${reply.optString("error")}"
+            reply == null -> "The app's engine did not answer. Reinstall the app."
+            reply.optBoolean("ok") -> "Works · %.1f s".format(java.util.Locale.US, reply.optLong("ms") / 1000.0)
+            else -> why(reply.optString("error"))
+        }
+    }
+
+    /** True for the line [run] returns when the model answered. */
+    fun ok(line: String) = line.startsWith("Works")
+
+    /** A provider's error as one plain sentence and what to do about it. */
+    fun why(error: String): String {
+        val e = error.lowercase()
+        fun has(vararg words: String) = words.any { it in e }
+        return when {
+            has("401", "403", "unauthorized", "authentication", "invalid api key", "invalid x-api-key", "permission") -> "The key was refused. Check the key."
+            has("404", "not_found", "model not found", "does not exist", "unknown model") -> "The provider does not know this model. Check the model name."
+            has("429", "rate limit", "quota", "credit", "billing") -> "The provider refused: too many requests or no credit. Check your plan."
+            has("cleartext", "http://") -> "Plain http:// works only for a host on your own network. Use https://."
+            has("timed out", "timeout", "dns", "resolve", "connect", "unreachable", "refused", "network") -> "Could not reach the provider. Check the base URL and the connection."
+            has("500", "502", "503", "529", "overloaded") -> "The provider has a problem right now. Try again in a minute."
+            else -> "It did not work: " + error.take(140)
         }
     }
 }

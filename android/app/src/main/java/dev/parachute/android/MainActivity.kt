@@ -126,7 +126,9 @@ class MainActivity : Activity(), TaskRunner.Listener {
         aurora = Aurora(this).apply { intensity = 0.95f }
         heroButton = ImageView(this).apply {
             setImageResource(R.drawable.ic_parachute)
-            imageTintList = android.content.res.ColorStateList.valueOf(Kit.col(context, R.color.on_surface))
+            // The same in both themes: a 56 dp circle in the primary colour, the canopy in on-primary.
+            imageTintList = android.content.res.ColorStateList.valueOf(Kit.col(context, R.color.on_primary))
+            background = Kit.round(Kit.col(context, R.color.primary), dp(context, 28).toFloat())
         }
         val orb = FrameLayout(this).apply {
             background = Kit.round(Kit.col(context, R.color.surface), dp(context, 66).toFloat())
@@ -239,7 +241,7 @@ class MainActivity : Activity(), TaskRunner.Listener {
         heroSub.text = sub
         heroSub.visibility = if (sub.isEmpty()) View.GONE else View.VISIBLE
         heroButton.setImageResource(icon)
-        val p = dp(this, if (icon == R.drawable.ic_stop) 8 else 0)
+        val p = dp(this, if (icon == R.drawable.ic_stop) 16 else 12)
         heroButton.setPadding(p, p, p, p)
         heroOrb.contentDescription = if (icon == R.drawable.ic_stop) "Stop" else "Talk to Parachute"
         aurora.level = level
@@ -263,7 +265,8 @@ class MainActivity : Activity(), TaskRunner.Listener {
         val tone = if (allSet) R.color.ok else R.color.warn
         statusLine.text = if (allSet) "Ready · microphone, accessibility and model are set"
         else missing.first() + (if (missing.size > 1) " · ${missing.size - 1} more" else "") + ". Tap to fix."
-        statusLine.setTextColor(Kit.col(this, tone))
+        // Green only on the mark; the words stay in the text colour (a warning keeps its colour, it is a call to act).
+        statusLine.setTextColor(Kit.col(this, if (allSet) R.color.on_surface else tone))
         statusIcon.setImageResource(if (allSet) R.drawable.ic_l_ok else R.drawable.ic_l_alert)
         statusIcon.imageTintList = android.content.res.ColorStateList.valueOf(Kit.col(this, tone))
         showState(UiBus.current)
