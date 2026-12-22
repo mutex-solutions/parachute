@@ -8,6 +8,7 @@ mod meter;
 mod paint;
 mod rows;
 mod selftest;
+mod setup;
 
 use crate::{css, form};
 use adw::prelude::*;
@@ -52,6 +53,8 @@ pub struct Ctx {
     goto: RefCell<Option<Goto>>,
     /// The command line on the Self-test page.
     ran: RefCell<Option<gtk::Label>>,
+    /// Where the keyboard starts, if a page asked for it while it was built.
+    start: RefCell<Option<gtk::Widget>>,
 }
 
 impl Ctx {
@@ -63,6 +66,16 @@ impl Ctx {
     /// Store a value and save. An empty value removes the key. Returns false (and says
     /// why in a toast) when the value does not fit.
     pub fn set(&self, path: &str, value: &str) -> bool {
+        let changed = self.cfg.borrow().file_value(path).as_deref().unwrap_or("") != value.trim();
+        let ok = self.store(path, value);
+        if ok && changed && !self.loading.get() {
+            self.toast("Saved");
+        }
+        ok
+    }
+
+    /// `set` without the word "Saved", for a page that says so itself.
+    pub fn store(&self, path: &str, value: &str) -> bool {
         if self.loading.get() {
             return true;
         }
@@ -81,7 +94,6 @@ impl Ctx {
         match result {
             Ok(()) => {
                 self.seen.set(parachute_config::stamp(&self.cfg.borrow().paths));
-                self.toast("Saved");
                 if path.starts_with("look.") {
                     self.retheme();
                 }
@@ -123,6 +135,16 @@ impl Ctx {
     /// Register a widget that paints with theme colours.
     pub fn paints(&self, area: &gtk::DrawingArea) {
         self.painted.borrow_mut().push(area.clone());
+    }
+
+    /// True when the keyboard is in the field a page asked to start in.
+    fn in_start_field(&self) -> bool {
+        let start = self.start.borrow();
+        let Some(field) = start.as_ref() else { return false };
+        field
+            .root()
+            .and_then(|r| r.focus())
+            .is_some_and(|f| f == *field || f.is_ancestor(field))
     }
 
     /// Open the page with this id.
@@ -325,6 +347,7 @@ fn build(
         autorun: Cell::new(autorun),
         goto: RefCell::new(None),
         ran: RefCell::new(None),
+        start: RefCell::new(None),
     });
     ctx.retheme();
 
@@ -456,7 +479,7 @@ fn build(
         .application(app)
         .title("Parachute Settings")
         .default_width(940)
-        .default_height(690)
+        .default_height(760)
         .width_request(620)
         .height_request(480)
         .content(&toasts)
@@ -476,18 +499,30 @@ fn build(
     // the next one: keep the page that is open.
     let keep = {
         let (nav, hold, ctx) = (nav.clone(), hold.clone(), Rc::downgrade(&ctx));
-        let stack = stack.clone();
+        let (stack, window) = (stack.clone(), window.downgrade());
         move |_: &adw::Breakpoint| {
             if hold.replace(true) {
                 return;
             }
             let (nav, hold, ctx, stack) = (nav.clone(), hold.clone(), ctx.clone(), stack.clone());
+            // Someone typing in the page stays there.
+            let field = window
+                .upgrade()
+                .and_then(|w| gtk::prelude::GtkWindowExt::focus(&w))
+                .filter(|f| f.is_ancestor(&stack));
             glib::timeout_add_local_once(std::time::Duration::from_millis(120), move || {
                 if let (Some(ctx), Some(page)) = (ctx.upgrade(), stack.visible_child_name()) {
                     ctx.open_page(&page);
                 }
                 hold.set(false);
-                if let Some(row) = nav.selected_row() {
+                let started = ctx.upgrade().is_some_and(|ctx| ctx.in_start_field());
+                if let Some(field) = field {
+                    if !field.has_focus() {
+                        field.grab_focus();
+                    }
+                } else if started {
+                    // A window that opens narrow: the page has just put the keyboard there.
+                } else if let Some(row) = nav.selected_row() {
                     row.grab_focus();
                 }
             });
@@ -506,17 +541,21 @@ fn build(
         });
     }
     window.add_action(&goto);
-    // The keyboard starts on the list of pages, not in the page's first field (which
-    // would open with its text selected).
+    // The keyboard starts in the field a page asked for (the empty key on Setup), or else
+    // on the list of pages: not in the page's first field, whose text would be selected.
     {
-        let nav = nav.clone();
+        let (nav, ctx) = (nav.clone(), Rc::downgrade(&ctx));
         window.connect_map(move |window| {
-            let (nav, window) = (nav.clone(), window.clone());
+            let (nav, ctx, window) = (nav.clone(), ctx.clone(), window.clone());
             // After GTK has picked its own first focus (a moment after the window shows).
             glib::timeout_add_local_once(std::time::Duration::from_millis(200), move || {
                 let Some(row) = nav.selected_row() else { return };
                 let before = gtk::prelude::GtkWindowExt::focus(&window);
-                row.grab_focus();
+                let wanted = ctx.upgrade().and_then(|ctx| ctx.start.borrow().clone());
+                match wanted.filter(gtk::prelude::WidgetExt::is_mapped) {
+                    Some(field) => field.grab_focus(),
+                    None => row.grab_focus(),
+                };
                 // The field that had the focus keeps no selection behind.
                 let field = before.and_then(|w| w.ancestor(gtk::Editable::static_type()));
                 if let Some(field) = field.and_then(|w| w.downcast::<gtk::Editable>().ok()) {
@@ -562,6 +601,9 @@ fn build(
 
 /// One page: the title, a muted sentence, then flat rows separated by hairlines.
 fn build_page(ctx: &Rc<Ctx>, page: &form::Page) -> gtk::Widget {
+    if page.id == "setup" {
+        return setup::page(ctx);
+    }
     let column = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(18)
@@ -622,7 +664,6 @@ fn build_page(ctx: &Rc<Ctx>, page: &form::Page) -> gtk::Widget {
             list.append(&rows::build(ctx, row));
         }
         match group.extra {
-            Some(form::Extra::ModelTest) => list.append(&extras::model_test(ctx)),
             Some(form::Extra::MicList | form::Extra::MicMeter) => list.append(&meter::row(ctx)),
             Some(form::Extra::Bindings) => boxed.append(&keys::page(ctx)),
             Some(form::Extra::About) => extras::about(ctx, &list),
