@@ -194,7 +194,7 @@ A query `Q` picks nodes. It has `role`, `name`, `value`, `state` and `name_conta
 
 | Step | What the runtime does |
 |---|---|
-| `{"act":{"window":W,"target":Q,"action":A}}` | `A` is `"click"`, `"focus"` or `{"set_value":"text"}`. Needs window `W` in front, exactly one node matching `Q`, and that node enabled. |
+| `{"act":{"window":W,"target":Q,"action":A}}` | `A` is `"click"`, `"long_click"` (press and hold, phones only: selects a row or opens its menu), `"focus"` or `{"set_value":"text"}`. Needs window `W` in front, exactly one node matching `Q`, and that node enabled. When several identical nodes match (two "More options" buttons), `Q` may carry `"nth": N` to pick the N-th, counted from 1 in view order. |
 | `{"key":{"window":W,"chord":"Ctrl+S"}}` | Press one key or chord in window `W`. |
 | `{"type":{"window":W,"text":"hello"}}` | Type text into whatever has focus in window `W`. |
 | `{"open":"Text Editor"}` | Start an app. On Android it also takes a link such as `tel:5551234`. |
@@ -244,7 +244,7 @@ For an effect step (`act`, `key`, `type`, `open`, `switch`, `shell`, `call`) the
 
 1. `backend.refresh()`: read the screen again.
 2. Check the window is the one named. If not: `wrong_window`. If the tree is unavailable: `unknown`.
-3. For `act`: find the nodes matching `Q`. None: `missing`. More than one: `ambiguous`. Not enabled: `disabled`.
+3. For `act`: find the nodes matching `Q`. None: `missing`. More than one: `ambiguous`, unless `Q` has `nth`. Not enabled: `disabled`.
 4. `backend.dispatch(effect)` with that node's id. The platform checks the node again and delivers the action.
 
 There is no cached target and no retry. A success from `dispatch` means the action was sent. It is not proof that the task moved on; only predicates on later reads are.
@@ -339,8 +339,33 @@ A desktop example with two segments (write text, then save through a dialog and 
 | `target_maps` | on | Show the maps of apps the task names. |
 | `prewarm` | on | Open connections when the run starts. |
 | `early_check` | on | Ask the fast checker after a segment, while the next one is planned. |
+| `fast_open` | on | Open the app a task starts by naming before the first model call (`core/agent/fastpath.rs`). |
 
-On the command line the last four are turned off with `PARACHUTE_STREAM=0`, `PARACHUTE_TARGET_MAPS=0`, `PARACHUTE_PREWARM=0` and `PARACHUTE_EARLY_CHECK=0` (`run_agent` in `crates/parachute/src/main.rs`).
+On the command line the last five are turned off with `PARACHUTE_STREAM=0`, `PARACHUTE_TARGET_MAPS=0`, `PARACHUTE_PREWARM=0`, `PARACHUTE_EARLY_CHECK=0` and `PARACHUTE_FAST_OPEN=0` (`run_agent` in `crates/parachute/src/main.rs`).
+
+#### The fast path for "Open X"
+
+`fastpath::opening` reads a task that starts with an opening verb ("open", "launch", "start"), an optional article and a name of up to three words. The platform's `can_open` must confirm the name as exactly one installed app that has no window yet (Linux: exact desktop-entry id or name, Hyprland only; Android: exact label or package). Then the runtime runs `{"open": X}` itself, through the same policy and runtime as any step, and records it as `turn 0` in the history, so the first view the planner gets is the app.
+
+- If opening is the whole task ("Open the calculator."), the done-checker is asked at once; a confirmed check ends the run with no planner call.
+- If the task goes on and the app's TARGET APP MAP offers a link that opens it at the right place (`tel:`, `smsto:`, `https://`), the fast path stays out: one reply opens the link and is done, and opening the app's first screen ahead of it would only add a second launch to wait for.
+
+#### Live progress lines
+
+The `log` callback of `run_task` carries, besides the per-segment lines, lines meant for a viewer the moment something starts:
+
+| Line | When | The pill shows |
+|---|---|---|
+| `status: Thinking` / `status: Planning the next step` | a planner call starts | that text |
+| `plan N: <note>` | the note has arrived in the streamed reply (about the time of the first text) | the segment's title, seconds before the reply is complete |
+| `status: Opening Files`, `status: Waiting for Pictures`, `status: Typing`, ... | a step starts (`segment::status_of`) | that text |
+| `status: Checking the result` | the final check starts | "Checking the result" |
+
+`UiEvent::from_progress` turns them into `Doing`, `Step` and `Checking` events for the Omarchy pill, which counts the seconds of any wait over one second; the Android app reads the same lines in `TaskRunner.follow`.
+
+#### Text that was typed is not typed twice
+
+Keys cannot be taken back, and a `type` step has no node the runtime could read back. When a segment's `type` step was delivered and the segment then failed (usually on a goal the planner guessed), the history says `GOAL FAILED, but every step ran and was delivered`, and the next reply is refused once if it types the same text again, with the reason. If the planner sends it a second time, it runs (`Live::retyped` in `core/agent/segment.rs`).
 
 ### 4.2 The prompt
 

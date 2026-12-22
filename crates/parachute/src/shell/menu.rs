@@ -68,8 +68,7 @@ fn pick() -> Result<Option<Action>> {
     );
     let hint = |a: Action| match a {
         Action::Talk => toggle.as_str(),
-        Action::Stop if busy => "Esc",
-        Action::Stop => "nothing is running",
+        Action::Stop => "Esc",
         _ => "",
     };
     if on_path("omarchy-menu-select") {
@@ -86,10 +85,9 @@ fn pick() -> Result<Option<Action>> {
         let open = super::state::ask_pill().is_some();
         // While it works, Stop is the first row: the menu opens with its first row
         // selected, so Enter stops. (The menu has no way to preselect or dim a row.)
-        let mut rows: Vec<_> = ROWS.iter().collect();
-        if busy {
-            rows.sort_by_key(|r| r.2 != Action::Stop);
-        }
+        // With nothing running there is nothing to stop: the row is left out.
+        let mut rows: Vec<_> = ROWS.iter().filter(|r| busy || r.2 != Action::Stop).collect();
+        rows.sort_by_key(|r| r.2 != Action::Stop);
         for (glyph, label, action) in rows {
             let label = match action {
                 Action::Talk if open => CLOSE_LABEL,

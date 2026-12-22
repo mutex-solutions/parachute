@@ -119,6 +119,9 @@ pub struct Model {
     pub step_title: String,
     pub actions: u32,
     pub checking: bool,
+    /// What the agent says it is doing right now (a model call, a wait), and since when.
+    pub status: String,
+    pub status_at: f64,
     pub stopping: bool,
     pub work_started: f64,
     /// When the agent last showed progress (a step, an action, a check).
@@ -162,6 +165,8 @@ impl Model {
             step_title: String::new(),
             actions: 0,
             checking: false,
+            status: String::new(),
+            status_at: 0.0,
             stopping: false,
             work_started: 0.0,
             progress_at: 0.0,
@@ -332,6 +337,8 @@ impl Model {
                 if !spoken {
                     self.fit = task.clone();
                 }
+                self.status.clear();
+                self.status_at = now;
                 self.step_index = 0;
                 self.step_title.clear();
                 self.actions = 0;
@@ -351,6 +358,10 @@ impl Model {
             UiEvent::Step { index, title } => {
                 self.step_index = *index;
                 self.progress_at = now;
+                // The plan for a segment arrives while "Planning the next step" is on show.
+                if self.status.starts_with("Planning") || self.status.starts_with("Thinking") {
+                    self.status.clear();
+                }
                 self.step_title = title.clone();
                 self.checking = false;
                 if !matches!(self.phase, Phase::Working | Phase::Approval)
@@ -370,8 +381,16 @@ impl Model {
                     });
                 }
             }
+            UiEvent::Doing { text } => {
+                self.status = text.clone();
+                self.status_at = now;
+                self.progress_at = now;
+                self.checking = false;
+            }
             UiEvent::Checking => {
                 self.checking = true;
+                self.status.clear();
+                self.status_at = now;
                 self.progress_at = now;
             }
             UiEvent::Approval { id, what, timeout_ms } => {

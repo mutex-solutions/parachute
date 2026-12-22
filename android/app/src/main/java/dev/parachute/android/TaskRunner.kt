@@ -8,6 +8,7 @@ import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
 import dev.parachute.android.ui.UiAction
+import dev.parachute.android.app.Problems
 import dev.parachute.android.ui.UiBus
 import dev.parachute.android.ui.UiState
 import java.io.File
@@ -115,7 +116,9 @@ object TaskRunner {
         val t = line.trim()
         when {
             // The model's own sentence for its segment is an order to itself: never shown, never said.
-            t.startsWith("segment ") -> return
+            t.startsWith("segment ") || t.startsWith("plan ") -> return
+            // Live lines: what the core is doing this moment (a model call, a step, a wait), before it is done.
+            t.startsWith("status: ") -> step = t.removePrefix("status: ").trim()
             t.startsWith("-> ") -> if (t.contains("FAILED")) step = "Trying another way" else return
             t.startsWith("check") -> step = "Checking the result"
             line.startsWith("  ") && t.contains(" ok") -> { stepsDone += 1; phrase(t.substringBefore(" ok"))?.let { step = it } }
@@ -193,9 +196,10 @@ object TaskRunner {
         val settings = SettingsStore(app).load()
         val problem = when {
             task.isBlank() -> "Say or type a task first."
-            !settings.ready -> "Enter the model's API key and model name in Settings first."
-            com.phoneuse.service.PhoneUseAccessibilityService.instance == null ->
-                "Turn on Parachute's accessibility service first."
+            !settings.ready -> Problems.noKey.line
+            com.phoneuse.service.PhoneUseAccessibilityService.instance == null -> Problems.accessOff.line
+            // Said at once, not after the model call has timed out.
+            !Problems.online(app) -> Problems.noNetwork.line
             else -> null
         }
         wireUi()
@@ -255,11 +259,18 @@ object TaskRunner {
         // `spoken_text`): an answer or "Done.", never the planner's note for a step.
         val summary = outcome?.optString("summary").orEmpty()
         val error = reply.optString("error").ifBlank { "the core gave no result" }
+        val raw = summary.ifBlank { error }
+        // The engine's or the provider's error ("model call failed: HTTP 401: {…}") becomes one plain sentence with
+        // what to do ([Problems]): more exact than the core's general line, and it names the place to fix it.
+        val problem = if (!stopped && (outcome == null || outcome.optString("end") == "model_error" || (!ok && Problems.technical(raw)))) Problems.of(raw) else null
+        val failed = problem != null
+        // Home says a standing problem until something works again. The model's own "no" to one request is not one.
+        if (problem != null && problem.kind != dev.parachute.android.app.Problem.Kind.MODEL_SAID_NO) Problems.remember(app, raw) else if (outcome != null) Problems.remember(app, null)
         val words = Words.of(reply, stopped)
-        val text = words.shown
-        val spoken = words.spoken
+        val text = problem?.line ?: words.shown
+        val spoken = problem?.let { "I could not finish. ${it.line}" } ?: words.spoken
         line(if (ok) "DONE: $text" else if (stopped) "STOPPED" else "NOT DONE: $text")
-        if (!ok && !stopped && summary.ifBlank { error }.trim() != text) line("why: ${summary.ifBlank { error }}")
+        if (!ok && !stopped && raw.trim() != text) line("why: ${raw.take(300)}")
         AgentService.finish(app, spoken)
         runningId = 0L
         // The pill: unless the user closed it meanwhile, it stays up with the result (Stop goes back to waiting).
@@ -267,7 +278,7 @@ object TaskRunner {
             UiBus.publish(
                 when {
                     stopped -> UiState.Done(false, STOPPED)
-                    outcome == null -> UiState.Error(text.take(200))
+                    failed || outcome == null -> UiState.Error(text.take(200))
                     !ok && refusal != null && outcome.optString("end") == "refused" && summary.contains("did not approve") -> UiState.Done(false, "Not done. $refusal")
                     else -> UiState.Done(ok, text.take(240))
                 }.also { shown ->

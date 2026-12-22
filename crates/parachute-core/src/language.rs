@@ -15,6 +15,10 @@ pub struct Query {
     /// Case-insensitive substring of the name. For waiting on content not seen yet.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name_contains: Option<String>,
+    /// For an action target: which of several identical matches, counted from 1 in view
+    /// order. Without it an action needs exactly one match.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nth: Option<u32>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
@@ -35,6 +39,8 @@ pub enum Predicate {
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
     Click,
+    /// Press and hold (touch screens): selects a list row or opens its context menu.
+    LongClick,
     Focus,
     SetValue(String),
 }
@@ -166,6 +172,9 @@ impl Query {
         {
             nonempty(s)?;
         }
+        if self.nth == Some(0) {
+            return Err("nth counts from 1".into());
+        }
         Ok(())
     }
 }
@@ -183,7 +192,10 @@ impl Predicate {
         }
         match self {
             Self::Exists(q) | Self::Focus(q) => q.validate(),
-            Self::Window(s) | Self::File(s) | Self::Output(s) => nonempty(s),
+            // A blank window means "no window is in front" (an empty desktop), so that
+            // `{"not":{"window":""}}` can wait for the first window to appear.
+            Self::Window(_) => Ok(()),
+            Self::File(s) | Self::Output(s) => nonempty(s),
             Self::Not(p) => p.validate(depth + 1),
             Self::All(ps) | Self::Any(ps) => {
                 if !(1..=16).contains(&ps.len()) {

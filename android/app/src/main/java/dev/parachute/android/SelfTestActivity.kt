@@ -62,7 +62,7 @@ class SelfTestActivity : Activity() {
             Check("Screen reading", "Reads the screen through the engine", ::reading),
             Check("Screen control", "Opens Settings, waits for it, goes Home", ::program),
             Check("Ways in", "Assistant gesture and tile", ::waysIn),
-            Check("Model reachable", "Skipped: the self-test uses no AI.") { Mark.SKIP to "Skipped · the self-test uses no AI. Settings → Model has “Test connection”." },
+            Check("AI reachable", "Skipped: the self-test uses no AI.") { Mark.SKIP to "Skipped · the self-test uses no AI. To test your key: Settings → AI model and key → Save and test." },
         )
         val root = Kit.screen(this, "Self-test")
         summary = Kit.soft(this, "Eight checks, about 15 seconds. No AI and no key are used: this tests the phone, the permissions and Parachute's own engine.")
@@ -144,7 +144,7 @@ class SelfTestActivity : Activity() {
                 val passed = marks.count { it == Mark.PASS }
                 val seconds = "%.1f s".format((android.os.SystemClock.uptimeMillis() - began) / 1000.0)
                 summary.text = listOfNotNull(
-                    "$passed of ${marks.size - skipped} passed",
+                    "$passed passed",
                     if (failed > 0) "$failed failed" else null,
                     if (warned > 0) "$warned need${if (warned == 1) "s" else ""} you" else null,
                     if (skipped > 0) "$skipped skipped" else null,

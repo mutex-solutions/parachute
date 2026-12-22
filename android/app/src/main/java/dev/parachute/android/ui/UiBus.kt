@@ -45,6 +45,8 @@ sealed class UiAction {
     object Stop : UiAction()
     object Dismiss : UiAction()
     object OpenSettings : UiAction()
+    /** A tap on a problem: to the place where it is fixed, or one more try. */
+    object Fix : UiAction()
     data class Answer(val approvalId: Long, val allow: Boolean) : UiAction()
     data class PlanAnswer(val go: Boolean) : UiAction()
 }

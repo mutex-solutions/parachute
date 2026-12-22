@@ -137,7 +137,7 @@ impl Backend for Mock {
                     Action::Focus => self.ui.focus = Some(*id),
                     Action::SetValue(s) if node.states.contains("editable") => node.value.clone_from(s),
                     Action::SetValue(_) => return Err(Denied),
-                    Action::Click => (),
+                    Action::Click | Action::LongClick => (),
                 }
             }
             Effect::Key { window, .. } | Effect::Type { window, .. }

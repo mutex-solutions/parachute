@@ -545,6 +545,8 @@ pub(crate) fn run_agent<P: parachute_core::agent::Platform + ?Sized>(
         prewarm: std::env::var("PARACHUTE_PREWARM").map_or(true, |v| v.trim() != "0"),
         // PARACHUTE_EARLY_CHECK=0 waits for the planner to say done.
         early_check: std::env::var("PARACHUTE_EARLY_CHECK").map_or(true, |v| v.trim() != "0"),
+        // PARACHUTE_FAST_OPEN=0 leaves opening the app a task names to the planner.
+        fast_open: std::env::var("PARACHUTE_FAST_OPEN").map_or(true, |v| v.trim() != "0"),
         ..Options::default()
     };
     eprintln!(

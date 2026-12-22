@@ -45,6 +45,9 @@ impl<T: Transport + ?Sized> Transport for Box<T> {
     }
 }
 
+/// How long an `open` that ended on the old app's screen waits for the new app to come to the front.
+const OPEN_WAIT: Duration = Duration::from_millis(if cfg!(test) { 0 } else { 2500 });
+
 /// One line per effect, for the action log.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct Logged {
@@ -60,6 +63,9 @@ pub struct AndroidPlatform<T: Transport> {
     clock: std::cell::Cell<u64>,
     screen: tree::Screen,
     ids: tree::Ids,
+    /// The field text was last put into: Enter goes to it, even when `set_value` left the
+    /// input focus elsewhere (web pages do).
+    last_filled: Option<u64>,
     /// (package, label) of every app with a launcher icon.
     apps: Vec<(String, String)>,
     /// Why the last read failed, if it did.
@@ -104,6 +110,7 @@ impl<T: Transport> AndroidPlatform<T> {
             clock: std::cell::Cell::new(0),
             screen: tree::Screen::default(),
             ids: tree::Ids::default(),
+            last_filled: None,
             apps: Vec::new(),
             read_error: None,
             log: Vec::new(),
@@ -205,6 +212,7 @@ impl<T: Transport> AndroidPlatform<T> {
     fn set_text(&mut self, id: u64, text: &str) -> Result<String, (DispatchError, String)> {
         let (mut args, _) = self.handle_args(id)?;
         args["text"] = json!(text);
+        self.last_filled = Some(id);
         self.act("set_text", args).map(|_| "ACTION_SET_TEXT".to_string())
     }
 
@@ -223,9 +231,16 @@ impl<T: Transport> AndroidPlatform<T> {
             "quicksettings" => self
                 .act("global", global("quick_settings"))
                 .map(|_| "global quick settings".into()),
-            "enter" | "return" => self
-                .act("global", global("enter"))
-                .map(|_| "keyboard action on the focused field".into()),
+            "enter" | "return" => {
+                // Setting a field's text does not always give it the input focus; without it
+                // the keyboard's action key goes nowhere, or to another field.
+                let filled = self.last_filled.filter(|id| self.screen.ui.focus != Some(*id));
+                if let Some((args, _)) = filled.and_then(|id| self.handle_args(id).ok()) {
+                    let _ = self.act("focus", args);
+                }
+                self.act("global", global("enter"))
+                    .map(|_| "keyboard action on the focused field".into())
+            }
             "backspace" => {
                 let id = self.typing_target()?;
                 let mut value = self
@@ -268,7 +283,17 @@ impl<T: Transport> AndroidPlatform<T> {
 
     fn run_effect(&mut self, effect: &Effect) -> Result<String, (DispatchError, String)> {
         let stale = |m: &str| (DispatchError::Stale, m.to_string());
+        let app_before = self.screen.ui.app.clone();
         let mut settle = "action";
+        let enter = matches!(effect, Effect::Key { chord, .. } if matches!(chord.trim().to_ascii_lowercase().as_str(), "enter" | "return"));
+        let typed = matches!(effect, Effect::Type { .. });
+        let long_click = matches!(
+            effect,
+            Effect::Act {
+                action: Action::LongClick,
+                ..
+            }
+        );
         let done = match effect {
             Effect::Act { window, id, action } => {
                 if !self.screen.ui.in_window(window) {
@@ -280,6 +305,14 @@ impl<T: Transport> AndroidPlatform<T> {
                         Some("tap") => "tap (no click action)".to_string(),
                         _ => "ACTION_CLICK".to_string(),
                     }),
+                    Action::LongClick => {
+                        let mut args = args;
+                        args["long"] = json!(true);
+                        self.act("click", args).map(|v| match v["how"].as_str() {
+                            Some("tap") => "long press (no long-click action)".to_string(),
+                            _ => "ACTION_LONG_CLICK".to_string(),
+                        })
+                    }
                     Action::Focus => self.act("focus", args).map(|_| "ACTION_FOCUS".to_string()),
                     Action::SetValue(text) => self.set_text(*id, text),
                 }
@@ -327,10 +360,62 @@ impl<T: Transport> AndroidPlatform<T> {
             Effect::Shell(_) => Err((DispatchError::Denied, "there is no shell on Android".into())),
         }?;
         // Wait until the screen stops changing (the app's IdleWaiter), instead of a fixed sleep.
-        let how = match self.transport.call("settle", json!({"kind": settle})) {
+        let mut how = match self.transport.call("settle", json!({"kind": settle})) {
             Ok(v) => v["how"].as_str().unwrap_or("").to_string(),
             Err(_) => String::new(),
         };
+        if enter && how.starts_with("no_change") {
+            // "ok" here would be a lie the planner builds on: a search that was never sent.
+            return Err((
+                DispatchError::Denied,
+                "Enter changed nothing on screen: this field has no keyboard action. Click the form's own button (Search, Go, Send, OK) instead".into(),
+            ));
+        }
+        if typed && how.starts_with("no_change") {
+            // The field refused the text (full, or not the one meant): do not go on as if typed.
+            return Err((
+                DispatchError::Denied,
+                "typing changed nothing on screen: the focused field did not take the text. Use set_value on the field you mean".into(),
+            ));
+        }
+        if long_click && how.starts_with("no_change") {
+            // Lists built on the selection library ignore a long press that a service injects.
+            return Err((
+                DispatchError::Denied,
+                "the long press changed nothing on screen: this list ignores it. Select the item another way: a menu command (More options, then Select all, then click the items you do not want), or open the item and use its own menu".into(),
+            ));
+        }
+        // An intent can take a moment to bring its app up. Until then the screen is still the
+        // old app's, and the settle wait may end on it ("no change", or "quiet" after the
+        // launcher's own animation). `open` promises the planner the app in front, so when the
+        // app in front must change (another app was asked for, or a link was opened from the
+        // home screen) and has not, wait for it.
+        let must_change = match effect {
+            Effect::Open(t) if is_uri(t) => {
+                how == "no_change" || app_before.as_deref().is_some_and(|a| a.contains("launcher"))
+            }
+            Effect::Open(t) | Effect::Switch(t) => self.find_app(t).ok() != app_before,
+            _ => false,
+        };
+        if must_change {
+            let start = Instant::now();
+            loop {
+                self.refresh();
+                if self.screen.ui.app != app_before {
+                    if start.elapsed() > Duration::from_millis(50) {
+                        how = format!("app in front after {} ms", start.elapsed().as_millis());
+                        if let Ok(v) = self.transport.call("settle", json!({"kind": settle})) {
+                            how = format!("{how}, {}", v["how"].as_str().unwrap_or(""));
+                        }
+                    }
+                    break;
+                }
+                if start.elapsed() >= OPEN_WAIT {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(80));
+            }
+        }
         Ok(if how.is_empty() {
             done
         } else {
@@ -465,6 +550,19 @@ impl<T: Transport> parachute_core::agent::Platform for AndroidPlatform<T> {
                 )
             })
             .collect()
+    }
+
+    fn can_open(&mut self, name: &str) -> bool {
+        // Exactly one installed app with this label or package; nothing is guessed.
+        let t = name.trim().to_lowercase();
+        !self.dry_run
+            && !t.is_empty()
+            && self
+                .apps
+                .iter()
+                .filter(|(p, l)| p.to_lowercase() == t || l.to_lowercase() == t)
+                .count()
+                == 1
     }
 
     fn notes(&mut self) -> String {

@@ -20,6 +20,7 @@ import android.widget.TextView
 import com.phoneuse.service.PhoneUseAccessibilityService
 import dev.parachute.android.app.Aurora
 import dev.parachute.android.app.Kit
+import dev.parachute.android.app.Problems
 import dev.parachute.android.app.Kit.dp
 import dev.parachute.android.assist.AssistService
 import dev.parachute.android.assist.AssistantService
@@ -43,6 +44,9 @@ class MainActivity : Activity(), TaskRunner.Listener {
     /** What stands in the top bar. The pill lands exactly there, so the bar is cleared while the pill is shown. */
     private val barViews = ArrayList<View>()
     private var allSet = false
+    private var pillWasShown = false
+    /** A failure that stands in the way of every task, from the last run ([Problems.last]). */
+    private var standing: dev.parachute.android.app.Problem? = null
     private lateinit var recent: LinearLayout
     private lateinit var task: EditText
     private lateinit var setup: LinearLayout
@@ -75,7 +79,10 @@ class MainActivity : Activity(), TaskRunner.Listener {
             minimumHeight = dp(context, 48)
             addView(statusIcon, Kit.lp(dp(context, 20), dp(context, 20), start = dp(context, 12), end = dp(context, 10)))
             addView(statusLine, Kit.lp(0, Kit.WRAP, 1f, end = dp(context, 12)))
-            setOnClickListener { if (!allSet) open(OnboardingActivity::class.java) }
+            setOnClickListener {
+                if (!allSet) open(OnboardingActivity::class.java)
+                else if (standing?.where == dev.parachute.android.app.Problem.Where.MODEL) startActivity(Intent(context, SettingsActivity::class.java).putExtra("page", "model"))
+            }
         })
         root.addView(hero(), Kit.lp(top = dp(this, 12)))
         root.addView(taskBox(), Kit.lp(top = dp(this, 20)))
@@ -84,7 +91,7 @@ class MainActivity : Activity(), TaskRunner.Listener {
         recent = Kit.column(this)
         root.addView(recent)
         root.addView(Kit.group(this) {
-            addView(Kit.navRow(context, R.drawable.ic_l_model, "Settings", "Model, voice, safety, look") { open(SettingsActivity::class.java) })
+            addView(Kit.navRow(context, R.drawable.ic_l_model, "Settings", "AI key, voice, safety, look") { open(SettingsActivity::class.java) })
             addView(Kit.navRow(context, R.drawable.ic_l_pulse, "Self-test", "Checks everything without AI") { open(SelfTestActivity::class.java) })
         }, Kit.lp(top = dp(this, 16)))
         lastSummary = Kit.text(this, "", 14f)
@@ -224,9 +231,12 @@ class MainActivity : Activity(), TaskRunner.Listener {
         // One Parachute mark and one Stop at the top: while the pill is shown, the bar underneath it is empty.
         val pillShown = state !is UiState.Hidden
         for (v in barViews) { v.visibility = if (pillShown) View.INVISIBLE else View.VISIBLE }
+        // The pill has just come: Home goes back to its top, so the pill lies in the empty bar and not on the cards.
+        if (pillShown && !pillWasShown) (recent.rootView.findViewById<View>(android.R.id.content) as? android.view.ViewGroup)?.getChildAt(0)?.let { (it as? android.widget.ScrollView)?.smoothScrollTo(0, 0) }
+        pillWasShown = pillShown
         val open = AssistantService.isOpen
-        var title = if (open) "Listening for you" else "Tap to talk, or hold the power button"
-        var sub = if (open) "The pill stays on top of your apps until you close it." else ""
+        var title = if (open) "Listening for you" else if (allSet) "Tap to talk, or hold the power button" else "Almost ready"
+        var sub = if (open) "The pill stays on top of your apps until you close it." else if (allSet) "" else "Tap to finish the setup. It takes a minute."
         var icon = R.drawable.ic_parachute
         var level = 0f
         var speed = 0.25f
@@ -238,7 +248,7 @@ class MainActivity : Activity(), TaskRunner.Listener {
             is UiState.Working -> { title = state.title.ifBlank { "Working…" }; sub = state.step; icon = R.drawable.ic_stop; speed = 1.1f; intensity = 1f }
             is UiState.Approval -> { title = "Waiting for you"; sub = state.action; icon = R.drawable.ic_stop }
             is UiState.Done -> { title = if (state.ok) "Done" else "Not done"; sub = state.result }
-            is UiState.Error -> { title = "Something is missing"; sub = state.message }
+            is UiState.Error -> Problems.split(state.message).let { (head, rest) -> title = head; sub = rest }
             else -> Unit
         }
         if (TaskRunner.running) { icon = R.drawable.ic_stop; speed = 1.1f; if (state !is UiState.Working && state !is UiState.Approval) { title = "Working…"; sub = TaskRunner.lines().lastOrNull().orEmpty() } }
@@ -260,19 +270,25 @@ class MainActivity : Activity(), TaskRunner.Listener {
         val missing = ArrayList<String>()
         if (!granted(Manifest.permission.RECORD_AUDIO)) missing.add("The microphone is not allowed")
         if (PhoneUseAccessibilityService.instance == null) missing.add("Accessibility is off")
-        if (!SettingsStore(this).load().ready) missing.add("No model is set")
+        if (!SettingsStore(this).load().ready) missing.add("No AI key yet")
         allSet = missing.isEmpty()
         if (allSet && !AssistService.held(this)) {
             setup.addView(Kit.group(this) {
                 addView(Kit.navRow(context, R.drawable.ic_l_assist, "Make Parachute your assistant", "Then holding the power button opens it anywhere") { startActivity(AssistService.settingsIntent()) })
             }, Kit.lp(top = dp(this, 16)))
         }
-        val tone = if (allSet) R.color.ok else R.color.warn
-        statusLine.text = if (allSet) "Ready · microphone, accessibility and model are set"
-        else missing.first() + (if (missing.size > 1) " · ${missing.size - 1} more" else "") + ". Tap to fix."
+        // Everything is set up, but the last task ran into a wall (the key was refused, no connection): say that.
+        standing = if (!allSet) null else if (!Problems.online(this)) Problems.noNetwork else Problems.last(this)?.takeIf { it.kind != dev.parachute.android.app.Problem.Kind.NO_NETWORK }
+        val fine = allSet && standing == null
+        val tone = if (fine) R.color.ok else R.color.warn
+        statusLine.text = when {
+            fine -> "Ready · microphone, accessibility and AI key are set"
+            allSet -> standing?.title + (if (standing?.where == dev.parachute.android.app.Problem.Where.MODEL) ". Tap to fix." else ". " + standing?.fix)
+            else -> missing.first() + (if (missing.size > 1) " · ${missing.size - 1} more" else "") + ". Tap to fix."
+        }
         // Green only on the mark; the words stay in the text colour (a warning keeps its colour, it is a call to act).
-        statusLine.setTextColor(Kit.col(this, if (allSet) R.color.on_surface else tone))
-        statusIcon.setImageResource(if (allSet) R.drawable.ic_l_ok else R.drawable.ic_l_alert)
+        statusLine.setTextColor(Kit.col(this, if (fine) R.color.on_surface else tone))
+        statusIcon.setImageResource(if (fine) R.drawable.ic_l_ok else R.drawable.ic_l_alert)
         statusIcon.imageTintList = android.content.res.ColorStateList.valueOf(Kit.col(this, tone))
         showState(UiBus.current)
     }
@@ -283,6 +299,8 @@ class MainActivity : Activity(), TaskRunner.Listener {
     private fun toggleAssistant() {
         when {
             TaskRunner.running -> { dev.parachute.android.assist.PlanCheck.answer(false); TaskRunner.stop() }
+            // Not set up yet: straight to the step that is missing, instead of an assistant that can only say so.
+            !allSet && AssistantService.testAudio == null -> startActivity(Intent(this, OnboardingActivity::class.java).putExtra("step", if (granted(Manifest.permission.RECORD_AUDIO) && PhoneUseAccessibilityService.instance != null) 3 else -1))
             AssistantService.testAudio == null && !granted(Manifest.permission.RECORD_AUDIO) -> requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_MIC)
             AssistantService.isOpen -> UiBus.act(dev.parachute.android.ui.UiAction.TapToTalk)
             else -> AssistantService.open(this, "app")
@@ -318,7 +336,7 @@ class MainActivity : Activity(), TaskRunner.Listener {
             last.startsWith("NOT DONE") -> Kit.humanResult(false, false, why, text = last.substringAfter(":"))
             last.startsWith("DONE") -> Kit.humanResult(true, false, "", task, text = last.substringAfter(":"))
             last.startsWith("STOPPED") -> "Stopped"
-            else -> last
+            else -> last.removePrefix("task: ")
         }
     }
 
@@ -345,8 +363,8 @@ class MainActivity : Activity(), TaskRunner.Listener {
                     iconTint = if (ok) R.color.ok else if (stopped) R.color.on_surface_variant else R.color.warn) { AssistantService.task(context, task) }.apply {
                     contentDescription = "Run again: $task"
                     (findViewWithTag<TextView>("title"))?.apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
-                    // At large text sizes one line holds too little of the result: allow two.
-                    (findViewWithTag<TextView>("sub"))?.apply { maxLines = if (resources.configuration.fontScale > 1.3f) 2 else 1; ellipsize = TextUtils.TruncateAt.END }
+                    // The result is what the row is for: it gets two lines, so an answer or a question is not cut.
+                    (findViewWithTag<TextView>("sub"))?.apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END }
                 })
             }
         })

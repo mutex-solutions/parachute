@@ -73,6 +73,17 @@ pub fn readable_alpha(t: &Theme, on: Rgb, least: f32) -> f32 {
     alpha.min(1.0)
 }
 
+/// The colour of titles and row labels: the theme's foreground, or a brighter step of it
+/// when the foreground is a soft one (below 10:1 on the background, as in tokyo-night), so
+/// titles stand above the text under them by more than weight.
+pub fn title_ink(t: &Theme) -> Rgb {
+    if contrast(t.foreground, t.background) >= 10.0 {
+        return t.foreground;
+    }
+    let away = if t.dark { Rgb(255, 255, 255) } else { Rgb(0, 0, 0) };
+    t.foreground.mix(away, 0.3)
+}
+
 /// The whole stylesheet.
 pub fn css(t: &Theme, shape: Shape, reduce_motion: bool) -> String {
     let (bg, fg) = (t.background, t.foreground);
@@ -155,7 +166,7 @@ window.parachute headerbar {{ background: transparent; box-shadow: none; border:
 window.parachute .sidebar-pane {{ background-color: {bg}; border-right: 1px solid {hairline}; }}
 
 /* Sidebar */
-.parachute .brand-title {{ font-weight: 700; font-size: 1.3em; }}
+.parachute .brand-title {{ color: {title}; font-weight: 700; font-size: 1.3em; }}
 .parachute .nav {{ background: transparent; padding: 0 10px; }}
 .parachute .nav row {{ border-radius: {control}px; padding: 0; margin: 0; color: {fg2}; }}
 .parachute .nav row:hover {{ background-color: {fill}; }}
@@ -164,7 +175,7 @@ window.parachute .sidebar-pane {{ background-color: {bg}; border-right: 1px soli
 .parachute .foot {{ color: {fg2}; font-size: 12px; }}
 
 /* Pages */
-.parachute .page-title {{ font-size: 1.45em; font-weight: 700; }}
+.parachute .page-title {{ color: {title}; font-size: 1.45em; font-weight: 700; }}
 .parachute .page-help {{ color: {fg2}; font-size: 1.0em; }}
 .parachute .group-title {{ color: {accent_text}; font-size: 0.86em; font-weight: 700; letter-spacing: 0.1em; }}
 .parachute .also {{ color: {fg2}; font-size: 12px; }}
@@ -172,7 +183,7 @@ window.parachute .sidebar-pane {{ background-color: {bg}; border-right: 1px soli
 .parachute list.flat > row {{ background: transparent; border-bottom: 1px solid {hairline}; padding: 7px 0; margin: 0; outline: none; border-radius: 0; }}
 .parachute list.flat > row:hover, .parachute list.flat > row:active {{ background: transparent; }}
 .parachute list.flat > row > box.header {{ margin-left: 0; margin-right: 0; padding: 0; }}
-.parachute row .title {{ font-weight: 700; font-size: 1.1em; }}
+.parachute row .title {{ color: {title}; font-weight: 700; font-size: 1.1em; }}
 .parachute row .subtitle {{ color: {fg2}; font-size: 12px; font-weight: 400; opacity: 1; }}
 .parachute row.overridden .subtitle {{ color: {warn}; }}
 .parachute row.result-ok .subtitle {{ color: {green}; }}
@@ -213,7 +224,7 @@ window.parachute .sidebar-pane {{ background-color: {bg}; border-right: 1px soli
 .parachute .check-bad {{ color: {red}; }}
 .parachute .check-warn {{ color: {warn}; }}
 .parachute .check-skip {{ color: {fg3}; }}
-.parachute .check-name {{ font-weight: 700; font-size: 1.08em; }}
+.parachute .check-name {{ color: {title}; font-weight: 700; font-size: 1.08em; }}
 .parachute .check-detail {{ color: {fg2}; font-size: 12px; }}
 .parachute .result-box {{ border: 1px solid {green}; color: {green}; padding: 9px 12px; border-radius: {control}px; font-weight: 600; }}
 .parachute .result-box.bad {{ border-color: {red}; color: {red}; }}
@@ -226,7 +237,7 @@ window.parachute .sidebar-pane {{ background-color: {bg}; border-right: 1px soli
 
 /* Key bindings: one row per action, the keys as keycaps. */
 .parachute .krow {{ border-bottom: 1px solid {hairline}; padding: 11px 0; }}
-.parachute .krow-title {{ font-weight: 700; font-size: 1.1em; }}
+.parachute .krow-title {{ color: {title}; font-weight: 700; font-size: 1.1em; }}
 .parachute .keycap {{ background-color: {keycap}; border: 1px solid {line_strong}; border-bottom-width: 2px; border-radius: {control}px; padding: 2px 9px; min-height: 22px; font-size: 12px; color: {fg}; }}
 .parachute .keycap.unset {{ border-style: dashed; color: {fg2}; }}
 .parachute .keycap.dim {{ opacity: 0.45; }}
@@ -241,6 +252,7 @@ window.parachute .sidebar-pane {{ background-color: {bg}; border-right: 1px soli
         switch = if shape.rounding == 0 { 0 } else { 12 },
         bg = bg.hex(),
         fg = fg.hex(),
+        title = title_ink(t).hex(),
         fg2 = fg.rgba(readable_alpha(t, bg, if t.dark { 0.76 } else { 0.88 })),
         fg3 = fg.rgba(0.55),
         // Placeholders: an example, quieter than a value but still 4.5:1 on the field.
@@ -296,6 +308,13 @@ mod tests {
         let a = accent_text(&light);
         assert!((a.luma() - light.background.luma()).abs() >= 0.35);
         assert_eq!(Shape { rounding: 20 }.control(), 8);
+        // A soft foreground gets brighter titles; a strong one is used as it is.
+        let tokyo =
+            Theme::from_colors_toml("background = \"#1a1b26\"\nforeground = \"#a9b1d6\"\n", "x", false);
+        assert!(contrast(title_ink(&tokyo), tokyo.background) > contrast(tokyo.foreground, tokyo.background));
+        let dracula =
+            Theme::from_colors_toml("background = \"#282a36\"\nforeground = \"#f8f8f2\"\n", "x", false);
+        assert_eq!(title_ink(&dracula), dracula.foreground);
         // Secondary text and placeholders keep 4.5:1 on soft-foreground and light themes.
         for (bg, fg) in [
             ("#1a1b26", "#a9b1d6"),

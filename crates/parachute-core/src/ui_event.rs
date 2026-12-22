@@ -58,6 +58,10 @@ pub enum UiEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rect: Option<[i32; 4]>,
     },
+    /// What the agent is doing right now, as a short phrase ("Planning the next step",
+    /// "Waiting for Pictures"). Sent when a model call, a step or a wait starts, so the surface
+    /// can show it, and a running clock once it lasts over a second. Any later event replaces it.
+    Doing { text: String },
     /// The done-checker is looking at the result.
     Checking,
     /// A risky action needs the user's yes. Answered by [`UiReply::ApprovalReply`]; a time-out is a no.
@@ -161,6 +165,20 @@ impl UiEvent {
                 title: title.trim().to_string(),
             });
         }
+        // `plan N: note` comes as soon as the note has streamed in; `segment N:` repeats it later.
+        if let Some(rest) = l.strip_prefix("plan ") {
+            let (n, note) = rest.split_once(": ")?;
+            return Some(Self::Step {
+                index: n.trim().parse().ok()?,
+                title: note.trim().to_string(),
+            });
+        }
+        if let Some(text) = l.strip_prefix("status: ") {
+            return Some(match text.trim() {
+                "Checking the result" => Self::Checking,
+                t => Self::Doing { text: t.to_string() },
+            });
+        }
         if l.starts_with("model says done") || l.starts_with("check (") {
             return Some(Self::Checking);
         }
@@ -231,6 +249,9 @@ mod tests {
                 label: "click Documents".into(),
                 kind: ActionKind::Click,
                 rect: Some([1, 2, 3, 4]),
+            },
+            UiEvent::Doing {
+                text: "Waiting for Pictures".into(),
             },
             UiEvent::Checking,
             UiEvent::Approval {

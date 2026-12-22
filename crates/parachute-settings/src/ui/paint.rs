@@ -219,10 +219,9 @@ fn preview_time(area: &gtk::DrawingArea, ctx: &Ctx) -> f64 {
 }
 
 /// The glow around the screen while Parachute works, drawn inside the preview: one soft
-/// rim that follows the edge round the corners. Its colours run along a slanted gradient
+/// band along the four sides. Its colours run along a slanted gradient
 /// that drifts with `t`, and it reaches further in where the gradient is strong.
 fn screen_glow(cr: &cairo::Context, w: f64, h: f64, ctx: &Ctx, strength: f64, t: f64) {
-    use std::f64::consts::FRAC_PI_2;
     if strength <= 0.0 {
         return;
     }
@@ -242,21 +241,55 @@ fn screen_glow(cr: &cairo::Context, w: f64, h: f64, ctx: &Ctx, strength: f64, t:
         }
         g
     };
-    let rings = 16;
-    for i in 0..rings {
-        let k = f64::from(i) / f64::from(rings);
-        let inset = 1.0 + f64::from(i) * 1.7;
-        let r = (7.0 - inset * 0.2).max(2.0);
+    // One smooth falloff from each side, mitred at the corners: no rings, and the same
+    // soft fade on all four sides.
+    let reach = 26.0_f64.min(w / 3.0).min(h / 3.0);
+    // (the side's two outer corners, the two inner corners of its trapezoid, where the fade ends)
+    let sides = [
+        (
+            [(0.0, 0.0), (w, 0.0)],
+            [(w - reach, reach), (reach, reach)],
+            (0.0, reach),
+        ),
+        (
+            [(w, 0.0), (w, h)],
+            [(w - reach, h - reach), (w - reach, reach)],
+            (w - reach, 0.0),
+        ),
+        (
+            [(w, h), (0.0, h)],
+            [(reach, h - reach), (w - reach, h - reach)],
+            (0.0, h - reach),
+        ),
+        (
+            [(0.0, h), (0.0, 0.0)],
+            [(reach, reach), (reach, h - reach)],
+            (reach, 0.0),
+        ),
+    ];
+    for (outer, inner, end) in sides {
+        let _ = cr.save();
         cr.new_path();
-        cr.arc(w - inset - r, inset + r, r, -FRAC_PI_2, 0.0);
-        cr.arc(w - inset - r, h - inset - r, r, 0.0, FRAC_PI_2);
-        cr.arc(inset + r, h - inset - r, r, FRAC_PI_2, 2.0 * FRAC_PI_2);
-        cr.arc(inset + r, inset + r, r, 2.0 * FRAC_PI_2, 3.0 * FRAC_PI_2);
+        cr.move_to(outer[0].0, outer[0].1);
+        cr.line_to(outer[1].0, outer[1].1);
+        cr.line_to(inner[0].0, inner[0].1);
+        cr.line_to(inner[1].0, inner[1].1);
         cr.close_path();
-        let _ = cr.set_source(grad(peak * (1.0 - k) * (1.0 - k)));
-        // As wide as the step between rings: no overlap, so no stripes.
-        cr.set_line_width(1.7);
-        let _ = cr.stroke();
+        cr.clip();
+        // The fade runs straight in from the side.
+        let (x0, y0) = if outer[0].1 == outer[1].1 {
+            (0.0, outer[0].1)
+        } else {
+            (outer[0].0, 0.0)
+        };
+        let fade = cairo::LinearGradient::new(x0, y0, end.0, end.1);
+        for i in 0..=8 {
+            let k = f64::from(i) / 8.0;
+            fade.add_color_stop_rgba(k, 0.0, 0.0, 0.0, (1.0 - k) * (1.0 - k));
+        }
+        let _ = cr.set_source(grad(peak));
+        let _ = cr.mask(&fade);
+        let _ = cr.restore();
     }
 }
 

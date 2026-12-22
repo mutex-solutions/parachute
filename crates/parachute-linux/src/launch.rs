@@ -64,6 +64,26 @@ pub fn find(target: &str) -> Option<String> {
         .map(|(id, _)| id.clone())
 }
 
+/// The entry whose id or name is exactly `target` (case ignored), or the key of a user
+/// override. Unlike [`find`] nothing is guessed: used before the planner is asked, when a wrong
+/// app would be opened with nobody having chosen it.
+pub fn find_exact(target: &str) -> Option<String> {
+    let t = target.trim();
+    if t.is_empty() {
+        return None;
+    }
+    if override_for(t, None).is_some() {
+        return Some(t.to_string());
+    }
+    let all = entries();
+    let mut hits = all
+        .iter()
+        .filter(|(id, n)| id.eq_ignore_ascii_case(t) || n.eq_ignore_ascii_case(t));
+    let hit = hits.next()?;
+    // Two apps with the same name: the planner sees both and picks.
+    hits.next().is_none().then(|| hit.0.clone())
+}
+
 /// User overrides: `~/.config/parachute/launch.json`, `{"chromium": ["chromium", "--user-data-dir=..."]}`.
 /// Keys match a desktop id or app name, case ignored.
 fn override_for(target: &str, id: Option<&str>) -> Option<Vec<String>> {
@@ -74,6 +94,23 @@ fn override_for(target: &str, id: Option<&str>) -> Option<Vec<String>> {
         .find(|(k, _)| k.eq_ignore_ascii_case(target) || id.is_some_and(|i| k.eq_ignore_ascii_case(i)))
         .map(|(_, v)| v.clone())
         .filter(|v| !v.is_empty())
+}
+
+/// Set for every app Parachute starts. Qt apps and Chromium (also Electron apps) build their
+/// accessibility tree only when the desktop says an assistive tool is running, or these are
+/// set; without them their windows read as empty and the agent works blind. GTK ignores them.
+const A11Y_ENV: [(&str, &str); 3] = [
+    ("QT_LINUX_ACCESSIBILITY_ALWAYS_ON", "1"),
+    ("QT_ACCESSIBILITY", "1"),
+    ("ACCESSIBILITY_ENABLED", "1"),
+];
+
+/// `argv` behind `env VAR=1 ...`, for launches where the compositor, not us, is the parent.
+fn with_a11y_env(argv: Vec<String>) -> Vec<String> {
+    std::iter::once("env".to_string())
+        .chain(A11Y_ENV.iter().map(|(k, v)| format!("{k}={v}")))
+        .chain(argv)
+        .collect()
 }
 
 fn spawn_detached(cmd: &[String]) -> Result<()> {
@@ -91,6 +128,7 @@ fn spawn_detached(cmd: &[String]) -> Result<()> {
     };
     Command::new(prog)
         .args(args)
+        .envs(A11Y_ENV)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -178,7 +216,7 @@ pub fn open(target: &str) -> Result<String> {
                     .chain(argv)
                     .collect();
             }
-            hypr_exec(&argv)?;
+            hypr_exec(&with_a11y_env(argv))?;
             return Ok(format!("{} (launch.json, hyprland exec)", cmd[0]));
         }
         spawn_detached(&cmd)?;
@@ -188,7 +226,7 @@ pub fn open(target: &str) -> Result<String> {
         bail!("no installed app matches {target:?}");
     };
     if exec {
-        hypr_exec(&entry_command(&id))?;
+        hypr_exec(&with_a11y_env(entry_command(&id)))?;
         return Ok(format!("{id} (hyprland exec)"));
     }
     if crate::hypr::detected() && which("uwsm") {

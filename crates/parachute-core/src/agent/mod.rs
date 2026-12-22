@@ -1,6 +1,7 @@
 //! The agent loop, shared by every platform: observe → plan a segment → run it
 //! locally → repeat, then verify the end state independently.
 pub mod decider;
+pub mod fastpath;
 pub mod maps;
 pub mod model;
 pub mod partial;
@@ -36,6 +37,11 @@ pub trait Platform: Backend {
     fn notes(&mut self) -> String {
         String::new()
     }
+    /// True when `name` is exactly one installed app that is not open yet, so the runtime may
+    /// open it before the planner is asked (see [`fastpath`]). The default never says yes.
+    fn can_open(&mut self, _name: &str) -> bool {
+        false
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,6 +68,8 @@ pub struct Options {
     /// After a segment whose goal held, ask the fast checker (Jev) whether the whole task is done,
     /// alongside the next planner call; if it is confident, end there instead of waiting for "done".
     pub early_check: bool,
+    /// Open the app a task starts by naming before the first planner call (see [`fastpath`]).
+    pub fast_open: bool,
 }
 
 impl Options {
@@ -85,6 +93,7 @@ impl Default for Options {
             target_maps: true,
             prewarm: true,
             early_check: true,
+            fast_open: true,
         }
     }
 }
@@ -150,7 +159,7 @@ pub struct Timing {
     pub run_ms: u64,
     pub check_ms: u64,
     pub harness_ms: u64,
-    /// From the start of the run to the first effect delivered (0: none).
+    /// From the start of the run to the sending of the first effect that was delivered (0: none).
     pub first_action_ms: u64,
 }
 
@@ -219,6 +228,8 @@ pub fn run_task<P: Platform + ?Sized>(
     let mut last_plan: Option<(String, Vec<crate::Step>)> = None;
     // Evidence for an early "is it done?" after a segment that held but did not claim to finish.
     let mut ask_early: Option<String> = None;
+    // Texts typed (and delivered) by the last segment, when that segment then failed.
+    let mut typed_before_failure: Vec<String> = Vec::new();
     let call_ms: RefCell<Vec<u64>> = RefCell::new(Vec::new());
     let first_text: RefCell<Vec<u64>> = RefCell::new(Vec::new());
     let first_action: std::cell::Cell<Option<Instant>> = std::cell::Cell::new(None);
@@ -245,6 +256,67 @@ pub fn run_task<P: Platform + ?Sized>(
             },
         };
 
+    // The fast path: a task that starts with "open <an installed app>" gets the app at once.
+    if opts.fast_open
+        && opts.mode == Mode::Segments
+        && !opts.cancelled()
+        && let Some((app, whole)) = fast_open_target(platform, task, opts)
+    {
+        let note = format!("Open {app}");
+        log(&format!("segment 0: {note} (0 ms model, fast path)"));
+        log(&format!("status: Opening {app}"));
+        let mut live = segment::Live::new(false);
+        let run_start = Instant::now();
+        let result = live.run(
+            platform,
+            approver,
+            opts,
+            vec![crate::Step::Open(app.clone())],
+            0,
+            false,
+        );
+        first_action.set(live.first_effect);
+        let run_ms = run_start.elapsed().as_millis() as u64;
+        add_time(|x| x.run_ms += run_ms);
+        let actions = platform.drain_log();
+        for a in &actions {
+            log(&format!("  {a}"));
+        }
+        let ok = result.is_ok() && live.refused.is_empty();
+        let result_text = if ok {
+            "ok: the app was opened".to_string()
+        } else {
+            "FAILED: the app did not open".to_string()
+        };
+        log(&format!("  -> {result_text} ({run_ms} ms)"));
+        history.push(format!(
+            "turn 0 (done by the runtime before your first reply): {note} [{}] -> {result_text}{}",
+            actions.join("; "),
+            if ok {
+                ". Do not open it again; continue from the VIEW."
+            } else {
+                ""
+            }
+        ));
+        turns.push(Turn {
+            note,
+            result: result_text,
+            model_ms: 0,
+            run_ms,
+            actions,
+        });
+        if ok && whole {
+            // Nothing else was asked: the checker alone can say the task is done.
+            let evidence = format!(
+                "{task}\n\nSTEPS THE AGENT RAN (each checked by the runtime):\n{}",
+                history.join("\n")
+            );
+            let (v, _) = verify(platform, decider, &evidence, opts, log);
+            if v == Verdict::Confirmed {
+                return finish(End::Done, String::new(), Some(v), turns, calls, tin, tout);
+            }
+        }
+    }
     for turn in 0..opts.max_turns {
         if opts.cancelled() {
             log(STOPPED);
@@ -278,8 +350,15 @@ pub fn run_task<P: Platform + ?Sized>(
         if opts.verbose {
             log(&format!("--- turn {} view ---\n{view_text}", turn + 1));
         }
+        log(if turn == 0 && turns.is_empty() {
+            "status: Thinking"
+        } else {
+            "status: Planning the next step"
+        });
         // Steps run as soon as they are complete in the streamed reply (segment mode only).
         let mut live = segment::Live::new(opts.stream && opts.mode == Mode::Segments);
+        live.no_retype = std::mem::take(&mut typed_before_failure);
+        live.turn = turn + 1;
         live.gate = ask_early
             .take()
             .and_then(|evidence| decider.early(&evidence, &view_text));
@@ -289,7 +368,7 @@ pub fn run_task<P: Platform + ?Sized>(
                 user: true,
                 text: user,
             }],
-            &mut |chunk| live.feed(chunk, &mut *platform, &mut *approver, opts),
+            &mut |chunk| live.feed(chunk, &mut *platform, &mut *approver, opts, &mut *log),
         );
         if first_action.get().is_none() {
             first_action.set(live.first_effect);
@@ -443,7 +522,12 @@ pub fn run_task<P: Platform + ?Sized>(
             Some(segment::Stop::Failed(_)) => Ok(None),
             None if !live.refused.is_empty() => Ok(None),
             None => match Program::parse(&answer["program"].to_string()) {
-                Ok(p) if p.steps().get(..streamed_steps) == Some(&live.ran[..]) => Ok(Some(p)),
+                Ok(p) if p.steps().get(..streamed_steps) == Some(&live.ran[..]) => {
+                    match live.retyped(&p.steps()[streamed_steps..]) {
+                        Some(why) => Err(why),
+                        None => Ok(Some(p)),
+                    }
+                }
                 Ok(_) => Err("the finished reply does not match the steps that ran".into()),
                 Err(e) if reply.truncated => Err(format!("{e} (the reply hit the token limit)")),
                 Err(e) => Err(e),
@@ -453,11 +537,29 @@ pub fn run_task<P: Platform + ?Sized>(
             Ok(p) => p,
             Err(e) => {
                 log(&format!("invalid program{ran_note}: {e}"));
+                // Steps that ran while the reply streamed took effect. Name them, or the
+                // planner repeats them (a second window of the app, the text typed twice).
+                let ran = platform.drain_log();
+                for a in &ran {
+                    log(&format!("  {a}"));
+                }
+                let ran = if ran.is_empty() {
+                    String::new()
+                } else {
+                    let did: Vec<String> = ran.iter().map(|a| a.chars().take(100).collect()).collect();
+                    format!(
+                        " These steps ALREADY RAN and took effect, do not repeat them: [{}]. Continue from the new VIEW.",
+                        did.join("; ")
+                    )
+                };
                 history.push(format!(
-                    "turn {}: your program was invalid{ran_note} ({e}); fix it",
+                    "turn {}: your program was invalid{ran_note} ({e}); fix it.{ran}",
                     turn + 1
                 ));
-                failures_in_a_row += 1;
+                // A refused repeat of typed text is a question back to the planner, not a failure.
+                if !live.retype_blocked {
+                    failures_in_a_row += 1;
+                }
                 if failures_in_a_row >= 3 {
                     return finish(
                         End::Failed,
@@ -502,6 +604,9 @@ pub fn run_task<P: Platform + ?Sized>(
             (_, Some(program)) if live.refused.is_empty() => {
                 // What is left after the streamed steps: usually only the goal, on a fresh read.
                 let rest = program.steps()[streamed_steps..].to_vec();
+                if let Some(first) = rest.first().filter(|_| rest.len() > 1 || streamed_steps == 0) {
+                    log(&format!("status: {}", segment::status_of(first)));
+                }
                 live.run(platform, approver, opts, rest, streamed_steps, true)
             }
             _ => Err(serde_json::json!({"reason": "denied"})),
@@ -522,8 +627,22 @@ pub fn run_task<P: Platform + ?Sized>(
                 live.run_ms
             ));
         }
+        if result.is_err() {
+            // The keys of a delivered `type` step cannot be taken back: remember them.
+            typed_before_failure = std::mem::take(&mut live.typed);
+        }
         let result_text = match &result {
             Ok(_) => "ok: steps ran and the goal held".to_string(),
+            Err(f) if f["path"] == "/goal" && !actions.is_empty() => {
+                let mut f = f.clone();
+                if let Some(o) = f.as_object_mut() {
+                    o.remove("stats");
+                    o.remove("at_ms");
+                }
+                format!(
+                    "GOAL FAILED, but every step ran and was delivered (do not repeat them; look at the VIEW and fix the goal): {f}"
+                )
+            }
             Err(f) => {
                 let mut f = f.clone();
                 if let Some(o) = f.as_object_mut() {
@@ -638,7 +757,17 @@ pub fn run_task<P: Platform + ?Sized>(
                 }
             }
             Err(_) => {
-                failures_in_a_row += 1;
+                // A segment that acted before it failed changed the screen: the planner has
+                // something new to work from, so it is not a step towards giving up. Only
+                // segments that achieved nothing count; the turn limit bounds the rest.
+                let acted = turns
+                    .last()
+                    .is_some_and(|t| t.actions.iter().any(|a| a.contains(" ok")));
+                if acted {
+                    failures_in_a_row = failures_in_a_row.min(1);
+                } else {
+                    failures_in_a_row += 1;
+                }
                 if failures_in_a_row >= 3 {
                     return finish(
                         End::Failed,
@@ -662,6 +791,27 @@ pub fn run_task<P: Platform + ?Sized>(
         tin,
         tout,
     )
+}
+
+/// The app the fast path may open for `task`, and whether opening it is the whole task.
+///
+/// One case is left to the planner: the task goes on after the app, and the app's TARGET APP
+/// MAP offers a link that opens it at the right place (`tel:`, `smsto:`, `https://`). There one
+/// reply opens the link and is done, and opening the app's first screen ahead of it would only
+/// add a second launch to wait for.
+fn fast_open_target<P: Platform + ?Sized>(
+    platform: &mut P,
+    task: &str,
+    opts: &Options,
+) -> Option<(String, bool)> {
+    let opening = fastpath::opening(task)?;
+    let app = opening.candidates.iter().find(|c| platform.can_open(c))?.clone();
+    let whole = opening.is_whole_task(&app);
+    let linked = opts.target_maps
+        && maps::for_task(task, platform.platform(), None)
+            .iter()
+            .any(|(_, map)| fastpath::offers_link(map));
+    (whole || !linked).then_some((app, whole))
 }
 
 /// The planner's `done` text as the run's summary: kept when it is an answer for the person,
@@ -708,6 +858,7 @@ fn verify<P: Platform + ?Sized>(
     opts: &Options,
     log: &mut dyn FnMut(&str),
 ) -> (Verdict, String) {
+    log("status: Checking the result");
     let (view_text, _) = observe(platform, opts.view_limit);
     let t = Instant::now();
     let decided = decider.is_done(task, &view_text);

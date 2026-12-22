@@ -44,8 +44,46 @@ pub fn ensure() -> Result<()> {
             &home,
         ])?;
         tmux(&["set-option", "-t", SESSION, "history-limit", "5000"])?;
+        wait_for_prompt();
     }
     Ok(())
+}
+
+/// A shell that is still starting drops or garbles keys sent to it (the first command of a run
+/// arrived as "ate '+%A'" instead of "date '+%A'", and the planner needed a second model call to
+/// notice and repeat it). So a new session is used only once its prompt is on screen.
+fn wait_for_prompt() {
+    let start = std::time::Instant::now();
+    while start.elapsed() < std::time::Duration::from_millis(2500) {
+        let shown = tmux(&["capture-pane", "-p", "-t", SESSION]).unwrap_or_default();
+        if !shown.trim().is_empty() {
+            // The prompt is drawn a moment before the line editor reads keys.
+            std::thread::sleep(std::time::Duration::from_millis(120));
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(30));
+    }
+}
+
+/// Gives a quick command (`date`, `ls`, `git status`) the moment it needs to print, so its
+/// output is on the screen the planner sees next. Without this the next look came a few
+/// milliseconds after Enter, showed only the command line, and the planner spent a model call
+/// running the command again. Ends as soon as the pane has changed and then stood still for
+/// one poll; a command that prints nothing or runs long costs at most [`SETTLE_MAX`].
+fn settle(typed: &str) {
+    const SETTLE_MAX: std::time::Duration = std::time::Duration::from_millis(350);
+    let start = std::time::Instant::now();
+    let mut last = typed.to_string();
+    let mut changed = false;
+    while start.elapsed() < SETTLE_MAX {
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        let now = tmux(&["capture-pane", "-p", "-t", SESSION]).unwrap_or_default();
+        if changed && now == last {
+            return;
+        }
+        changed = changed || now != typed;
+        last = now;
+    }
 }
 
 pub fn exists() -> bool {
@@ -56,7 +94,9 @@ pub fn exists() -> bool {
 pub fn run(command: &str) -> Result<()> {
     ensure()?;
     tmux(&["send-keys", "-t", SESSION, "-l", command])?;
+    let typed = tmux(&["capture-pane", "-p", "-t", SESSION]).unwrap_or_default();
     tmux(&["send-keys", "-t", SESSION, "Enter"])?;
+    settle(&typed);
     Ok(())
 }
 
