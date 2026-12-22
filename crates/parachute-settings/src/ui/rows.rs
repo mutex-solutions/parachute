@@ -9,8 +9,9 @@ use parachute_config::{Config, Source};
 use std::cell::RefCell;
 use std::rc::Rc;
 
-/// The natural width of a text field; it gives way before the words next to it are cut.
-const FIELD_CHARS: i32 = 32;
+/// The width of every text field and of every number field, so their edges line up.
+const TEXT_WIDTH: i32 = 250;
+const NUMBER_WIDTH: i32 = 130;
 
 /// An empty row with the key's title and help.
 fn base(row: &Row) -> adw::ActionRow {
@@ -91,6 +92,7 @@ fn choice(ctx: &Rc<Ctx>, row: Row, words: &'static [&'static str]) -> gtk::Widge
     let shown: Vec<String> = words.iter().map(|w| copy::choice(row.key.path, w)).collect();
     let shown: Vec<&str> = shown.iter().map(String::as_str).collect();
     let drop = gtk::DropDown::from_strings(&shown);
+    super::align_list(&drop);
     drop.set_valign(gtk::Align::Center);
     r.add_suffix(&drop);
     let path = row.key.path;
@@ -171,18 +173,18 @@ fn entry(ctx: &Rc<Ctx>, row: Row, secret: bool) -> gtk::Widget {
             .show_peek_icon(true)
             .placeholder_text(form::placeholder(row.key))
             .valign(gtk::Align::Center)
-            .width_request(150)
-            .width_chars(8)
-            .max_width_chars(FIELD_CHARS)
+            .width_request(TEXT_WIDTH)
+            .width_chars(4)
+            .max_width_chars(4)
             .build()
             .upcast()
     } else {
         let e = gtk::Entry::builder()
             .placeholder_text(form::placeholder(row.key))
             .valign(gtk::Align::Center)
-            .width_request(if numeric { 110 } else { 150 })
+            .width_request(if numeric { NUMBER_WIDTH } else { TEXT_WIDTH })
             .width_chars(4)
-            .max_width_chars(if numeric { 13 } else { FIELD_CHARS })
+            .max_width_chars(4)
             .build();
         // An empty field shows the default: that is the value in use, so it reads as one.
         if !row.key.default.is_empty() {

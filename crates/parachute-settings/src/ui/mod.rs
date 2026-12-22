@@ -50,6 +50,8 @@ pub struct Ctx {
     pub autorun: Cell<bool>,
     /// Opens a page by its id; set once the sidebar exists.
     goto: RefCell<Option<Goto>>,
+    /// The command line on the Self-test page.
+    ran: RefCell<Option<gtk::Label>>,
 }
 
 impl Ctx {
@@ -322,6 +324,7 @@ fn build(
         themed: RefCell::new(Vec::new()),
         autorun: Cell::new(autorun),
         goto: RefCell::new(None),
+        ran: RefCell::new(None),
     });
     ctx.retheme();
 
@@ -336,6 +339,8 @@ fn build(
         .selection_mode(gtk::SelectionMode::Single)
         .build();
     nav.add_css_class("nav");
+    // What a narrow window leaves out: the sidebar is then a column of icons.
+    let mut wide_only: Vec<gtk::Widget> = Vec::new();
     for page in &pages {
         stack.add_named(&build_page(&ctx, page), Some(page.id));
         let row = gtk::Box::builder()
@@ -355,13 +360,21 @@ fn build(
             });
         }
         row.append(&icon);
-        row.append(&gtk::Label::builder().label(page.title).xalign(0.0).build());
+        let label = gtk::Label::builder().label(page.title).xalign(0.0).build();
+        row.append(&label);
+        row.set_tooltip_text(Some(page.title));
+        wide_only.push(label.upcast());
         nav.append(&row);
     }
+    // Set while the window changes between its wide and narrow form.
+    let hold = Rc::new(Cell::new(false));
     {
-        let stack = stack.clone();
+        let (stack, hold) = (stack.clone(), hold.clone());
         let ids: Vec<&'static str> = pages.iter().map(|p| p.id).collect();
         nav.connect_row_selected(move |_, row| {
+            if hold.get() {
+                return;
+            }
             if let Some(id) = row.and_then(|r| ids.get(usize::try_from(r.index()).ok()?)) {
                 stack.set_visible_child_name(id);
             }
@@ -392,7 +405,9 @@ fn build(
         .hexpand(false)
         .build();
     sidebar.add_css_class("sidebar-pane");
-    sidebar.append(&paint::brand(&ctx));
+    let (brand, brand_name) = paint::brand(&ctx);
+    wide_only.push(brand_name);
+    sidebar.append(&brand);
     let nav_scroll = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
         .vexpand(true)
@@ -402,7 +417,7 @@ fn build(
     let foot = gtk::Label::builder()
         // One short line under the icons' column that fits in a monospace font too; the
         // version is this crate's (the workspace version), never a constant kept by hand.
-        .label(format!("{} · Saves by itself", env!("CARGO_PKG_VERSION")))
+        .label(format!("{} · Saved automatically", env!("CARGO_PKG_VERSION")))
         .tooltip_text(
             "Settings are saved as you change them. A running assistant uses them the next time it starts.",
         )
@@ -415,6 +430,7 @@ fn build(
         .build();
     foot.add_css_class("foot");
     sidebar.append(&foot);
+    wide_only.push(foot.upcast());
 
     // Content: window controls on top of the page.
     // No header bar: on Hyprland the compositor draws the border and there are no window
@@ -441,11 +457,45 @@ fn build(
         .title("Parachute Settings")
         .default_width(940)
         .default_height(690)
-        .width_request(680)
+        .width_request(620)
         .height_request(480)
         .content(&toasts)
         .build();
     window.add_css_class("parachute");
+    // Half a screen: the words and fields of the page get the room of the sidebar's names.
+    let narrow = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
+        adw::BreakpointConditionLengthType::MaxWidth,
+        820.0,
+        adw::LengthUnit::Px,
+    ));
+    narrow.add_setter(&sidebar, "width-request", Some(&60i32.to_value()));
+    for w in &wide_only {
+        narrow.add_setter(w, "visible", Some(&false.to_value()));
+    }
+    // GTK moves the keyboard focus when the form changes, and the selected page with it to
+    // the next one: keep the page that is open.
+    let keep = {
+        let (nav, hold, ctx) = (nav.clone(), hold.clone(), Rc::downgrade(&ctx));
+        let stack = stack.clone();
+        move |_: &adw::Breakpoint| {
+            if hold.replace(true) {
+                return;
+            }
+            let (nav, hold, ctx, stack) = (nav.clone(), hold.clone(), ctx.clone(), stack.clone());
+            glib::timeout_add_local_once(std::time::Duration::from_millis(120), move || {
+                if let (Some(ctx), Some(page)) = (ctx.upgrade(), stack.visible_child_name()) {
+                    ctx.open_page(&page);
+                }
+                hold.set(false);
+                if let Some(row) = nav.selected_row() {
+                    row.grab_focus();
+                }
+            });
+        }
+    };
+    narrow.connect_apply(keep.clone());
+    narrow.connect_unapply(keep);
+    window.add_breakpoint(narrow);
     let goto = gio::SimpleAction::new("page", Some(glib::VariantTy::STRING));
     {
         let ctx = Rc::downgrade(&ctx);
@@ -586,8 +636,8 @@ fn build_page(ctx: &Rc<Ctx>, page: &form::Page) -> gtk::Widget {
         }
         column.append(&boxed);
     }
-    if let Some(cmd) = form::cli_hint(page) {
-        column.append(&terminal_line(ctx, &cmd));
+    if let Some(line) = terminal_line(ctx, page.id) {
+        column.append(&line);
     }
     let clamp = adw::Clamp::builder()
         .maximum_size(PAGE_WIDTH)
@@ -601,8 +651,20 @@ fn build_page(ctx: &Rc<Ctx>, page: &form::Page) -> gtk::Widget {
         .upcast()
 }
 
+/// Lines a menu's list up with the button's right edge, where the page's column ends.
+pub(super) fn align_list(drop: &gtk::DropDown) {
+    if let Some(list) = drop.last_child().and_downcast::<gtk::Popover>() {
+        list.set_halign(gtk::Align::End);
+    }
+}
+
 /// "In a terminal", the command in its own box, and a button that copies it.
-fn terminal_line(ctx: &Rc<Ctx>, command: &str) -> gtk::Widget {
+fn terminal_line(ctx: &Rc<Ctx>, id: &'static str) -> Option<gtk::Widget> {
+    let command = move |cfg: &parachute_config::Config| {
+        let pages = form::pages();
+        form::cli_hint(pages.iter().find(|p| p.id == id)?, cfg)
+    };
+    let first = command(&ctx.cfg.borrow())?;
     let line = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
         .spacing(10)
@@ -612,7 +674,7 @@ fn terminal_line(ctx: &Rc<Ctx>, command: &str) -> gtk::Widget {
     lead.add_css_class("also");
     line.append(&lead);
     let code = gtk::Label::builder()
-        .label(command)
+        .label(&first)
         .xalign(0.0)
         .ellipsize(gtk::pango::EllipsizeMode::End)
         .selectable(true)
@@ -623,10 +685,21 @@ fn terminal_line(ctx: &Rc<Ctx>, command: &str) -> gtk::Widget {
     copy.add_css_class("quiet");
     copy.set_tooltip_text(Some("Copy the command"));
     line.append(&copy);
-    let (ctx, command) = (ctx.clone(), command.to_string());
+    if id == "selftest" {
+        // The page shows the command of what ran last.
+        ctx.ran.replace(Some(code.clone()));
+    } else {
+        let code = code.clone();
+        ctx.on_reload(move |cfg| {
+            if let Some(now) = command(cfg) {
+                code.set_label(&now);
+            }
+        });
+    }
+    let ctx = ctx.clone();
     copy.connect_clicked(move |b| {
-        b.clipboard().set_text(&command);
+        b.clipboard().set_text(&code.label());
         ctx.toast("Command copied");
     });
-    line.upcast()
+    Some(line.upcast())
 }

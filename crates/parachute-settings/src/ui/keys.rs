@@ -109,10 +109,11 @@ fn own_row(ctx: &Rc<Ctx>, path: &'static str, title: &str, what: &str) -> adw::A
         .visible(false)
         .build();
     let field = gtk::Entry::builder()
-        .placeholder_text("Press the new keys…")
+        .placeholder_text("Press the new keys")
         .width_request(230)
         .build();
-    let clear = button("No key");
+    field.add_css_class("keys");
+    let clear = button("Remove key");
     let cancel = button("Cancel");
     edit.append(&field);
     edit.append(&clear);
@@ -120,10 +121,20 @@ fn own_row(ctx: &Rc<Ctx>, path: &'static str, title: &str, what: &str) -> adw::A
     row.add_suffix(&show);
     row.add_suffix(&edit);
 
+    // The row as it is when nothing is recorded.
+    let calm: Rc<dyn Fn()> = {
+        let (row, field, what) = (row.clone(), field.clone(), what.to_string());
+        Rc::new(move || {
+            field.remove_css_class("error");
+            row.remove_css_class("result-bad");
+            row.set_subtitle(&what);
+        })
+    };
     // Back to the keycaps; the keyboard stays on this row.
     let done: Rc<dyn Fn()> = {
-        let (show, edit, change) = (show.clone(), edit.clone(), change.clone());
+        let (show, edit, change, calm) = (show.clone(), edit.clone(), change.clone(), calm.clone());
         Rc::new(move || {
+            calm();
             grab(&edit, false);
             edit.set_visible(false);
             show.set_visible(true);
@@ -132,10 +143,15 @@ fn own_row(ctx: &Rc<Ctx>, path: &'static str, title: &str, what: &str) -> adw::A
     };
     let store: Rc<dyn Fn(&str)> = {
         let (ctx, done) = (ctx.clone(), done.clone());
+        let (row, field) = (row.clone(), field.clone());
         Rc::new(move |keys| {
             if let Some(other) = used_by(&ctx.cfg.borrow(), path, keys) {
-                ctx.toast(&format!(
-                    "{} is already the key for “{other}”",
+                // Said in the row, like every wrong value.
+                field.add_css_class("error");
+                field.set_text("");
+                row.add_css_class("result-bad");
+                row.set_subtitle(&format!(
+                    "{} is already used for “{other}”. Press other keys.",
                     parachute_config::keys::pretty(keys)
                 ));
                 return;
@@ -147,8 +163,9 @@ fn own_row(ctx: &Rc<Ctx>, path: &'static str, title: &str, what: &str) -> adw::A
         })
     };
     {
-        let (show, edit, field) = (show.clone(), edit.clone(), field.clone());
+        let (show, edit, field, row) = (show.clone(), edit.clone(), field.clone(), row.clone());
         change.connect_clicked(move |_| {
+            row.set_subtitle("Press the keys together, or cancel.");
             field.set_text("");
             show.set_visible(false);
             edit.set_visible(true);
@@ -178,7 +195,7 @@ fn own_row(ctx: &Rc<Ctx>, path: &'static str, title: &str, what: &str) -> adw::A
     // recording, so only one row records. (A window that loses focus keeps it open.)
     let focus = gtk::EventControllerFocus::new();
     {
-        let (show, edit) = (show.clone(), edit.clone());
+        let (show, edit, calm) = (show.clone(), edit.clone(), calm.clone());
         focus.connect_leave(move |_| {
             grab(&edit, false);
             let active = edit
@@ -186,6 +203,7 @@ fn own_row(ctx: &Rc<Ctx>, path: &'static str, title: &str, what: &str) -> adw::A
                 .and_downcast::<gtk::Window>()
                 .is_some_and(|w| w.is_active());
             if active {
+                calm();
                 edit.set_visible(false);
                 show.set_visible(true);
             }

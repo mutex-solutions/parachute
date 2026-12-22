@@ -67,6 +67,7 @@ pub fn mic_list(ctx: &Rc<Ctx>) -> adw::ActionRow {
         .model(&model)
         .valign(gtk::Align::Center)
         .build();
+    super::align_list(&drop);
     drop.set_sensitive(false);
     row.add_suffix(&drop);
     let mut cmd = parachute();

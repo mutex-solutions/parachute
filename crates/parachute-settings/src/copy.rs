@@ -46,7 +46,7 @@ const ROWS: &[(&str, &str, &str)] = &[
     ),
     (
         "voice.stt_early",
-        "Start before you finish",
+        "Transcribe early",
         "Transcribe during your last pause, so the answer comes sooner. Automatic: only for a server on your network.",
     ),
     ("voice.tts", "Service", "What reads the answers aloud."),
@@ -93,7 +93,7 @@ const ROWS: &[(&str, &str, &str)] = &[
     ),
     (
         "turn.merge_ms",
-        "Join what you add",
+        "Join follow-ups",
         "If you go on talking within this time, both parts become one request.",
     ),
     ("turn.silence_ms", "Normal pause", "Silence that ends a request."),
@@ -144,7 +144,7 @@ const ROWS: &[(&str, &str, &str)] = &[
     ),
     (
         "advanced.max_nodes",
-        "Most screen elements",
+        "Screen element limit",
         "How many buttons, texts and fields are read from one window. Empty: the built-in limit.",
     ),
     (

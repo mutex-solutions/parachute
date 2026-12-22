@@ -74,16 +74,15 @@ $ parachute doctor
   ✓ Terminal        Ready, in tmux.
   – Browser         Not running. For tasks on web pages, start it with
                     --force-renderer-accessibility.
-  ✓ Microphone      HD-Audio Generic
+  ✓ Microphone      1 found: HD-Audio Generic.
   ✗ Model           No model is set up.
                     → Open Settings and add your key, or do it here:
                       parachute config set model.provider anthropic   # or openai
                       parachute config set secrets.api_key YOUR_KEY
   – TypeSafe Jev    Off. Optional: it double-checks that a task is done.
-  – Voice           Off. To talk to Parachute, add a speech server or an ElevenLabs key in
-                    Settings → Voice.
+  – Voice           Off. Add a speech server or an ElevenLabs key in Settings → Voice.
 
-  5 passed · 1 to fix · 3 not set up
+  5 of 6 passed · 1 to fix · 3 not set up
   Fix the lines marked ✗, then run parachute doctor again.
 ```
 
@@ -109,7 +108,7 @@ $ parachute demo
   ✓ Keyboard        Typed into a terminal and read the text back.  1.2 s
   – Voice           No voice yet. Add a speech server or an ElevenLabs key in Settings → Voice.
 
-  3 passed · 1 not set up
+  3 of 3 passed · 1 not set up
   Parachute can read and act on this desktop.
 ```
 
@@ -259,7 +258,7 @@ The item is Parachute's mark. It shows the state: idle, listening, thinking, wor
 asking, done or error.
 
 - Left click: Settings.
-- Right click: a menu (Talk to Parachute, Stop while it works, Settings, Self-test, Help).
+- Right click: a menu (Talk to Parachute, Stop while it works, Settings, Self-test, Help, Quit).
 - Middle click: talk.
 
 For another bar, run `parachute bar --watch` as a JSON module (`--format plain` prints

@@ -37,8 +37,8 @@ pub fn accent_text(t: &Theme) -> Rgb {
     let mut c = t.accent;
     let target = if t.dark { Rgb(255, 255, 255) } else { Rgb(0, 0, 0) };
     let mut i = 0;
-    while (c.luma() - t.background.luma()).abs() < 0.35 && i < 8 {
-        c = c.mix(target, 0.15);
+    while contrast(c, t.background) < 4.6 && i < 24 {
+        c = c.mix(target, 0.05);
         i += 1;
     }
     c
@@ -193,6 +193,8 @@ window.parachute .sidebar-pane {{ background-color: {bg}; border-right: 1px soli
 .parachute entry, .parachute passwordentry, .parachute dropdown > button, .parachute button, .parachute spinbutton {{ border-radius: {control}px; box-shadow: none; outline: none; }}
 .parachute entry, .parachute passwordentry {{ background-color: {fill}; border: 1px solid {hairline}; min-height: 36px; padding: 0 12px; color: {fg}; }}
 .parachute entry:focus-within, .parachute passwordentry:focus-within {{ border-color: {accent}; background-color: {fill_hover}; }}
+.parachute entry.keys > text {{ caret-color: transparent; }}
+.parachute row .suffixes {{ margin-left: 10px; }}
 .parachute entry.error, .parachute entry.error:focus-within {{ border-color: {red}; color: {red}; }}
 .parachute entry > text > placeholder, .parachute passwordentry > text > placeholder {{ color: {hint}; opacity: 1; }}
 .parachute dropdown > button, .parachute button.flat-line {{ background-color: {fill}; border: 1px solid {hairline}; min-height: 36px; padding: 0 14px; color: {fg}; font-weight: 500; }}

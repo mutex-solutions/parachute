@@ -32,10 +32,8 @@ const ROWS: &[(&str, &str, Action)] = &[
     ("\u{f0493}", "Settings", Action::Settings),
     ("\u{f0e1e}", "Self-test", Action::Selftest),
     ("\u{f02d7}", "Help", Action::Help),
+    ("\u{f0156}", "Quit", Action::Quit),
 ];
-
-/// What the Talk row says while the assistant is open (the same action toggles it).
-const CLOSE_LABEL: &str = "Close Parachute";
 
 const DOCS_URL: &str = "https://github.com/mutex-solutions/parachute#readme";
 
@@ -49,15 +47,13 @@ fn me() -> Command {
 }
 
 /// The rows to show, top to bottom. While it works, Stop is the first: the menu opens with
-/// its first row selected, so Enter stops.
+/// its first row selected, so Enter stops. With the assistant open there is no Talk row: it
+/// already listens, and the same key closes it, which is what Quit does.
 fn rows(busy: bool, open: bool) -> Vec<(&'static str, &'static str, Action)> {
     let mut rows: Vec<_> = ROWS
         .iter()
-        .filter(|r| busy || r.2 != Action::Stop)
-        .map(|(glyph, label, action)| match action {
-            Action::Talk if open => ("\u{f0156}", CLOSE_LABEL, *action),
-            _ => (*glyph, *label, *action),
-        })
+        .filter(|r| (busy || r.2 != Action::Stop) && (!open || r.2 != Action::Talk))
+        .copied()
         .collect();
     rows.sort_by_key(|r| r.2 != Action::Stop);
     rows
@@ -65,12 +61,7 @@ fn rows(busy: bool, open: bool) -> Vec<(&'static str, &'static str, Action)> {
 
 /// Show the menu and return the chosen action. `None`: dismissed.
 fn pick() -> Result<Option<Action>> {
-    let by_label = |label: &str| {
-        if label.contains(CLOSE_LABEL) {
-            return Some(Action::Talk);
-        }
-        ROWS.iter().find(|r| label.contains(r.1)).map(|r| r.2)
-    };
+    let by_label = |label: &str| ROWS.iter().find(|r| label.contains(r.1)).map(|r| r.2);
     // The keys, as a hint beside the rows they belong to.
     let toggle = parachute_config::Config::load()
         .map(|c| parachute_config::keys::pretty(&c.get("keys.toggle")))
@@ -80,13 +71,13 @@ fn pick() -> Result<Option<Action>> {
         super::state::current().state,
         super::state::State::Idle | super::state::State::Done | super::state::State::Error
     );
+    let open = super::state::ask_pill().is_some();
     let hint = |a: Action| match a {
         Action::Talk => toggle.as_str(),
+        Action::Quit if open => toggle.as_str(),
         Action::Stop => "Esc",
         _ => "",
     };
-    // With the assistant open, the Talk row closes it: say so.
-    let open = super::state::ask_pill().is_some();
     let rows = rows(busy, open);
     if on_path("omarchy-menu-select") {
         let mut cmd = Command::new("omarchy-menu-select");
@@ -280,9 +271,9 @@ mod tests {
         let labels = |busy, open| rows(busy, open).iter().map(|r| r.1).collect::<Vec<_>>();
         assert_eq!(
             labels(false, false),
-            ["Talk to Parachute", "Settings", "Self-test", "Help"]
+            ["Talk to Parachute", "Settings", "Self-test", "Help", "Quit"]
         );
-        assert_eq!(labels(true, true)[..2], ["Stop", CLOSE_LABEL]);
-        assert_eq!(labels(false, true)[0], CLOSE_LABEL);
+        assert_eq!(labels(true, true)[0], "Stop");
+        assert_eq!(labels(false, true), ["Settings", "Self-test", "Help", "Quit"]);
     }
 }

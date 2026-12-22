@@ -144,7 +144,7 @@ pub fn pages() -> Vec<Page> {
             "checker",
             "Checker",
             "checker",
-            "When Parachute says “done”, something else looks at the screen and agrees first.",
+            "Before Parachute says “done”, a second model checks the screen.",
             vec![
                 group("", "", &["checker.model", "checker.early_check"], None),
                 group(
@@ -346,7 +346,10 @@ pub fn short(path: &std::path::Path) -> String {
 }
 
 /// The command shown at the foot of a page, for people who prefer the terminal.
-pub fn cli_hint(page: &Page) -> Option<String> {
+///
+/// It shows the value in use, so running it changes nothing by surprise; an example stands
+/// in for a value that is not set.
+pub fn cli_hint(page: &Page, cfg: &parachute_config::Config) -> Option<String> {
     match page.id {
         "selftest" => return Some("parachute demo".into()),
         "about" => return Some("parachute --help".into()),
@@ -360,10 +363,14 @@ pub fn cli_hint(page: &Page) -> Option<String> {
         .flat_map(|g| &g.rows)
         .map(|r| r.key)
         .find(|k| !k.is_secret())?;
-    let example = if key.example.contains(' ') {
-        format!("\"{}\"", key.example)
+    let value = cfg
+        .file_value(key.path)
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| key.example.to_string());
+    let example = if value.contains(' ') {
+        format!("\"{value}\"")
     } else {
-        key.example.to_string()
+        value
     };
     Some(format!("parachute config set {} {example}", key.path))
 }
@@ -528,12 +535,14 @@ mod tests {
             tooltip(schema::key("secrets.api_key").unwrap()).ends_with("secrets.api_key in secrets.toml")
         );
         let pages = pages();
+        let none = parachute_config::Paths::in_dir("/nonexistent/parachute");
+        let cfg = parachute_config::Config::load_from(none).unwrap();
         assert_eq!(
-            cli_hint(&pages[0]).as_deref(),
+            cli_hint(&pages[0], &cfg).as_deref(),
             Some("parachute config set model.provider openai")
         );
         assert_eq!(
-            cli_hint(pages.last().unwrap()).as_deref(),
+            cli_hint(pages.last().unwrap(), &cfg).as_deref(),
             Some("parachute --help")
         );
     }

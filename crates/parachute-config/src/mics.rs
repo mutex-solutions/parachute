@@ -10,6 +10,17 @@ pub struct Mic {
     pub label: String,
 }
 
+/// `name` without a closing "USB Audio", which says nothing. ALSA cuts names at 31
+/// characters, so it can also end in a part of it ("ThinkPad USB-C Dock Gen2 USB Au").
+fn short(name: &str) -> &str {
+    ["USB Audio", "USB Audi", "USB Aud", "USB Au", "USB A"]
+        .iter()
+        .find_map(|end| name.strip_suffix(end))
+        .map(str::trim_end)
+        .filter(|n| !n.is_empty())
+        .unwrap_or(name)
+}
+
 /// The long name of card `id` in `/proc/asound/cards`, whose entries start with
 /// ` 1 [Microphone     ]: USB-Audio - Yeti Stereo Microphone`.
 fn card_name(cards: &str, id: &str) -> Option<String> {
@@ -17,7 +28,7 @@ fn card_name(cards: &str, id: &str) -> Option<String> {
         let (head, name) = l.split_once("]:")?;
         let (_, card) = head.split_once('[')?;
         let name = name.split_once(" - ").map_or(name, |(_, n)| n).trim();
-        (card.trim() == id && !name.is_empty()).then(|| name.to_string())
+        (card.trim() == id && !name.is_empty()).then(|| short(name).to_string())
     })
 }
 
@@ -66,6 +77,16 @@ pub fn named(names: &str) -> Vec<Mic> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cut_name_loses_its_stump() {
+        assert_eq!(
+            short("ThinkPad USB-C Dock Gen2 USB Au"),
+            "ThinkPad USB-C Dock Gen2"
+        );
+        assert_eq!(short("USB Audio"), "USB Audio");
+        assert_eq!(short("Yeti Stereo Microphone"), "Yeti Stereo Microphone");
+    }
 
     #[test]
     fn each_card_is_listed_once_by_its_name() {

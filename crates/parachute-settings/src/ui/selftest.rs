@@ -152,6 +152,10 @@ impl Results {
         if let (None, Some(how)) = (&fix, &check.fix) {
             text.push_str(&format!("\n{how}"));
         }
+        if fix.is_some() {
+            // The button beside it says where.
+            text = text.replace(" in Settings → Voice", "");
+        }
         let more = check.note.clone();
         self.rows.append(&line(
             mark.upcast_ref(),
@@ -163,16 +167,29 @@ impl Results {
     }
 
     /// The headline and the text for "Copy report".
-    fn end(&self, command: &str, checks: &[Check], seconds: f64) {
+    fn end(&self, ctx: &Ctx, command: &str, checks: &[Check], seconds: f64) {
         let headline = report::headline(checks, seconds);
         let class = if !report::passed(checks) {
-            "bad"
+            ""
         } else if checks.iter().any(|c| c.status == Status::Warn) {
             "warn"
         } else {
             "good"
         };
         self.say(&headline, class);
+        // Only what is wrong is red.
+        let bad = format!(
+            "{} to fix",
+            checks.iter().filter(|c| c.status == Status::Fail).count()
+        );
+        if class.is_empty() {
+            let red = ctx.theme.borrow().red.hex();
+            self.headline
+                .set_markup(&headline.replace(&bad, &format!("<span foreground=\"{red}\">{bad}</span>")));
+        }
+        if let Some(line) = ctx.ran.borrow().as_ref() {
+            line.set_label(&format!("parachute {command}"));
+        }
         self.text.replace(format!(
             "$ parachute {command}\n{headline}\n{}",
             report::text(checks)
@@ -291,7 +308,7 @@ pub fn page(ctx: &Rc<Ctx>) -> gtk::Widget {
                     None => {}
                 }
             };
-            let (b, check, results) = (b.clone(), check.clone(), results.clone());
+            let (ctx, b, check, results) = (ctx.clone(), b.clone(), check.clone(), results.clone());
             stream(cmd, on_line, move |_, err| {
                 b.set_sensitive(true);
                 check.set_sensitive(true);
@@ -307,7 +324,7 @@ pub fn page(ctx: &Rc<Ctx>) -> gtk::Widget {
                     );
                     return;
                 }
-                results.end("demo", &checks, started.elapsed().as_secs_f64());
+                results.end(&ctx, "demo", &checks, started.elapsed().as_secs_f64());
             });
         });
     }
@@ -329,7 +346,7 @@ pub fn page(ctx: &Rc<Ctx>) -> gtk::Widget {
                         for c in &checks {
                             results.finished(&ctx, c, false);
                         }
-                        results.end("doctor", &checks, started.elapsed().as_secs_f64());
+                        results.end(&ctx, "doctor", &checks, started.elapsed().as_secs_f64());
                     }
                     None => results.say("The setup check did not start. Is parachute installed?", "bad"),
                 }

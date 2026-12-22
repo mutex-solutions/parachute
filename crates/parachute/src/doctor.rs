@@ -389,7 +389,11 @@ fn microphone() -> Line {
                 0 => String::new(),
                 n => format!(" and {n} more"),
             };
-            Line::ok("microphone", format!("{}{more}", first.join(", "))).note(names.join(", "))
+            Line::ok(
+                "microphone",
+                format!("{} found: {}{more}.", names.len(), first.join(", ")),
+            )
+            .note(names.join(", "))
         }
         Err(e) => Line::warn(
             "microphone",
@@ -594,7 +598,7 @@ fn voice() -> Vec<Line> {
     if local.is_none() && eleven.is_none() {
         return vec![Line::skip(
             "voice",
-            "Off. To talk to Parachute, add a speech server or an ElevenLabs key in Settings → Voice.",
+            "Off. Add a speech server or an ElevenLabs key in Settings → Voice.",
         )];
     }
     let mut lines = Vec::new();

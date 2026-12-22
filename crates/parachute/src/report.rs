@@ -85,10 +85,15 @@ const NAME: usize = 15;
 /// Where the text starts: the margin, the mark and the names' column.
 const INDENT: usize = 4 + NAME + 1;
 
+/// Stands for a space that is not a place to break a line.
+const GLUE: char = '\u{1}';
+
 /// `text` in lines of at most `width` characters, broken between words. A longer word
 /// stays whole.
 fn wrap(text: &str, width: usize) -> Vec<String> {
     let mut lines = vec![String::new()];
+    // A menu path ("Settings → Voice") and what is joined with `GLUE` stay on one line.
+    let text = text.replace(" → ", &format!("{GLUE}→{GLUE}"));
     for word in text.split_whitespace() {
         let line = lines.last_mut().map_or(0, |l| l.chars().count());
         if line > 0 && line + 1 + word.chars().count() > width {
@@ -99,6 +104,9 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
             }
             l.push_str(word);
         }
+    }
+    for l in &mut lines {
+        *l = l.replace(GLUE, " ");
     }
     lines
 }
@@ -173,15 +181,18 @@ impl Line {
         let pad = " ".repeat(INDENT);
         let room = width.saturating_sub(INDENT).max(20);
         let time = self.ms.map(time).unwrap_or_default();
-        let mut text = wrap(&self.detail, room);
-        // The time goes behind the last line when it fits there, else on a line of its own.
-        if !time.is_empty() {
-            let last = text.last().map_or(0, |l| l.chars().count());
-            let time = format!("{}{time}{off}", paint("\x1b[2m"));
-            match text.last_mut() {
-                Some(l) if last + 2 + 8 <= room => l.push_str(&format!("  {time}")),
-                _ => text.push(time),
-            }
+        // The time stays with the last word.
+        let detail = if time.is_empty() {
+            self.detail.clone()
+        } else {
+            let time = time.replace(' ', &GLUE.to_string());
+            format!("{}{GLUE}{GLUE}{time}", self.detail.trim_end())
+        };
+        let mut text = wrap(&detail, room);
+        if let Some(l) = text.last_mut().filter(|_| !time.is_empty()) {
+            let words = l.len() - time.len();
+            l.insert_str(words, paint("\x1b[2m"));
+            l.push_str(off);
         }
         let mut out = format!(
             "  {}{}{off} {}{:<NAME$}{off} {}\n",
@@ -209,10 +220,15 @@ pub fn all_ok(lines: &[Line]) -> bool {
     lines.iter().all(|l| l.status != Status::Fail)
 }
 
-/// The last line of a report: `7 passed · 1 to fix · 2 not set up`.
+/// The last line of a report: `7 of 8 passed · 1 to fix · 2 not set up`, the same words as
+/// on the Self-test page. What is not set up was not tried, so it is not counted.
 pub fn summary(lines: &[Line]) -> String {
     let count = |s: Status| lines.iter().filter(|l| l.status == s).count();
-    let mut parts = vec![format!("{} passed", count(Status::Ok))];
+    let mut parts = vec![format!(
+        "{} of {} passed",
+        count(Status::Ok),
+        lines.len() - count(Status::Skip)
+    )];
     for (status, word) in [
         (Status::Fail, "to fix"),
         (Status::Warn, "to look at"),
@@ -301,12 +317,12 @@ mod tests {
             Line::skip("c", ""),
         ];
         assert!(all_ok(&lines));
-        assert_eq!(summary(&lines), "1 passed · 1 to look at · 1 not set up");
+        assert_eq!(summary(&lines), "1 of 2 passed · 1 to look at · 1 not set up");
         lines.push(Line::fail("d", "", "do y"));
         assert!(!all_ok(&lines));
         assert_eq!(
             summary(&lines),
-            "1 passed · 1 to fix · 1 to look at · 1 not set up"
+            "1 of 3 passed · 1 to fix · 1 to look at · 1 not set up"
         );
         let j = json("checks", &lines);
         assert_eq!(j["ok"], false);

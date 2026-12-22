@@ -40,7 +40,7 @@ BarWidget {
   readonly property bool failed: phase === "error"
   readonly property bool still: Style.reduceMotion
   // States that show a badge at the mark's lower right.
-  readonly property bool badged: phase !== "idle" && phase !== "working"
+  readonly property bool badged: phase !== "idle"
 
   readonly property var phases: ["idle", "listening", "thinking", "working", "asking", "done", "error"]
 
@@ -230,7 +230,7 @@ BarWidget {
   // grid: a scalloped dome, two cords and the payload. The whole mark is the
   // same in every state; the colour and a small badge at the lower right say
   // what Parachute is doing (dot: listening, three dots: thinking, ring:
-  // asking, tick: done, "!": error; working has no badge, the dome breathes).
+  // asking, tick: done, "!": error, play triangle: working, while the dome breathes).
   // While a badge shows, the mark tucks up and to the left so the badge has a
   // corner of its own and never touches the cords. Listening also hollows the
   // canopy, so it cannot be mistaken for working (same colour, filled).
@@ -262,7 +262,7 @@ BarWidget {
         width: 24
         height: 24
         preferredRendererType: Shape.CurveRenderer
-        transformOrigin: root.phase === "working" ? Item.Center : Item.TopLeft
+        transformOrigin: Item.TopLeft
         scale: tuck * (root.phase === "working" ? 0.97 + 0.06 * root.breath : 1)
         // Making room for a badge is a short move, not a jump.
         property real tuck: root.badged ? 0.82 : 1
@@ -314,6 +314,21 @@ BarWidget {
           capStyle: ShapePath.RoundCap
           joinStyle: ShapePath.RoundJoin
           PathSvg { path: root.failed ? "M 19.8 14.6 L 19.8 19.2 M 19.8 22.6 L 19.8 22.61" : "M 15.4 19.4 L 18.2 22.4 L 22.8 16.2" }
+        }
+      }
+
+      // Working: a small play triangle.
+      Shape {
+        width: 24
+        height: 24
+        preferredRendererType: Shape.CurveRenderer
+        visible: root.phase === "working"
+        ShapePath {
+          strokeWidth: 1.4
+          strokeColor: root.paint
+          fillColor: root.paint
+          joinStyle: ShapePath.RoundJoin
+          PathSvg { path: "M 17.4 16.4 L 22.8 19.8 L 17.4 23.2 Z" }
         }
       }
 
