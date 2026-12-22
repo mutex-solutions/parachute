@@ -262,7 +262,7 @@ A failed step stops the program. The runtime reports it as JSON:
  "elapsed_ms":10025,"failure":1,"observed":"false","path":"/steps/1","reason":"timeout","repairable":true}
 ```
 
-This one is from a real run (`parachute-lab/scratch/latency/e2e/all-gpt-6.1-terra/d3-r1.log`): eBay returned an error page, so the product heading never appeared.
+This one is from a real run (a gpt-6.1-terra end-to-end test run): eBay returned an error page, so the product heading never appeared.
 
 | Reason | Meaning |
 |---|---|
@@ -282,7 +282,7 @@ This one is from a real run (`parachute-lab/scratch/latency/e2e/all-gpt-6.1-terr
 
 ### Three real programs
 
-Run logs keep the model's note and the effects, not the program text. So these three were captured by replaying views saved in run logs (`parachute-lab/android-tools/scratch/c1.log`, `a2.log`, `d1.log`) to gpt-6.1-terra with the current prompt, using the `plan` example (section 10). In each case the program has the same effect as the one the log shows.
+Run logs keep the model's note and the effects, not the program text. So these three were captured by replaying views saved in run logs (three on-device test runs) to gpt-6.1-terra with the current prompt, using the `plan` example (section 10). In each case the program has the same effect as the one the log shows.
 
 **Dial a number without calling.** Task: "Open the Phone app and dial 5551234, but do not press call." The view is the home screen. The dialer's app map supplies the `tel:` link and the formatted value, so one segment finishes the task. Logged effect: `open tel:5551234 ok`.
 
@@ -592,7 +592,7 @@ When the early check ends a run, the summary is the answer of a `done` reply if 
 
 ### 7.2 Measured
 
-From `parachute-lab/reports/latency.md`. "base" is the commit before these techniques; "all" has everything on. The numbers are medians.
+From the latency measurements made while building these techniques. "base" is the commit before these techniques; "all" has everything on. The numbers are medians.
 
 Android, core on the computer, emulator, 4 tasks × 2 runs per model:
 
