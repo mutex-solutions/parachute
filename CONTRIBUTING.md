@@ -9,6 +9,8 @@ cargo test --workspace
 shellcheck -s sh install.sh scripts/*.sh android/build.sh    # when you touched a script
 ```
 
+When you add or change a setting in `crates/parachute-config/src/schema.rs`, run `scripts/gen-config-docs.sh` and copy the same tables into `docs/configure-with-an-agent.md`; a test fails while either is stale. User docs are in `docs/` (index: `docs/README.md`): keep commands and their output real.
+
 `parachute doctor` and `parachute demo` check a desktop without a model; run them after changes to the Linux platform. Releases: `docs/releasing.md`.
 
 ## Where things go

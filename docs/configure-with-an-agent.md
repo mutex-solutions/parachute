@@ -75,7 +75,7 @@ agent can rely on its exit code (0 written, 1 refused).
 ## Steps for an agent
 
 1. Run `parachute config path` and `parachute config show`. If `parachute` is not
-   installed, stop and say so (install: see README.md).
+   installed, stop and say so (install: see docs/getting-started-omarchy.md).
 2. If `config show` or `config path` mentions a legacy env file, run
    `parachute config migrate` first.
 3. Ask the user what you do not know. Never invent an endpoint, a model id or a key.
@@ -185,6 +185,7 @@ entry id → command and arguments.
 ## Every key
 
 Generated from the binary (`parachute config schema --markdown`); the binary is the truth.
+The same tables, with more notes for people, are in [configuration.md](configuration.md).
 "(unset)" means the key has no default and the built-in behaviour described applies.
 `auto` values leave the choice to Parachute.
 
@@ -312,6 +313,15 @@ Notes on keys:
 - Environment variables that Parachute also honours without a config key:
   `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL`, `OPENAI_API_KEY`,
   `OPENAI_BASE_URL` (used when the `PARACHUTE_*` ones and the files say nothing).
+
+## Android
+
+The Android app is not configured with files or with `parachute config`. Its settings
+live in the app and its keys in the Android Keystore, so the user enters them on the
+phone: Settings → Model (API kind, base URL, model id, key, "Test connection"). Walk the
+user through [getting-started-android.md](getting-started-android.md); do not ask them to
+paste a key into a chat. Debug builds (not the released APK) also accept settings over
+`adb`; see `android/app/src/debug/java/dev/parachute/android/DebugReceiver.kt`.
 
 ## Verify
 

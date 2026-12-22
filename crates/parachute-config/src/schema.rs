@@ -664,7 +664,8 @@ pub fn turn_preset_silences(preset: &str) -> (u32, u32, u32) {
     }
 }
 
-/// The schema as Markdown tables, one per section: used for `docs/configure-with-an-agent.md`.
+/// The schema as Markdown tables, one per section: used for `docs/configuration.md` and
+/// `docs/configure-with-an-agent.md`.
 pub fn markdown() -> String {
     let mut out = String::new();
     for s in SECTIONS {
@@ -760,6 +761,17 @@ mod tests {
         assert!(
             guide.contains(&markdown()),
             "docs/configure-with-an-agent.md: the key tables are stale"
+        );
+    }
+
+    /// The configuration reference carries the schema too.
+    /// Regenerate with `scripts/gen-config-docs.sh`.
+    #[test]
+    fn the_reference_has_the_current_schema() {
+        let reference = include_str!("../../../docs/configuration.md");
+        assert!(
+            reference.contains(&markdown()),
+            "docs/configuration.md: the key tables are stale; run scripts/gen-config-docs.sh"
         );
     }
 
