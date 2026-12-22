@@ -15,7 +15,7 @@ import kotlin.concurrent.thread
  *   adb shell am broadcast -n dev.parachute.android/.AppDebugReceiver -a dev.parachute.android.debug.ACT --es action Dismiss
  *       what the pill's buttons do: TapToTalk, Stop, Dismiss, OpenSettings, PlanYes, PlanNo
  *   ... -a dev.parachute.android.debug.PLAN --es summary "..."     show a plan as plan-check mode would; logs the answer
- *   ... -a dev.parachute.android.debug.SCREEN --es name selftest [--ez run true]
+ *   ... -a dev.parachute.android.debug.SCREEN --es name selftest [--ez run true]   (settings: [--es page model|checker|voice|turn|look|calling])
  *       opens a screen: home, welcome, settings, selftest, help (the app must be in front)
  */
 class AppDebugReceiver : BroadcastReceiver() {
@@ -42,7 +42,7 @@ class AppDebugReceiver : BroadcastReceiver() {
                     else -> MainActivity::class.java
                 }
                 val from = MainActivity.current ?: return Log.w("ParachuteDebug", "open the app first").let { }
-                from.startActivity(Intent(from, screen).putExtra("run", intent.getBooleanExtra("run", false)).putExtra("step", intent.getIntExtra("step", -1)))
+                from.startActivity(Intent(from, screen).putExtra("run", intent.getBooleanExtra("run", false)).putExtra("step", intent.getIntExtra("step", -1)).putExtra("page", intent.getStringExtra("page")))
             }
         }
     }

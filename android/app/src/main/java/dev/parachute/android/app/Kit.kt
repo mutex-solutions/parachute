@@ -53,7 +53,7 @@ object Kit {
     val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
 
     fun lp(w: Int = MATCH, h: Int = WRAP, weight: Float = 0f, top: Int = 0, start: Int = 0, end: Int = 0, bottom: Int = 0, gravity: Int = Gravity.NO_GRAVITY) =
-        LinearLayout.LayoutParams(w, h, weight).apply { setMargins(start, top, end, bottom); this.gravity = gravity }
+        LinearLayout.LayoutParams(w, h, weight).apply { setMargins(start, top, end, bottom); if (gravity != Gravity.NO_GRAVITY) this.gravity = gravity }
 
     // ---- text --------------------------------------------------------------------------------------------------
 
