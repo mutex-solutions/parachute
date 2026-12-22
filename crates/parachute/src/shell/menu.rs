@@ -61,6 +61,10 @@ fn pick() -> Result<Option<Action>> {
     if on_path("omarchy-menu-select") {
         let mut cmd = Command::new("omarchy-menu-select");
         cmd.arg("Parachute");
+        // Omarchy's tools need this; a command started outside the session may lack it.
+        if std::env::var_os("OMARCHY_PATH").is_none() {
+            cmd.env("OMARCHY_PATH", "/usr/share/omarchy");
+        }
         for (glyph, label, action) in ROWS {
             match hint(*action) {
                 "" => cmd.arg(format!("{glyph}\t{label}")),

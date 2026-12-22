@@ -315,10 +315,17 @@ pub fn waybar_remove(text: &str) -> String {
         let ws = rest.len() - rest.trim_start().len();
         if rest.trim_start().starts_with(',') {
             end += ws + 1;
+        }
+        // Alone on its line: the line goes. Else the spaces after the comma go.
+        let line = out[..at].rfind('\n').map_or(0, |i| i);
+        let alone = out[line..at].trim().is_empty() && out[end..].starts_with('\n');
+        if alone {
+            out.replace_range(line..end, "");
+        } else {
             let rest = &out[end..];
             end += rest.len() - rest.trim_start_matches(' ').len();
+            out.replace_range(at..end, "");
         }
-        out.replace_range(at..end, "");
     }
     out
 }
@@ -360,15 +367,17 @@ pub fn waybar_add(text: &str, exe: &str) -> Result<String> {
         .context(
             "the Waybar config has no \"modules-right\" list; add \"custom/parachute\" to a list yourself",
         )?;
-    let empty = out[list..].trim_start().starts_with(']');
-    out.insert_str(
-        list,
-        if empty {
-            "\"custom/parachute\""
-        } else {
-            "\"custom/parachute\", "
-        },
-    );
+    let rest = &out[list..];
+    let entry = if rest.trim_start().starts_with(']') {
+        "\"custom/parachute\"".to_string()
+    } else if let Some(after) = rest.strip_prefix('\n') {
+        // One entry per line: ours gets its own line, indented like the next.
+        let indent = &after[..after.len() - after.trim_start_matches([' ', '\t']).len()];
+        format!("\n{indent}\"custom/parachute\",")
+    } else {
+        "\"custom/parachute\", ".to_string()
+    };
+    out.insert_str(list, &entry);
     let end = out.rfind('}').context("the Waybar config has no closing brace")?;
     let before = out[..end].trim_end();
     let comma = if before.ends_with(',') || before.ends_with('{') {
@@ -720,8 +729,19 @@ mod tests {
     fn waybar_add_then_remove_gives_the_file_back() {
         let added = waybar_add(WAYBAR, "/usr/bin/parachute").unwrap();
         assert!(
-            added.contains("\"modules-right\": [\"custom/parachute\", \n    \"group/tray-expander\""),
+            added.contains("\"modules-right\": [\n    \"custom/parachute\",\n    \"group/tray-expander\""),
             "{added}"
+        );
+        assert_eq!(
+            waybar_remove(&added),
+            WAYBAR,
+            "remove gives the file back, byte for byte"
+        );
+        let one_line = "{ \"modules-right\": [\"clock\"] }";
+        let added_one = waybar_add(one_line, "p").unwrap();
+        assert!(
+            added_one.contains("[\"custom/parachute\", \"clock\"]"),
+            "{added_one}"
         );
         assert!(added.contains("\"exec\": \"/usr/bin/parachute bar --watch\""));
         assert!(added.contains("// Omarchy's bar"), "comments stay");
