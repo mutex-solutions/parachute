@@ -348,7 +348,7 @@ On the command line the last five are turned off with `PARACHUTE_STREAM=0`, `PAR
 `fastpath::opening` reads a task that starts with an opening verb ("open", "launch", "start"), an optional article and a name of up to three words. The platform's `can_open` must confirm the name as exactly one installed app that has no window yet (Linux: exact desktop-entry id or name, Hyprland only; Android: exact label or package). Then the runtime runs `{"open": X}` itself, through the same policy and runtime as any step, and records it as `turn 0` in the history, so the first view the planner gets is the app.
 
 - If opening is the whole task ("Open the calculator."), the done-checker is asked at once; a confirmed check ends the run with no planner call.
-- If the app has a TARGET APP MAP and the task goes on ("Open Settings and turn on Dark theme"), the fast path stays out: the map lets one reply open the app (often by a deep link) and carry on, which is faster than opening first and planning second.
+- If the task goes on and the app's TARGET APP MAP offers a link that opens it at the right place (`tel:`, `smsto:`, `https://`), the fast path stays out: one reply opens the link and is done, and opening the app's first screen ahead of it would only add a second launch to wait for.
 
 #### Live progress lines
 

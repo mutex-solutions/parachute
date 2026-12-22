@@ -3,8 +3,9 @@
 //! Most everyday requests begin by naming an app. Waiting about two seconds for the planner to
 //! answer `{"open": "X"}` is dead time on screen, and it costs a second model call to look at
 //! the app once it is there. When the task plainly starts with "open <an installed app>", the
-//! runtime opens it at once, so the first thing the planner sees is the app itself. When the
-//! task asks for nothing else, the done-checker alone decides and no planner call is made.
+//! runtime opens it at once, so something happens on screen in the first tenth of a second and
+//! the first thing the planner sees is the app itself. When the task asks for nothing else, the
+//! done-checker alone decides and no planner call is made.
 //!
 //! The parse is deliberately narrow: an opening verb, an optional article, then a name the
 //! platform confirms as exactly one installed app ([`super::Platform::can_open`]). Anything
@@ -98,6 +99,13 @@ pub fn opening(task: &str) -> Option<Opening> {
     })
 }
 
+/// True when an app map names a link that opens the app at the right place.
+pub fn offers_link(map: &str) -> bool {
+    ["tel:", "smsto:", "mailto:", "://"]
+        .iter()
+        .any(|l| map.contains(l))
+}
+
 impl Opening {
     /// True when the task asks for nothing but opening `app` (one of the candidates):
     /// "Open the calculator.", "open Files app please".
@@ -147,6 +155,17 @@ mod tests {
         assert_eq!(opening("Open"), None);
         // Parsed, but no platform has an app called "a" or "a new tab": `can_open` says no.
         assert_eq!(first("Open a new tab in Chromium").as_deref(), Some("a new tab"));
+    }
+
+    #[test]
+    fn knows_a_map_with_a_deep_link() {
+        assert!(offers_link(
+            r#"Fastest way: {"open":"smsto:<number>"} opens the conversation"#
+        ));
+        assert!(offers_link(r#"{"open":"https://example.com"}"#));
+        assert!(!offers_link(
+            "Settings. First screen: Search settings, Network & internet"
+        ));
     }
 
     #[test]

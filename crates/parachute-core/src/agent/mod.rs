@@ -794,8 +794,11 @@ pub fn run_task<P: Platform + ?Sized>(
 }
 
 /// The app the fast path may open for `task`, and whether opening it is the whole task.
-/// An app with a TARGET APP MAP is left to the planner unless opening is all that is asked:
-/// its map lets one reply open the app (often by a deep link) and carry on, which is faster.
+///
+/// One case is left to the planner: the task goes on after the app, and the app's TARGET APP
+/// MAP offers a link that opens it at the right place (`tel:`, `smsto:`, `https://`). There one
+/// reply opens the link and is done, and opening the app's first screen ahead of it would only
+/// add a second launch to wait for.
 fn fast_open_target<P: Platform + ?Sized>(
     platform: &mut P,
     task: &str,
@@ -804,8 +807,11 @@ fn fast_open_target<P: Platform + ?Sized>(
     let opening = fastpath::opening(task)?;
     let app = opening.candidates.iter().find(|c| platform.can_open(c))?.clone();
     let whole = opening.is_whole_task(&app);
-    let mapped = opts.target_maps && !maps::for_task(task, platform.platform(), None).is_empty();
-    (whole || !mapped).then_some((app, whole))
+    let linked = opts.target_maps
+        && maps::for_task(task, platform.platform(), None)
+            .iter()
+            .any(|(_, map)| fastpath::offers_link(map));
+    (whole || !linked).then_some((app, whole))
 }
 
 /// True if `goal` can only hold when a file exists: a `file` test, or an `all` with one in it.
