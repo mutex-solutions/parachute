@@ -50,6 +50,7 @@ Rules for a good task: the setup makes the start state the same every time; the 
 ## Safety
 
 - **Omarchy:** every task runs with a scratch `HOME` (`EVAL_HOME`, default `~/.local/state/parachute-eval/home`) that is wiped before each task. Files, LibreOffice, Chromium and Papers are started with that `HOME`, and the agent's own terminal is a private tmux server with it, so your documents, browser profile and shell history are not touched. Only windows the task opened are closed afterwards. `EVAL_WORKSPACE` moves the run to a workspace of its own.
+- **Close Files first.** The Omarchy file manager runs as one instance. If a Files window is already open, the tasks reuse it, and it shows your real home, not the scratch one. A Files task can then create or rename things in your real `~/Documents`.
 - **Android:** the setup clears the data of Clock, Contacts' storage and the Files app, and changes settings (dark theme, Wi-Fi, screen timeout). Use an emulator or a test phone.
 
 ## Reading failures
