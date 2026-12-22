@@ -104,17 +104,12 @@ fn pick() -> Result<Option<Action>> {
     Ok(by_label(&String::from_utf8_lossy(&out.stdout)))
 }
 
-/// Run the assistant's `verb`. The assistant's command has had two spellings
-/// (`parachute assistant toggle`, `parachute toggle`); the argument parser answers an
-/// unknown one with exit code 2, and then the next is tried, down to the `listen` fallback
-/// of a build without the on-screen assistant.
-fn assistant(verb: &str, fallback: &[&str]) -> Result<()> {
-    let tries: [&[&str]; 3] = [&["assistant", verb], &[verb], fallback];
+/// Run the first of `tries` that this build knows. The argument parser answers an unknown
+/// command with exit code 2, and then the next is tried: the on-screen assistant's command
+/// first, then the `listen` fallback of a build without it.
+fn first_known(tries: &[&[&str]]) -> Result<()> {
     for args in tries {
-        if args.is_empty() {
-            continue;
-        }
-        let status = me().args(args).stderr(Stdio::null()).status()?;
+        let status = me().args(*args).stderr(Stdio::null()).status()?;
         if status.code() != Some(2) {
             break;
         }
@@ -144,10 +139,10 @@ fn in_terminal(command: &str) -> Result<()> {
 /// Do one action.
 pub fn act(action: Action) -> Result<()> {
     match action {
-        Action::Talk => assistant("toggle", &["listen", "--once"]),
-        Action::Stop => assistant("stop", &["listen", "--stop"]),
+        Action::Talk => first_known(&[&["assistant", "toggle"], &["listen", "--once"]]),
+        Action::Stop => first_known(&[&["stop"], &["listen", "--stop"]]),
         Action::Quit => {
-            assistant("dismiss", &["listen", "--stop"])?;
+            first_known(&[&["assistant", "close"], &["listen", "--stop"]])?;
             let _ = std::fs::remove_file(super::state::state_file());
             Ok(())
         }
