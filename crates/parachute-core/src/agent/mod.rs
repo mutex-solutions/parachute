@@ -184,7 +184,7 @@ pub struct Timing {
     pub run_ms: u64,
     pub check_ms: u64,
     pub harness_ms: u64,
-    /// From the start of the run to the first effect delivered (0: none).
+    /// From the start of the run to the sending of the first effect that was delivered (0: none).
     pub first_action_ms: u64,
 }
 

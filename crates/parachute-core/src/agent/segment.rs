@@ -232,7 +232,7 @@ impl Live {
     }
 }
 
-/// Notes when the first effect is delivered.
+/// Notes when the first effect that was delivered was sent, and which texts were typed.
 struct Timed<'a, B: Backend + ?Sized> {
     inner: &'a mut B,
     first: &'a mut Option<Instant>,
@@ -257,9 +257,12 @@ impl<B: Backend + ?Sized> Backend for Timed<'_, B> {
             Effect::Type { text, .. } => Some(text.clone()),
             _ => None,
         };
+        // An `open` now lasts until the app's window is up: the action is on screen from the
+        // moment it is sent, so that moment is the "first action", not the return.
+        let sent = Instant::now();
         let r = self.inner.dispatch(effect);
         if r.is_ok() {
-            self.first.get_or_insert_with(Instant::now);
+            self.first.get_or_insert(sent);
             self.typed.extend(typed);
         }
         r
