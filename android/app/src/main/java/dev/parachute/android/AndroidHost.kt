@@ -9,6 +9,8 @@ import com.phoneuse.screen.ScreenSnapshot
 import com.phoneuse.screen.UiNode
 import com.phoneuse.service.AccessibilityTreeReader
 import com.phoneuse.service.PhoneUseAccessibilityService
+import dev.parachute.android.ui.UiBus
+import dev.parachute.android.ui.UiState
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
@@ -42,6 +44,7 @@ class AndroidHost : Host {
                 "observe" -> observe(c.snapshot())
                 "click" -> {
                     val node = node(a)
+                    actingAt(node)
                     var how = "action"
                     var done = c.click(node)
                     if (!done) {
@@ -52,9 +55,10 @@ class AndroidHost : Host {
                     }
                     JSONObject().put("done", done).put("how", how)
                 }
-                "set_text" -> done(c.setText(node(a), a.getString("text")))
+                "set_text" -> done(c.setText(node(a).also { actingAt(it) }, a.getString("text")))
                 "focus" -> {
                     val node = node(a)
+                    actingAt(node)
                     val live = AccessibilityTreeReader(service).resolve(node) ?: throw IllegalStateException("stale: node gone")
                     val ok = live.performAction(AccessibilityNodeInfo.ACTION_FOCUS) ||
                         (node.editable && live.performAction(AccessibilityNodeInfo.ACTION_CLICK))
@@ -95,6 +99,12 @@ class AndroidHost : Host {
     }
 
     private fun done(ok: Boolean) = JSONObject().put("done", ok)
+
+    /** Tells the overlay where the agent is about to act, for the tap mark. */
+    private fun actingAt(node: UiNode) {
+        val b = node.uncovered ?: node.bounds
+        if (!b.isEmpty) UiBus.publish(UiState.ActingAt(b.left, b.top, b.right, b.bottom))
+    }
 
     private fun node(a: JSONObject): UiNode {
         if (a.getLong("gen") != gen) throw IllegalStateException("stale: the screen was read again since this handle")

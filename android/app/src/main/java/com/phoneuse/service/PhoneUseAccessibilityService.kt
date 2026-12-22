@@ -24,6 +24,8 @@ class PhoneUseAccessibilityService : AccessibilityService() {
         refreshIgnoredWindows()
         hostSocket?.stop()
         hostSocket = dev.parachute.android.HostSocket(dev.parachute.android.AndroidHost.shared).also { it.start() }
+        // Parachute's pill, edge glow and tap marks are windows of this service.
+        dev.parachute.android.ui.Overlay.attach(this)
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -64,6 +66,7 @@ class PhoneUseAccessibilityService : AccessibilityService() {
     private fun stopHostSocket() {
         hostSocket?.stop()
         hostSocket = null
+        dev.parachute.android.ui.Overlay.detach(this)
     }
 
     override fun onUnbind(intent: Intent?): Boolean {

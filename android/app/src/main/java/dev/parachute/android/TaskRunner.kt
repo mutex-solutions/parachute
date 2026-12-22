@@ -7,7 +7,12 @@ import android.os.SystemClock
 import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
+import dev.parachute.android.ui.UiAction
+import dev.parachute.android.ui.UiBus
+import dev.parachute.android.ui.UiState
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.CopyOnWriteArraySet
 import kotlin.concurrent.thread
 
@@ -23,7 +28,8 @@ data class VoiceTiming(
 
 /**
  * Runs one task at a time through the Rust core on a worker thread, and tells the UI, the notification and the
- * overlay what happens. It lives as long as the process, so a run survives the activity going to the back.
+ * pill (through [UiBus]: Working, Approval, Done, Error) what happens. The pill's Stop and its approval answers
+ * come back the same way. It lives as long as the process, so a run survives the activity going to the back.
  */
 object TaskRunner {
     interface Listener {
@@ -44,6 +50,60 @@ object TaskRunner {
 
     @Volatile private var runningId = 0L
     @Volatile private var stopped = false
+
+    /** How long a risky step waits for the user's answer on the pill. No answer means no. */
+    private const val APPROVAL_MS = 60_000L
+
+    /** What the pill shows while the task runs. */
+    @Volatile private var title = ""
+    @Volatile private var step = ""
+    @Volatile private var stepsDone = 0
+    @Volatile private var startedAt = 0L
+
+    /** The question the pill is showing; [Pending.answer] is called once, by the tap, Stop or the time-out. */
+    private class Pending(val id: Long) {
+        val latch = CountDownLatch(1)
+        @Volatile var allowed = false
+        fun answer(yes: Boolean) { if (latch.count > 0) { allowed = yes; latch.countDown() } }
+    }
+    @Volatile private var pending: Pending? = null
+    private var nextApproval = 1L
+    @Volatile private var wired = false
+
+    /**
+     * Listens to the pill's buttons: Stop stops the task, an approval answer goes to the waiting step. Dismiss
+     * also stops a running task and hides the pill (the assistant session may do more with it). Idempotent.
+     */
+    @Synchronized
+    fun wireUi() {
+        if (wired) return
+        wired = true
+        UiBus.addActionListener { action ->
+            when (action) {
+                is UiAction.Stop -> stop()
+                is UiAction.Answer -> pending?.takeIf { it.id == action.approvalId }?.answer(action.allow)
+                is UiAction.Dismiss -> { stop(); UiBus.publish(UiState.Hidden) }
+                else -> Unit
+            }
+        }
+    }
+
+    private fun publishWorking() {
+        if (running && !stopped) UiBus.publish(UiState.Working(title, step, stepsDone, startedAt))
+    }
+
+    /** Turns a progress line of the core into what the pill shows: the current step in plain words, steps done. */
+    private fun follow(line: String) {
+        val t = line.trim()
+        when {
+            t.startsWith("segment ") -> step = t.substringAfter(": ", t).replace(Regex("\\s*\\(\\d+ ms model\\)$"), "")
+            t.startsWith("-> ") -> if (t.contains("FAILED")) step = "Trying another way…" else return
+            t.startsWith("check") -> step = "Checking the result…"
+            line.startsWith("  ") && t.contains(" ok") -> stepsDone += 1
+            else -> return
+        }
+        publishWorking()
+    }
 
     val running: Boolean get() = runningId != 0L
 
@@ -90,8 +150,10 @@ object TaskRunner {
                 "Turn on Parachute's accessibility service first."
             else -> null
         }
+        wireUi()
         if (problem != null) {
             line(problem)
+            if (UiBus.current !is UiState.Hidden) UiBus.publish(UiState.Error(problem))
             return false
         }
         val id = nextId++
@@ -101,7 +163,11 @@ object TaskRunner {
         line("task: $task")
         each { it.onRunning(true) }
         AgentService.start(app)
-        main.post { Overlay.showStop { stop() } }
+        title = task.trim().replaceFirstChar { it.uppercase() }.take(80)
+        step = "Starting…"
+        stepsDone = 0
+        startedAt = startAt
+        publishWorking()
         var ackAt = 0L
         if (settings.speak) Speaker.say(app, ACK, settings) { ackAt = it }
         thread(name = "parachute-task") {
@@ -126,7 +192,7 @@ object TaskRunner {
         line("stopping…")
         Core.nativeCancel(id)
         Speaker.stop()
-        main.post { Overlay.cancelAsk() }
+        pending?.answer(false)
     }
 
     private fun finish(
@@ -143,9 +209,18 @@ object TaskRunner {
             else -> "I could not finish. ${summary.take(160)}"
         }
         line(if (ok) "DONE: $summary" else if (stopped) "STOPPED" else "NOT DONE: $summary")
-        main.post { Overlay.hide() }
         AgentService.finish(app, spoken)
         runningId = 0L
+        // The pill: unless the user closed it meanwhile, it stays up with the result (Stop goes back to waiting).
+        if (UiBus.current !is UiState.Hidden) {
+            UiBus.publish(
+                when {
+                    stopped -> UiState.Idle
+                    outcome == null -> UiState.Error(summary.take(200))
+                    else -> UiState.Done(ok, summary.take(240))
+                },
+            )
+        }
         each { it.onRunning(false) }
 
         val timing = timing(outcome, voice, startAt, endAt, firstActionAt)
@@ -223,13 +298,15 @@ object TaskRunner {
 
         override fun call(method: String, argsJson: String): String = when (method) {
             "progress" -> {
-                line(JSONObject(argsJson).optString("line"))
+                val text = JSONObject(argsJson).optString("line")
+                line(text)
+                follow(text)
                 OK
             }
             "approve" -> {
                 val what = JSONObject(argsJson).optString("what")
                 line("asking you: $what")
-                val yes = Overlay.askBlocking(what)
+                val yes = ask(what)
                 line(if (yes) "you allowed: $what" else "you did not allow: $what")
                 JSONObject().put("ok", true).put("result", JSONObject().put("approved", yes)).toString()
             }
@@ -237,6 +314,22 @@ object TaskRunner {
                 if (firstActionAt == 0L && method in ACTIONS) firstActionAt = SystemClock.uptimeMillis()
                 AndroidHost.shared.call(method, argsJson)
             }
+        }
+
+        /**
+         * Shows the question on the pill and waits for the tap. No overlay to show it on, no answer within
+         * [APPROVAL_MS], or Stop all mean no: a risky step is never approved by default.
+         */
+        private fun ask(what: String): Boolean {
+            if (com.phoneuse.service.PhoneUseAccessibilityService.instance == null || stopped) return false
+            val p = Pending(synchronized(TaskRunner) { nextApproval++ })
+            pending = p
+            UiBus.publish(UiState.Approval(p.id, what, SystemClock.uptimeMillis() + APPROVAL_MS))
+            p.latch.await(APPROVAL_MS, TimeUnit.MILLISECONDS)
+            p.answer(false)
+            pending = null
+            publishWorking()
+            return p.allowed
         }
 
         private companion object {
