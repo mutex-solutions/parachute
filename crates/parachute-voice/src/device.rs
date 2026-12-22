@@ -20,6 +20,10 @@ use std::time::{Duration, Instant};
 /// The capture resampler, shared between the audio callback and the stop path.
 type SharedResampler = Arc<Mutex<Option<StreamResampler>>>;
 
+/// The only sender of the chunks. It is taken away when the device is gone, so that
+/// the receiver closes.
+type ChunkSender = Arc<Mutex<Option<Sender<Vec<i16>>>>>;
+
 /// How long `open` waits for the stream to start.
 const READY_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -57,6 +61,7 @@ impl Mic {
     /// Open `wanted` (a device name or part of one) or the default input.
     pub fn open(wanted: Option<&str>) -> Result<(Self, Receiver<Vec<i16>>)> {
         let (chunk_tx, chunk_rx) = channel::<Vec<i16>>();
+        let chunk_tx: ChunkSender = Arc::new(Mutex::new(Some(chunk_tx)));
         let (stop_tx, stop_rx) = channel::<()>();
         let (ready_tx, ready_rx) = channel::<Result<(String, u32)>>();
         let wanted = wanted.map(str::to_string);
@@ -110,8 +115,11 @@ impl Mic {
                 && let Some(r) = r.as_mut()
             {
                 let tail = r.flush();
-                if !tail.is_empty() {
-                    let _ = chunk_tx.send(pcm::to_i16(&tail));
+                if !tail.is_empty()
+                    && let Ok(tx) = chunk_tx.lock()
+                    && let Some(tx) = tx.as_ref()
+                {
+                    let _ = tx.send(pcm::to_i16(&tail));
                 }
             }
         });
@@ -156,12 +164,13 @@ fn input_stream<T>(
     config: &cpal::StreamConfig,
     channels: usize,
     resampler: SharedResampler,
-    tx: Sender<Vec<i16>>,
+    tx: ChunkSender,
 ) -> Result<cpal::Stream>
 where
     T: SizedSample,
     f32: FromSample<T>,
 {
+    let gone = tx.clone();
     let stream = device.build_input_stream(
         config,
         move |data: &[T], _: &cpal::InputCallbackInfo| {
@@ -176,11 +185,21 @@ where
                 },
                 Err(_) => mono,
             };
-            if !out.is_empty() {
+            if !out.is_empty()
+                && let Ok(tx) = tx.lock()
+                && let Some(tx) = tx.as_ref()
+            {
                 let _ = tx.send(pcm::to_i16(&out));
             }
         },
-        |e| eprintln!("parachute: microphone stream error: {e}"),
+        move |e| {
+            eprintln!("parachute: microphone stream error: {e}");
+            if matches!(e, cpal::StreamError::DeviceNotAvailable)
+                && let Ok(mut tx) = gone.lock()
+            {
+                tx.take();
+            }
+        },
         None,
     )?;
     Ok(stream)

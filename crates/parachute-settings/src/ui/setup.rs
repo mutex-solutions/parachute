@@ -677,7 +677,11 @@ impl Page {
                 page.store("checker.jev", "true");
             },
         );
-        section.append(&field("TypeSafe Jev key", &key, None));
+        let privacy = label(
+            "With a key, your request and the screen text also go to TypeSafe for the check.",
+            "field-hint",
+        );
+        section.append(&field("TypeSafe Jev key", &key, Some(&privacy)));
         section
     }
 

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Ported to Rust from freefall 67d3757, src/freefall/audio/utterance.py,
 // Copyright (c) 2026 Freefall contributors. Changed: the polite words list
-// names Parachute instead of Freefall; NFD folding is limited to Latin accents
+// names Parachute instead of Freefall; numbers in brackets stay; NFD folding is limited to Latin accents
 // (no Unicode tables in std). See NOTICE at the repository root.
 
 //! What a recording asks for, before anything is planned.
@@ -26,29 +26,45 @@ pub fn heard_speech(pcm: &[i16], rate: u32) -> bool {
     pcm.chunks(step).any(|w| rms_dbfs(w) > SILENCE_DBFS)
 }
 
+/// Whether `inside`, found between brackets or stars, is a tag for a noise
+/// ("BLANK_AUDIO", "laughs") and not something that was said ("415", "2 + 3").
+fn is_tag(inside: &str) -> bool {
+    !inside.chars().any(|c| {
+        c.is_numeric() || (c.is_ascii_punctuation() && !matches!(c, '.' | ',' | '\'' | '-' | '_' | '!' | '?'))
+    })
+}
+
 /// The spoken words only; "" when the transcript holds nothing but noise tags.
 pub fn clean_transcript(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
-    let mut close: Option<char> = None;
-    for ch in text.chars() {
-        if let Some(c) = close {
-            if ch == c {
-                close = None;
-                out.push(' ');
-            }
+    let mut rest = text;
+    while let Some(ch) = rest.chars().next() {
+        let after = &rest[ch.len_utf8()..];
+        let close = match ch {
+            '[' => Some(']'),
+            '(' => Some(')'),
+            '*' => Some('*'),
+            _ => None,
+        };
+        // An unclosed bracket is not a tag, nor is one that touches the word before
+        // it ("print(x)"), nor are stars with space inside ("2 * n * m").
+        let tag = close
+            .and_then(|c| after.split_once(c))
+            .filter(|(inside, _)| is_tag(inside))
+            .filter(|(inside, _)| {
+                if ch == '*' {
+                    !inside.is_empty() && inside.trim() == *inside
+                } else {
+                    !out.ends_with(char::is_alphanumeric)
+                }
+            });
+        if let Some((_, after_tag)) = tag {
+            out.push(' ');
+            rest = after_tag;
             continue;
         }
-        match ch {
-            '[' => close = Some(']'),
-            '(' => close = Some(')'),
-            '*' => close = Some('*'),
-            '♪' | '♫' => out.push(' '),
-            _ => out.push(ch),
-        }
-    }
-    if close.is_some() {
-        // An unclosed bracket is not a tag: keep the text as it was said.
-        out = text.replace(['♪', '♫'], " ");
+        out.push(if matches!(ch, '♪' | '♫') { ' ' } else { ch });
+        rest = after;
     }
     if !out.chars().any(char::is_alphanumeric) {
         return String::new();
@@ -74,10 +90,18 @@ fn fold(ch: char) -> char {
 
 /// Lower case, no punctuation except ' and -, no accents, single spaces.
 fn norm(text: &str) -> String {
-    let s: String = text
-        .replace('’', "'")
-        .to_lowercase()
+    let lower = text.replace('’', "'").to_lowercase();
+    let mut latin = false;
+    let s: String = lower
         .chars()
+        .filter(|c| {
+            // An accent written as a mark of its own after a Latin letter.
+            if ('\u{0300}'..='\u{036F}').contains(c) {
+                return !latin;
+            }
+            latin = c.is_ascii_alphabetic();
+            true
+        })
         .map(fold)
         .filter(|&c| c != '\u{0}')
         .map(|c| {
@@ -323,6 +347,14 @@ mod tests {
         assert_eq!(clean_transcript("open (the) files"), "open files");
         assert_eq!(clean_transcript("open files (unclosed"), "open files (unclosed");
         assert_eq!(clean_transcript("  Open the Files app. "), "Open the Files app.");
+        for said in [
+            "Call (415) 555-0123.",
+            "calculate 2 * 3 * 4",
+            "multiply n * m * k",
+            "type print(x) here",
+        ] {
+            assert_eq!(clean_transcript(said), said);
+        }
     }
 
     #[test]
@@ -333,6 +365,7 @@ mod tests {
             "Okay, cancel that!",
             "Never mind",
             "Arrête !",
+            "Arre\u{302}te !",
             "停止。",
             "Stop, please",
             "hey parachute stop",

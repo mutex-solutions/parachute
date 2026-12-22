@@ -70,6 +70,9 @@ pub fn read_wav(path: &Path) -> Result<Vec<i16>> {
     let mut reader =
         hound::WavReader::open(path).with_context(|| format!("cannot read {}", path.display()))?;
     let spec = reader.spec();
+    if !(1_000..=384_000).contains(&spec.sample_rate) {
+        bail!("unsupported WAV: a sample rate of {} Hz", spec.sample_rate);
+    }
     let channels = usize::from(spec.channels.max(1));
     let interleaved: Vec<f32> = match spec.sample_format {
         hound::SampleFormat::Float => reader.samples::<f32>().collect::<Result<_, _>>()?,
@@ -92,37 +95,78 @@ pub fn read_wav(path: &Path) -> Result<Vec<i16>> {
     Ok(to_i16(&resampled))
 }
 
-/// Parse the header of a WAV stream that starts with `RIFF`: (sample rate, channels,
-/// bytes before the samples). Only 16-bit PCM is accepted; `None` when the header is
-/// incomplete or not that format.
-pub fn wav_header(bytes: &[u8]) -> Option<(u32, u16, usize)> {
-    if bytes.len() < 12 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
-        return None;
+/// Sample rates a speech backend may plausibly send. Anything else is a broken header.
+pub const RATES: std::ops::RangeInclusive<u32> = 4_000..=192_000;
+
+/// Whoever writes a WAV file as a stream cannot know its length yet and puts 0,
+/// 0xFFFFFFFF, or (`espeak-ng`, `sox`) 0x7FFFF000.
+const OPEN_END: u32 = 0x7FFF_0000;
+
+/// What the start of a WAV stream says so far.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WavHeader {
+    /// The samples have not begun yet: more bytes are needed.
+    Incomplete,
+    /// Not a WAV file, or not 16-bit PCM at a usable rate.
+    Unsupported,
+    Ready {
+        rate: u32,
+        channels: u16,
+        /// Bytes before the samples.
+        at: usize,
+        /// Bytes of samples; `None` when the server left the length open.
+        len: Option<usize>,
+    },
+}
+
+/// Parse the header of a WAV stream that starts with `RIFF`. Other chunks before the
+/// samples are skipped.
+pub fn wav_header(bytes: &[u8]) -> WavHeader {
+    let word = |at: usize| -> Option<u32> {
+        let b = bytes.get(at..at + 4)?;
+        Some(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    };
+    if bytes.len() < 12 {
+        return WavHeader::Incomplete;
     }
-    let mut at = 12;
+    if &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
+        return WavHeader::Unsupported;
+    }
+    let mut at = 12usize;
     let mut fmt = None;
-    while at + 8 <= bytes.len() {
+    while let Some(len) = word(at + 4) {
         let id = &bytes[at..at + 4];
-        let len = u32::from_le_bytes(bytes[at + 4..at + 8].try_into().ok()?) as usize;
         let body = at + 8;
         if id == b"fmt " {
-            let f = bytes.get(body..body + 16)?;
+            let Some(f) = bytes.get(body..body + 16) else {
+                return WavHeader::Incomplete;
+            };
             let format = u16::from_le_bytes([f[0], f[1]]);
             let channels = u16::from_le_bytes([f[2], f[3]]);
             let rate = u32::from_le_bytes([f[4], f[5], f[6], f[7]]);
             let bits = u16::from_le_bytes([f[14], f[15]]);
-            if format != 1 || bits != 16 {
-                return None;
+            if format != 1 || bits != 16 || !RATES.contains(&rate) {
+                return WavHeader::Unsupported;
             }
-            fmt = Some((rate, channels));
+            fmt = Some((rate, channels.max(1)));
         } else if id == b"data" {
-            let (rate, channels) = fmt?;
-            return Some((rate, channels, body));
+            let Some((rate, channels)) = fmt else {
+                return WavHeader::Unsupported;
+            };
+            return WavHeader::Ready {
+                rate,
+                channels,
+                at: body,
+                len: (1..OPEN_END).contains(&len).then_some(len as usize),
+            };
         }
-        // Streaming servers write 0 or 0xFFFFFFFF as the length of an open-ended chunk.
-        at = body.checked_add(len + (len & 1))?;
+        let len = len as usize;
+        at = match body.checked_add(len).and_then(|n| n.checked_add(len & 1)) {
+            Some(next) => next,
+            None => return WavHeader::Unsupported,
+        };
     }
-    None
+    WavHeader::Incomplete
 }
 
 #[cfg(test)]
@@ -143,11 +187,16 @@ mod tests {
     fn wav_roundtrip_through_header_parser() {
         let samples: Vec<i16> = (0..100).map(|i| i * 10).collect();
         let bytes = wav_bytes(&samples, 24_000);
-        let (rate, channels, at) = wav_header(&bytes).unwrap();
-        assert_eq!((rate, channels, at), (24_000, 1, 44));
-        assert_eq!(from_le_bytes(&bytes[at..]), samples);
-        assert!(wav_header(b"not a wav").is_none());
-        assert!(wav_header(&bytes[..20]).is_none());
+        let ready = WavHeader::Ready {
+            rate: 24_000,
+            channels: 1,
+            at: 44,
+            len: Some(200),
+        };
+        assert_eq!(wav_header(&bytes), ready);
+        assert_eq!(from_le_bytes(&bytes[44..]), samples);
+        assert_eq!(wav_header(b"not a wav file"), WavHeader::Unsupported);
+        assert_eq!(wav_header(&bytes[..20]), WavHeader::Incomplete);
     }
 
     #[test]
