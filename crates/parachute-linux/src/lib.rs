@@ -399,17 +399,22 @@ impl LinuxBackend {
             let ran = child::command(WTYPE)
                 .arg("--")
                 .arg(part.iter().collect::<String>())
+                // It cannot read its arguments in a locale without UTF-8, which may be ours.
+                .env("LC_ALL", "C.UTF-8")
                 .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status();
-            if !ran.is_ok_and(|s| s.success()) {
+                .output();
+            let error = match ran {
+                Ok(o) if o.status.success() => None,
+                Ok(o) => Some(String::from_utf8_lossy(&o.stderr).trim().to_string()),
+                Err(e) => Some(e.to_string()),
+            };
+            if let Some(error) = error {
                 let why = if n == 0 {
                     DispatchError::Denied
                 } else {
                     DispatchError::Indeterminate
                 };
-                return Err((why, format!("wtype failed after {n} of {}", chars.len())));
+                return Err((why, format!("wtype failed after {n} of {}: {error}", chars.len())));
             }
         }
         Ok("wtype".into())

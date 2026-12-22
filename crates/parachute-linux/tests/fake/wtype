@@ -1,0 +1,4 @@
+#!/bin/sh
+# Stands in for wtype: like the real one it cannot read its arguments without a UTF-8 locale.
+case "$LC_ALL" in *UTF-8) ;; *) echo "Failed to deencode input argv" >&2; exit 1 ;; esac
+printf %s "$2" >>"$HOME/wtype.txt"

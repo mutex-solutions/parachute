@@ -250,6 +250,23 @@ fn text_beyond_the_keyboard_is_inserted_whole() {
     assert_eq!((r.reason(), &r.json["repairable"]), ("denied", &json!(true)));
 }
 
+/// Found live: `wtype` needs a UTF-8 locale, which Parachute itself may not have.
+#[test]
+fn text_beyond_the_keyboard_needs_no_utf8_locale() {
+    let mut d = desktop!("wtype");
+    std::fs::create_dir_all(d.dir().join("bin")).unwrap();
+    let wtype = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake/wtype");
+    std::os::unix::fs::symlink(wtype, d.dir().join("bin/wtype")).unwrap();
+    d.env("WAYLAND_DISPLAY", "wayland-fake");
+    d.env("LANG", "C");
+    let text = "Xin chào, é ở đây #1+2";
+    let r = d.step(typed(text));
+    assert_eq!(r.json["log"][0][2], "wtype", "{}", r.json);
+    let got = std::fs::read_to_string(d.dir().join("wtype.txt")).unwrap();
+    assert_eq!(got, text);
+    assert_eq!(d.world().text("/old"), "abcd");
+}
+
 /// astra #9.
 #[test]
 fn an_unknown_caret_inserts_nothing() {
