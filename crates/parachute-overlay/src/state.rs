@@ -247,6 +247,14 @@ impl Model {
         }
     }
 
+    /// The agent works, so its plan was answered (by voice, or in another window): take the card
+    /// down before its countdown ends the work on screen. The reply is a no nobody waits for.
+    fn plan_is_answered(&mut self, out: &mut Vec<Out>) {
+        if self.ask.as_ref().is_some_and(|a| a.plan) {
+            self.answer_ask(false, out);
+        }
+    }
+
     fn stop(&mut self, now: f64, from_key: bool, out: &mut Vec<Out>) {
         if from_key && now - self.agent_escape_at < 0.4 {
             return; // the agent's own Escape
@@ -331,6 +339,7 @@ impl Model {
                 self.enter(Phase::PlanCheck, now);
             }
             UiEvent::Working { task } => {
+                self.plan_is_answered(&mut out);
                 self.task = task.clone();
                 // The task of a spoken request keeps the width the pill already has.
                 let spoken = self.fit_spoken && self.fit.chars().count() >= task.chars().count();
@@ -356,6 +365,7 @@ impl Model {
                 }
             }
             UiEvent::Step { index, title } => {
+                self.plan_is_answered(&mut out);
                 self.step_index = *index;
                 self.progress_at = now;
                 // The plan for a segment arrives while "Planning the next step" is on show.
@@ -977,5 +987,57 @@ mod tests {
             now,
         );
         assert_eq!((m.phase, m.result.as_str()), (Phase::Done, "Done."));
+    }
+
+    /// A plan is up, and the answer comes by voice: the pill hears of it as new events.
+    fn plan_up() -> Model {
+        let mut m = Model::new();
+        m.apply(&UiEvent::Open, 0.0);
+        working(&mut m, 1.0);
+        m.apply(
+            &UiEvent::PlanCheck {
+                id: 7,
+                tldr: "Open Writer and write.".into(),
+                timeout_ms: 30_000,
+            },
+            3.0,
+        );
+        assert_eq!(m.phase, Phase::PlanCheck);
+        m
+    }
+
+    fn tick_until(m: &mut Model, from: f64, to: f64) {
+        let mut t = from;
+        while t < to {
+            m.tick(t, false);
+            t += 0.1;
+        }
+    }
+
+    #[test]
+    fn a_plan_answered_by_voice_does_not_time_out_during_the_work() {
+        let step = UiEvent::Step {
+            index: 1,
+            title: "Open Writer".into(),
+        };
+        let work = UiEvent::Working {
+            task: "Open Writer".into(),
+        };
+        for ev in [step, work] {
+            let mut m = plan_up();
+            m.apply(&ev, 6.0);
+            tick_until(&mut m, 6.0, 45.0);
+            assert_eq!(m.phase, Phase::Working, "{ev:?}");
+            assert!(m.wants_escape(45.0), "{ev:?}");
+            let out = m.apply(&UiEvent::StopRequest { from_key: true }, 45.0);
+            assert!(matches!(out[..], [Out::Reply(UiReply::Stop)]), "{ev:?}");
+        }
+    }
+
+    #[test]
+    fn a_plan_nobody_answers_still_times_out() {
+        let mut m = plan_up();
+        tick_until(&mut m, 3.0, 45.0);
+        assert_eq!(m.phase, Phase::Idle);
     }
 }

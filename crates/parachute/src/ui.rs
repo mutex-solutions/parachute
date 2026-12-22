@@ -102,19 +102,20 @@ fn bar_status(ev: &UiEvent) -> Option<crate::shell::state::Status> {
     Some(Status { state, detail })
 }
 
-/// The run's cancel flag. With an overlay on screen its Stop button and Esc cancel the run;
+/// The run's cancel flag. There always is one, so that every model call can be stopped (and
+/// watched, see `stoppable`). With an overlay on screen its Stop button and Esc cancel the run;
 /// when the caller has a flag of its own (the voice session's "stop"), the pill's Stop sets
 /// that one too, until `over` is set.
 pub fn cancel_flag(
     own: Option<std::sync::Arc<AtomicBool>>,
     over: &std::sync::Arc<AtomicBool>,
-) -> Option<std::sync::Arc<AtomicBool>> {
+) -> std::sync::Arc<AtomicBool> {
     let Some(c) = client() else {
-        return own;
+        return own.unwrap_or_default();
     };
     c.cancel.store(false, Ordering::SeqCst);
     let Some(own) = own else {
-        return Some(c.cancel.clone());
+        return c.cancel.clone();
     };
     let (pill, to, over) = (c.cancel.clone(), own.clone(), over.clone());
     std::thread::spawn(move || {
@@ -126,7 +127,17 @@ pub fn cancel_flag(
             std::thread::sleep(Duration::from_millis(30));
         }
     });
-    Some(own)
+    own
+}
+
+/// Sets its flag when dropped: a run is over however it ends.
+#[derive(Default)]
+pub struct Over(pub std::sync::Arc<AtomicBool>);
+
+impl Drop for Over {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
 }
 
 /// The session listens for a request: the pill says so at first; between two requests it
@@ -353,5 +364,16 @@ mod tests {
             Some(State::Idle)
         );
         assert_eq!(state(UiEvent::Level { level: 0.5 }), None);
+    }
+
+    #[test]
+    fn a_run_without_a_pill_can_be_stopped_too() {
+        let over = Over::default();
+        let flag = over.0.clone();
+        // No overlay is asked for in tests, and nobody gave a flag of their own.
+        let cancel = cancel_flag(None, &over.0);
+        assert!(!cancel.load(Ordering::SeqCst));
+        drop(over);
+        assert!(flag.load(Ordering::SeqCst));
     }
 }
