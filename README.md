@@ -37,7 +37,7 @@ Parachute is not affiliated with OpenAI. Skydive is OpenAI's product; the compar
 
 ## Install
 
-**Omarchy and other Linux desktops** (x86_64 or arm64, glibc 2.35 or newer):
+**Omarchy and other Linux desktops** (x86_64 or arm64, glibc 2.39 or newer):
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/mutex-solutions/parachute/main/install.sh | sh
