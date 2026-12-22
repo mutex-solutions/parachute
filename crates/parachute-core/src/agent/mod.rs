@@ -8,6 +8,7 @@ pub mod partial;
 pub mod plan;
 pub mod policy;
 pub mod prompt;
+pub mod risk;
 pub mod say;
 pub mod segment;
 pub mod sse;

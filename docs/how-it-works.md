@@ -523,10 +523,15 @@ Streamed steps go through the same wrapper (`Live::run` in `core/agent/segment.r
 
 | Class | Rule |
 |---|---|
-| Risky clicks | A click on a node whose name or value contains one of these as a whole word or phrase: delete, remove, erase, format, uninstall, install, send, post, publish, pay, buy, purchase, checkout, check out, place order, confirm and pay, commit to buy, bid, transfer, submit order, subscribe, allow, grant, call, empty trash, factory reset, sign out, log out, discard. "Callout" and "Sender details" do not match. |
-| Permanent delete | The chord `Shift+Delete`. |
+| Risky clicks | A click on a node whose name or value contains a word that buys, sends, deletes or changes the system, as a whole word or phrase: delete, remove, install, send, submit, reply, post, pay, buy, order, donate, confirm, subscribe, allow, call, move to trash, sign out and more, also in Vietnamese, German, Spanish, Portuguese, French, Italian, Dutch, Polish, Turkish, Russian, Ukrainian, Arabic, Hindi, Japanese, Chinese, Korean and Thai. The lists are in `core/agent/risk.rs`. All languages are always on. Invisible characters and line breaks in a label are ignored. "Callout", "Orders" and "Order history" do not match. |
+| Unknown buttons | On a window whose title says checkout or payment, every button except plain ones such as Cancel, Back or Edit. On a window where a message is written, a button without a name. |
+| Enter or Space on a button | Pressing Enter or Space, or typing a space or a line break, while a risky button has the focus asks like a click on it. So does a Tab followed by such a press in one step, when a risky button is on the screen. |
+| Permanent delete | A chord with Shift and Delete, in any spelling or order. |
+| Running a line in a terminal | When a terminal has the keyboard: typed text with a line break or control character, `Enter`, `Ctrl+J`, `Ctrl+M`, `Ctrl+O` and the paste chords. This asks for every command, also a read-only one, because the line may already hold something else. A terminal is known by its app id, by the process behind the window, or by the role of the focused node. |
 | Enter that sends | `Enter` (also with modifiers), or typed text with a line break in it, when the app in front is a chat app: Google Messages, Telegram, WhatsApp, Signal, Slack, Discord, Messenger, Element. |
 | Shell commands | Every `shell` step asks, unless each command on the line is on the read-only list (`ls`, `cat`, `grep`, `find`, `git status`, `cargo build`, …). These always ask: `sudo`, `rm`, `mkfs`, `dd`, `shutdown`, `reboot`, `chmod -R`, `chown -R`, pipes into `sh` or `bash`, `curl`, `wget`, `git push`, `git reset --hard`, `pacman`, `yay`, `npm publish`; a redirect into a file (`>`, `>>`, except to `/dev/null`); command substitution (`$(…)`, backticks); `find` with `-delete` or `-exec`; `env NAME=value command`; `git branch -d`. |
+
+Text from a model or a screen is escaped before it goes into a question (`risk::printable`), so an escape code cannot redraw the question in a terminal.
 
 The prompt also tells the model never to press Allow or Grant and never to delete, send, buy, post or install unless the task asks. The policy does not rely on that.
 
