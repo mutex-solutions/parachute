@@ -1,25 +1,38 @@
 //! `parachute listen`: press a key, speak, Parachute does the task and answers aloud.
 //!
-//! Capture (mic or WAV) -> endpoint -> transcript -> the same agent loop as
+//! Capture (mic or WAV) -> end of turn -> transcript -> the same agent loop as
 //! `parachute run` -> a short spoken acknowledgement at once and the result at the end.
-//! A second invocation while one is recording stops the recording (toggle); `--stop`
-//! does the same for the release of a push-to-talk key.
+//!
+//! Without `--once` it is a persistent assistant: the microphone stays open for the
+//! whole session, each answer is followed by listening for the next request, the user
+//! can talk over an answer (it is cut and the request heard), say "stop" while it
+//! works, and go on with a request it had already started on ("… and turn on dark
+//! mode"). A second invocation, `--stop` or `--send` talks to the running one through
+//! the control socket (see `parachute_voice::control`).
 
 use anyhow::{Context, Result};
-use parachute_voice::control::{self, Claim, Phase};
+use parachute_core::agent::plan::{self, PlanApprover, PlanDecision, PlanRequest};
+use parachute_voice::control::{self, Answer, Claim, Control, Phase};
 use parachute_voice::early::EarlyMode;
 use parachute_voice::hear::{self, Ended, HearOptions, Heard};
-use parachute_voice::speaker::Speaker;
+use parachute_voice::session::{Ear, Mode, WorkVerdict};
+use parachute_voice::speaker::{Speaker, Voice};
 use parachute_voice::tts::{CachedTts, Sink, Tts};
+use parachute_voice::turn::TurnConfig;
 use parachute_voice::{device, pcm, stt, tts, utterance};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// Spoken as soon as the request is understood; cached on disk, so it plays at once.
 const ACK: &str = "On it.";
 const STOPPED: &str = "Okay.";
+const STOPPED_WORK: &str = "Okay, stopped.";
 const MISSED: &str = "Sorry, I didn't catch that.";
+const YES_OR_NO: &str = "Sorry, yes or no?";
+const NOT_DOING: &str = "Okay, I won't.";
+/// How long a plan waits for its answer.
+const PLAN_ANSWER: Duration = Duration::from_secs(30);
 
 /// Options of `parachute listen`.
 pub struct ListenArgs {
@@ -28,6 +41,8 @@ pub struct ListenArgs {
     pub play_audio: bool,
     pub hold: bool,
     pub stop: bool,
+    pub send: Option<String>,
+    pub plan: bool,
     pub mic: Option<String>,
     pub list_mics: bool,
     pub quiet: bool,
@@ -59,12 +74,102 @@ impl Tts for Clip {
     }
 }
 
+/// `PARACHUTE_BARGE_IN=off` drops whatever is heard while Parachute speaks.
+fn barge_in_from_env() -> bool {
+    std::env::var("PARACHUTE_BARGE_IN")
+        .map(|v| !matches!(v.trim().to_lowercase().as_str(), "0" | "off" | "false" | "no"))
+        .unwrap_or(true)
+}
+
+/// `PARACHUTE_TURN_MERGE_MS`: speech that starts within this long after a request
+/// ended continues it (default 2500; 0 turns merging off).
+fn merge_window_from_env() -> Result<Duration> {
+    match std::env::var("PARACHUTE_TURN_MERGE_MS") {
+        Ok(v) if !v.trim().is_empty() => {
+            let ms: u64 = v.trim().parse().with_context(|| {
+                format!("PARACHUTE_TURN_MERGE_MS must be a number of milliseconds (got {v:?})")
+            })?;
+            Ok(Duration::from_millis(ms.min(30_000)))
+        }
+        _ => Ok(Duration::from_millis(2500)),
+    }
+}
+
+/// Speaks a plan and hears the answer; the pill answers through the socket.
+struct VoicePlan<'a> {
+    ear: &'a Ear,
+    ctl: &'a Control,
+    say: &'a dyn Fn(&str, bool),
+}
+
+impl PlanApprover for VoicePlan<'_> {
+    fn review(&mut self, r: &PlanRequest) -> PlanDecision {
+        let sig = &self.ctl.signals;
+        self.ctl.set(Phase::Confirming);
+        self.ear.set_mode(Mode::Reply);
+        eprintln!(
+            "parachute listen: plan {}: {} {}",
+            r.round,
+            r.plan,
+            plan::QUESTION
+        );
+        (self.say)(&format!("{} {}", r.plan, plan::QUESTION), false);
+        let asked = Instant::now();
+        let mut reasked = false;
+        let decision = loop {
+            let answer = std::cell::Cell::new(None);
+            let heard = self.ear.next(&|| {
+                answer.set(sig.take_answer());
+                answer.get().is_some() || sig.dismissed() || asked.elapsed() > PLAN_ANSWER
+            });
+            if let Some(a) = answer.get().or_else(|| sig.take_answer()) {
+                eprintln!("parachute listen: plan answered from the pill: {a:?}");
+                break match a {
+                    Answer::Approve => PlanDecision::Approve,
+                    Answer::Reject => PlanDecision::Reject,
+                };
+            }
+            let text = match heard {
+                Some(Ok(h)) => h.text,
+                Some(Err(e)) => {
+                    eprintln!("parachute listen: could not transcribe the answer: {e:#}");
+                    String::new()
+                }
+                // Dismissed, timed out, or the source closed.
+                None => break PlanDecision::Reject,
+            };
+            if text.is_empty() {
+                if reasked || sig.dismissed() {
+                    break PlanDecision::Reject;
+                }
+                reasked = true;
+                (self.say)(YES_OR_NO, true);
+                continue;
+            }
+            eprintln!("parachute listen: plan answer heard: {text:?}");
+            break plan::interpret(&text);
+        };
+        match &decision {
+            PlanDecision::Approve => (self.say)(ACK, true),
+            PlanDecision::Reject => (self.say)(NOT_DOING, true),
+            PlanDecision::Change(_) => {}
+        }
+        // Back to work: the planner call, or the next plan.
+        self.ctl.set(Phase::Working);
+        self.ear.set_mode(Mode::Work);
+        decision
+    }
+}
+
 /// Run `parachute listen`. Returns the process exit code.
 pub fn run(a: ListenArgs) -> Result<i32> {
     let path = control::socket_path()?;
-    if a.stop {
-        match control::send(&path, "stop")? {
+    if a.stop || a.send.is_some() {
+        let msg = a.send.as_deref().unwrap_or("stop");
+        match control::send(&path, msg)? {
+            Some(reply) if a.send.is_some() => println!("{reply}"),
             Some(reply) => eprintln!("parachute listen: {reply}"),
+            None if a.send.is_some() => println!("not running"),
             None => eprintln!("parachute listen: not running"),
         }
         return Ok(0);
@@ -75,6 +180,9 @@ pub fn run(a: ListenArgs) -> Result<i32> {
         }
         return Ok(0);
     }
+    // Check the settings before the socket is claimed, so a typo is reported at once.
+    let turn = TurnConfig::from_env()?;
+    let merge = merge_window_from_env()?;
     // Claim the socket first: a quick tap of a push-to-talk key must find us.
     let ctl = match control::claim(&path, "toggle")? {
         Claim::Owner(c) => c,
@@ -83,9 +191,11 @@ pub fn run(a: ListenArgs) -> Result<i32> {
             return Ok(0);
         }
     };
+    let sig = ctl.signals.clone();
     ctl.set(Phase::Listening);
-    // Start capturing before anything slow, so the first words are not lost.
-    let mut source = Source::open(&a)?;
+    // Start capturing before anything slow, so the first words are not lost. The
+    // microphone then stays open until the session ends.
+    let (source, chunks) = Source::open(&a)?;
 
     let stt = stt::from_env()?;
     let early = EarlyMode::parse(std::env::var("PARACHUTE_STT_EARLY").ok().as_deref())?;
@@ -101,20 +211,30 @@ pub fn run(a: ListenArgs) -> Result<i32> {
     // Fill the phrase cache in the background on first use.
     if let Some(ack) = ack.clone() {
         std::thread::spawn(move || {
-            for p in [ACK, STOPPED, MISSED] {
+            for p in [ACK, STOPPED, STOPPED_WORK, MISSED, YES_OR_NO, NOT_DOING] {
                 let _ = ack.speak(p, &mut |_, _| true);
             }
         });
     }
     warm_local(&stt, voice.as_ref());
+    // One request and out, or a session that stays.
+    let single = a.once || a.audio.is_some();
+    let plan_always = a.plan || crate::plan_check_from_env();
+    let own_voice = speaker.as_ref().map_or_else(Voice::silent, Speaker::voice);
     let opts = HearOptions {
         vad_end: !a.hold,
         early,
+        turn,
+        no_speech_s: single.then_some(10.0),
+        model: turn_model(&turn),
+        voice: Some(own_voice.clone()),
+        barge_in: barge_in_from_env(),
+        level: Some(sig.level.clone()),
         ..HearOptions::default()
     };
     let mut platform = parachute_linux::LinuxBackend::new(None)?;
     eprintln!(
-        "parachute listen: {} (stt {}, early {}, tts {}){}",
+        "parachute listen: {} (stt {}, early {}, tts {}, {}{}{}){}",
         source.describe(),
         stt.name(),
         if early.enabled_for(stt.as_ref()) {
@@ -123,21 +243,49 @@ pub fn run(a: ListenArgs) -> Result<i32> {
             "off"
         },
         voice.as_ref().map(|v| v.name()).unwrap_or("off"),
-        if a.hold { ", recording until --stop" } else { "" }
+        turn.describe(),
+        opts.model
+            .as_ref()
+            .map(|m| format!(", turn model {}", m.name()))
+            .unwrap_or_default(),
+        if plan_always { ", plan check on" } else { "" },
+        if a.hold {
+            ", recording until --stop"
+        } else if single {
+            ""
+        } else {
+            ", staying open: talk any time; say \"stop\" or press the key again to close"
+        }
     );
-    let say = |tts: &Option<Arc<dyn Tts>>, text: &str| {
+    // `cached`: a fixed phrase, played from the cache.
+    let say = |text: &str, cached: bool| {
+        let tts = if cached { &ack } else { &voice };
         if let (Some(sp), Some(t)) = (&speaker, tts) {
             sp.say(t.clone(), text);
         }
     };
+    let ear = Ear::spawn(chunks, stt.clone(), opts, ctl.stop.clone(), sig.cancel.clone());
 
     let mut code = 0;
     loop {
         ctl.set(Phase::Listening);
-        let rx = source.take_receiver()?;
-        let heard = hear::hear(&rx, &ctl.stop, stt.clone(), &opts)?;
-        drop(rx);
-        source.pause();
+        ear.set_mode(Mode::Request);
+        let heard = match ear.next(&|| sig.dismissed()) {
+            Some(Ok(h)) => h,
+            Some(Err(e)) => {
+                eprintln!("parachute listen: could not transcribe: {e:#}");
+                say(MISSED, true);
+                if single {
+                    code = 1;
+                    break;
+                }
+                continue;
+            }
+            None => break,
+        };
+        if sig.dismissed() {
+            break;
+        }
         ctl.set(Phase::Working);
         report_heard(&heard, stt.name());
         if let Some(path) = &a.save_audio {
@@ -146,56 +294,131 @@ pub fn run(a: ListenArgs) -> Result<i32> {
         }
         if heard.text.is_empty() {
             if heard.ended == Ended::Stopped && !a.once {
-                break; // an empty toggle ends a hands-free session
+                break; // an empty toggle ends a session
             }
-            if heard.ended != Ended::NoSpeech || a.once {
-                say(&ack, MISSED);
+            if heard.ended == Ended::SourceClosed && !single {
+                break; // the microphone is gone
             }
-            if a.once || a.audio.is_some() {
+            if (heard.ended != Ended::NoSpeech || a.once) && !heard.echo_only {
+                say(MISSED, true);
+            }
+            if single {
                 code = 1;
                 break;
             }
-            source.resume(&a)?;
             continue;
         }
         if utterance::is_stop(&heard.text) {
-            say(&ack, STOPPED);
+            say(STOPPED, true);
             break;
         }
-        say(&ack, ACK);
-        let out = crate::run_agent(
-            &mut platform,
-            &heard.text,
-            "segments",
-            a.model.as_deref(),
-            &mut *approver(a.yes),
-            a.max_turns,
-            a.verbose,
-        )?;
+        // With a plan check the first thing said is the plan, not "On it.".
+        let planned = plan_always || plan::wants_plan(&heard.text).0;
+        if !planned {
+            say(ACK, true);
+        }
+        let mut task = heard.text.clone();
+        let mut merge_until = heard.speech_end.filter(|_| !merge.is_zero()).map(|t| t + merge);
+        let (out, plan_report, verdict) = loop {
+            ctl.set(Phase::Working);
+            ear.work(merge_until);
+            let mut plan_approver = VoicePlan {
+                ear: &ear,
+                ctl: &ctl,
+                say: &say,
+            };
+            let (out, report) = crate::run_agent(
+                &mut platform,
+                &task,
+                "segments",
+                a.model.as_deref(),
+                &mut *approver(a.yes),
+                a.max_turns,
+                a.verbose,
+                crate::Extras {
+                    cancel: Some(sig.cancel.clone()),
+                    plan: Some(&mut plan_approver),
+                    plan_always,
+                },
+            )?;
+            match ear.take_verdict() {
+                Some(WorkVerdict::Continuation(more)) if !sig.dismissed() => {
+                    // The turn was closed too early; nothing is lost: run the whole request.
+                    eprintln!(
+                        "parachute listen: the request went on: {more:?}; starting again with all of it"
+                    );
+                    task = format!("{} {more}", task.trim_end_matches(['.', '!', '?', ' ']));
+                    merge_until = (!merge.is_zero()).then(|| Instant::now() + merge);
+                }
+                v => break (out, report, v),
+            }
+        };
+        for text in ear.take_ignored() {
+            eprintln!("parachute listen: heard while working, ignored: {text:?} (say \"stop\" to stop)");
+        }
         let agent_done = Instant::now();
+        // From here on speech is the next request, also over the spoken answer.
+        ear.set_mode(Mode::Request);
+        ctl.set(Phase::Listening);
         let ack_sound = speaker.as_ref().and_then(|s| {
-            s.wait();
+            if single {
+                s.wait();
+            }
             s.take_first_sound()
         });
-        let answer = if out.ok {
+        let stopped = verdict == Some(WorkVerdict::Stopped) || out.summary == parachute_core::agent::STOPPED;
+        let refused_plan = plan_report.as_ref().is_some_and(|p| !p.approved);
+        if stopped {
+            say(STOPPED_WORK, true);
+        } else if refused_plan {
+            // "Okay, I won't." was said when the answer came; a planning failure is explained.
+            if plan_report
+                .as_ref()
+                .is_some_and(|p| p.rounds == 0 || p.plan.is_empty())
+            {
+                say(
+                    &format!("Sorry, {}", parachute_voice::spoken(&out.summary, 160)),
+                    false,
+                );
+            }
+        } else if out.ok {
             let said = parachute_voice::spoken(&out.summary, 200);
-            if said.to_lowercase().starts_with("done") {
+            let answer = if said.to_lowercase().starts_with("done") {
                 said
             } else {
                 format!("Done. {said}")
-            }
+            };
+            say(&answer, false);
         } else {
-            format!(
-                "Sorry, I could not finish. {}",
-                parachute_voice::spoken(&out.summary, 160)
-            )
-        };
-        say(&voice, &answer);
+            say(
+                &format!(
+                    "Sorry, I could not finish. {}",
+                    parachute_voice::spoken(&out.summary, 160)
+                ),
+                false,
+            );
+        }
+        // A single run waits for its answer to be heard, and times it. A session
+        // goes straight back to listening, so the user can cut the answer short.
         let answer_sound = speaker.as_ref().and_then(|s| {
-            s.wait();
-            s.take_first_sound()
+            if single {
+                s.wait();
+                s.take_first_sound()
+            } else {
+                None
+            }
         });
         println!("{} {}", if out.ok { "DONE:" } else { "NOT DONE:" }, out.summary);
+        if let Some(p) = &plan_report {
+            println!(
+                "plan check: {} after {} plan(s); planning {} ms (first plan {} ms), speaking and answer {} ms",
+                if p.approved { "approved" } else { "not approved" },
+                p.rounds,
+                p.model_ms,
+                p.first_plan_ms,
+                p.wait_ms
+            );
+        }
         let t = Timing::new(&heard, &out, ack_sound, agent_done, answer_sound);
         if a.json {
             println!("{}", t.json(&heard, &out, stt.name()));
@@ -203,16 +426,26 @@ pub fn run(a: ListenArgs) -> Result<i32> {
             println!("{}", t.line(&heard, &out));
         }
         code = if out.ok { 0 } else { 1 };
-        if a.once || a.audio.is_some() {
+        if single || sig.dismissed() {
             break;
         }
-        source.resume(&a)?;
+    }
+    if sig.dismissed() {
+        // Closed by the user: do not finish the sentence.
+        own_voice.cut();
     }
     if let Some(sp) = &speaker {
         sp.wait();
     }
+    drop(ear);
+    drop(source);
     drop(ctl);
     Ok(code)
+}
+
+/// The audio model that judges pauses, when this build has one and the settings ask for it.
+fn turn_model(_turn: &TurnConfig) -> Option<Arc<dyn parachute_voice::turn::TurnModel>> {
+    None
 }
 
 /// A local speech server loads its models on the first request, which can take
@@ -253,10 +486,13 @@ fn approver(yes: bool) -> Box<dyn parachute_core::agent::policy::Approver> {
 
 fn report_heard(h: &Heard, stt: &str) {
     eprintln!(
-        "parachute listen: heard {:?} ({} ms of audio, ended: {:?}, stt {stt}{})",
+        "parachute listen: heard {:?} ({} ms of audio, ended: {:?} after {} ms of silence, it sounded {:?}{}, stt {stt}{})",
         h.text,
         h.timing.audio_ms,
         h.ended,
+        h.silence_ms,
+        h.sense,
+        if h.barged { ", talked over the answer" } else { "" },
         if h.early_enabled {
             format!(", early used {} discarded {}", h.early.used, h.early.discarded)
         } else {
@@ -265,23 +501,20 @@ fn report_heard(h: &Heard, stt: &str) {
     );
 }
 
-/// Where the audio comes from.
+/// Where the audio comes from. Dropping it closes the microphone.
 enum Source {
     Mic {
-        mic: Option<device::Mic>,
-        rx: Option<std::sync::mpsc::Receiver<Vec<i16>>>,
-        name: Option<String>,
+        mic: device::Mic,
     },
     File {
         path: PathBuf,
-        rx: Option<std::sync::mpsc::Receiver<Vec<i16>>>,
         /// Kept alive so the file keeps playing while it is heard.
         _player: Option<Speaker>,
     },
 }
 
 impl Source {
-    fn open(a: &ListenArgs) -> Result<Self> {
+    fn open(a: &ListenArgs) -> Result<(Self, std::sync::mpsc::Receiver<Vec<i16>>)> {
         match &a.audio {
             Some(path) => {
                 let samples = pcm::read_wav(path)?;
@@ -290,56 +523,26 @@ impl Source {
                     sp.say(Arc::new(Clip(samples.clone())), "");
                     sp
                 });
-                Ok(Self::File {
-                    path: path.clone(),
-                    rx: Some(hear::pace(samples, true)),
-                    _player: player,
-                })
+                Ok((
+                    Self::File {
+                        path: path.clone(),
+                        _player: player,
+                    },
+                    hear::pace(samples, true),
+                ))
             }
             None => {
                 let (mic, rx) = device::Mic::open(a.mic.as_deref())?;
-                Ok(Self::Mic {
-                    mic: Some(mic),
-                    rx: Some(rx),
-                    name: a.mic.clone(),
-                })
+                Ok((Self::Mic { mic }, rx))
             }
         }
     }
 
     fn describe(&self) -> String {
         match self {
-            Self::Mic { mic, .. } => format!(
-                "listening on {:?} ({} Hz)",
-                mic.as_ref().map(|m| m.name.as_str()).unwrap_or("?"),
-                mic.as_ref().map(|m| m.device_rate).unwrap_or(0)
-            ),
+            Self::Mic { mic } => format!("listening on {:?} ({} Hz)", mic.name, mic.device_rate),
             Self::File { path, .. } => format!("listening to {}", path.display()),
         }
-    }
-
-    fn take_receiver(&mut self) -> Result<std::sync::mpsc::Receiver<Vec<i16>>> {
-        match self {
-            Self::Mic { rx, .. } | Self::File { rx, .. } => rx.take().context("the audio source is closed"),
-        }
-    }
-
-    /// Close the microphone while working, so Parachute does not hear itself.
-    fn pause(&mut self) {
-        if let Self::Mic { mic, .. } = self
-            && let Some(mut m) = mic.take()
-        {
-            m.stop();
-        }
-    }
-
-    fn resume(&mut self, _a: &ListenArgs) -> Result<()> {
-        if let Self::Mic { mic, rx, name } = self {
-            let (m, r) = device::Mic::open(name.as_deref())?;
-            *mic = Some(m);
-            *rx = Some(r);
-        }
-        Ok(())
     }
 }
 
@@ -425,6 +628,7 @@ impl Timing {
             "speech_end_to_answer_audio_ms": self.speech_to_answer_ms,
             "ok": out.ok,
             "summary": out.summary,
+            "turn": {"silence_ms": h.silence_ms, "sense": format!("{:?}", h.sense), "barged": h.barged},
         })
         .to_string()
     }
