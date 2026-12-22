@@ -5,6 +5,7 @@ use anyhow::{Result, bail};
 use clap::Subcommand;
 
 pub mod bar;
+pub mod check;
 pub mod config_cmd;
 pub mod menu;
 pub mod setup;
@@ -113,18 +114,30 @@ pub fn apply_config_env() {
             return;
         }
     };
-    // Names a parent `parachute` took from the files stay marked as such.
-    let mut set = parachute_config::store::from_files();
+    // Started from another Parachute (the Settings window, say): what that one took from the
+    // files is not the user's environment, and the files may have changed since.
+    for name in parachute_config::store::from_files() {
+        set_env(&name, "");
+    }
+    let mut set = Vec::new();
+    let is_set = |name: &str| std::env::var_os(name).is_some_and(|v| !v.is_empty());
     for (name, value) in config.env_pairs() {
         // `set_var` panics on these, and prints the value.
         if value.contains('\0') {
             eprintln!("parachute: {name} ignored: its value in the settings files has a NUL character in it");
             continue;
         }
-        if std::env::var_os(&name).is_none_or(|v| v.is_empty()) {
+        if !is_set(&name) {
             set_env(&name, &value);
             set.push(name);
         }
+    }
+    // Nothing chosen for speech: use the dictation tool and the voice this computer has.
+    for (name, value) in
+        parachute_config::speech::defaults(&parachute_config::speech::Places::from_env(), &is_set)
+    {
+        set_env(&name, &value);
+        set.push(name);
     }
     set_env(parachute_config::store::FROM_FILES_VAR, &set.join(","));
 }

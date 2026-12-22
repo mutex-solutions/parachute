@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- https only for everything that goes through Android's network stack. See the note in AndroidManifest.xml. -->
+<!-- Plain http is needed for a server on the user's own network. This file cannot name address ranges, so
+     app/OwnNetwork.kt refuses http to any public host. See the note in AndroidManifest.xml. -->
 <network-security-config>
-    <base-config cleartextTrafficPermitted="false" />
+    <base-config cleartextTrafficPermitted="true" />
 </network-security-config>
