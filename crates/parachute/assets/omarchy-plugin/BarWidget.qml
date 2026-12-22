@@ -12,6 +12,7 @@ import QtQuick.Shapes
 import Quickshell
 import Quickshell.Io
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 
 BarWidget {
@@ -19,7 +20,10 @@ BarWidget {
   moduleName: "mutex-solutions.parachute"
 
   // ---- state ---------------------------------------------------------------
-  property string phase: "idle"
+  // `demo` in this widget's shell.json entry pins a state and starts no
+  // watcher: for screenshots and for looking at the animations.
+  readonly property string demo: String(setting("demo", ""))
+  property string phase: demo !== "" ? demo : "idle"
   property string tip: ""
   // False once the watcher has exited with "command not found".
   property bool installed: true
@@ -62,7 +66,7 @@ BarWidget {
   // smoke colours (magenta, cyan) and the green of "done" are the theme's ANSI
   // colours, read from its colors.toml; without them they are derived from the
   // accent.
-  property var palette: ({})
+  property var themeColors: ({})
   // The three colours of Parachute's smoky gradient, as the watcher resolved
   // them from the theme; the same ones the pill and the screen glow use.
   property var smoke3: []
@@ -70,15 +74,15 @@ BarWidget {
     var v = smoke3[i]
     return typeof v === "string" && /^#[0-9a-fA-F]{6}$/.test(v) ? v : fallback
   }
-  readonly property color ink: bar ? bar.barForeground : Color.bar.text
-  readonly property color accent: themed("accent", themed("color4", Color.accent))
+  readonly property color ink: bar ? bar.barForeground : Commons.Color.bar.text
+  readonly property color accent: themed("accent", themed("color4", Commons.Color.accent))
   readonly property color magenta: themed("color5", shifted(accent, 0.12))
   readonly property color cyan: themed("color6", shifted(accent, -0.18))
   readonly property color green: themed("color2", "#5fe3a1")
-  readonly property color red: themed("color1", Color.urgent)
+  readonly property color red: themed("color1", Commons.Color.urgent)
 
   function themed(key, fallback) {
-    var v = palette[key]
+    var v = themeColors[key]
     return typeof v === "string" && /^#[0-9a-fA-F]{6}$/.test(v) ? v : fallback
   }
 
@@ -89,7 +93,7 @@ BarWidget {
 
   FileView {
     id: colorsFile
-    path: Color.currentThemePath + "/colors.toml"
+    path: Commons.Color.currentThemePath + "/colors.toml"
     watchChanges: true
     printErrors: false
     onFileChanged: reload()
@@ -100,13 +104,13 @@ BarWidget {
         var m = lines[i].match(/^\s*([A-Za-z0-9_]+)\s*=\s*["']?(#[0-9a-fA-F]{6})/)
         if (m) out[m[1]] = m[2]
       }
-      root.palette = out
+      root.themeColors = out
     }
   }
 
   // The theme directory is replaced on a switch; the accent changing says so.
   Connections {
-    target: Color
+    target: Commons.Color
     function onAccentChanged() { colorsFile.reload() }
   }
 
@@ -128,9 +132,10 @@ BarWidget {
   Process {
     id: watcher
     command: ["sh", "-c", root.find, "parachute", "bar", "--watch", "--format", "json"]
-    running: true
+    running: root.demo === ""
     stdout: SplitParser { onRead: function(line) { root.apply(line) } }
     onExited: function(exitCode) {
+      if (root.demo !== "") return
       root.installed = exitCode !== 127
       root.phase = "idle"
       root.tip = root.installed ? "Parachute's status watcher stopped; retrying" : ""
@@ -148,6 +153,7 @@ BarWidget {
 
   // A new `command` setting is tried at once, not at the next retry.
   onFindChanged: {
+    if (root.demo !== "") return
     if (watcher.running) watcher.running = false
     else { retry.interval = 50; retry.restart() }
   }
@@ -156,7 +162,7 @@ BarWidget {
   // the watcher never says idle.
   Timer {
     interval: 2600
-    running: root.done
+    running: root.done && root.demo === ""
     onTriggered: if (root.done) root.phase = "idle"
   }
 
@@ -164,78 +170,116 @@ BarWidget {
   implicitWidth: button.implicitWidth
   implicitHeight: button.implicitHeight
 
-  // Flows 0 -> 1 while Parachute thinks or works; moves the gradient.
-  property real flow: 0
-  NumberAnimation on flow {
-    from: 0; to: 1
-    duration: root.phase === "thinking" ? 2600 : 1700
+  readonly property bool moving: !still && visible && !underFullscreen
+
+  // The smoke colours flow through the mark while Parachute thinks or works.
+  property color flowing: smokeAt(0, accent)
+  SequentialAnimation on flowing {
     loops: Animation.Infinite
-    running: root.busy && !root.still && root.visible
+    running: root.busy && root.moving
+    ColorAnimation { to: root.smokeAt(1, root.magenta); duration: 900; easing.type: Easing.InOutSine }
+    ColorAnimation { to: root.smokeAt(2, root.cyan); duration: 900; easing.type: Easing.InOutSine }
+    ColorAnimation { to: root.smokeAt(0, root.accent); duration: 900; easing.type: Easing.InOutSine }
   }
 
-  // Breathes 1 -> 0.45 -> 1 while it listens.
-  property real breath: 1
+  // 0 -> 1 -> 0, slow: the payload's pulse while listening, the dome's breath
+  // while working.
+  property real breath: 0
   SequentialAnimation on breath {
     loops: Animation.Infinite
-    running: root.listening && !root.still && root.visible
-    NumberAnimation { from: 1; to: 0.45; duration: 900; easing.type: Easing.InOutSine }
-    NumberAnimation { from: 0.45; to: 1; duration: 900; easing.type: Easing.InOutSine }
-    onRunningChanged: if (!running) root.breath = 1
+    running: (root.listening || root.phase === "working") && root.moving
+    NumberAnimation { from: 0; to: 1; duration: 800; easing.type: Easing.InOutSine }
+    NumberAnimation { from: 1; to: 0; duration: 800; easing.type: Easing.InOutSine }
+    onRunningChanged: if (!running) root.breath = 0
   }
 
-  readonly property color solid: failed ? red : (done ? green : (listening || busy ? accent : ink))
+  // 0 -> 1 every 2.4 s: the payload's orbit under the dome while thinking.
+  property real orbit: 0.25
+  NumberAnimation on orbit {
+    from: 0; to: 1; duration: 2400; loops: Animation.Infinite
+    running: root.phase === "thinking" && root.moving
+    onRunningChanged: if (!running) root.orbit = 0.25
+  }
 
-  // A parachute: a scalloped canopy, four lines and the load. One filled path,
-  // so the gradient runs through canopy and lines alike. Drawn on a 24 x 24
-  // grid; the bar scales it to its icon size.
+  readonly property color paint: failed ? red : (done ? green : (busy ? (still ? smokeAt(0, accent) : flowing) : (listening ? accent : ink)))
+
+  // Parachute's mark, the canopy (design tokens, section 7), on its 24 x 24
+  // grid: a scalloped dome, two cords and the payload. The dome stays in every
+  // state; what hangs under it says what Parachute is doing. The bar scales
+  // the mark to its icon size from the frame below, which never changes, so
+  // the moving parts do not make the icon jump.
   Component {
     id: mark
 
     Shape {
-      id: shape
+      id: frame
       width: 24
       height: 24
       preferredRendererType: Shape.CurveRenderer
-      opacity: root.listening && !root.still ? root.breath : 1
 
-      Behavior on opacity {
-        enabled: !root.listening
-        NumberAnimation { duration: Style.duration(160) }
-      }
-
-      LinearGradient {
-        id: smoke
-        // Twice the icon's width, reflected, sliding left: the colours pass
-        // through the icon without a seam.
-        x1: 2 - 40 * root.flow; y1: 2
-        x2: x1 + 20; y2: 22
-        spread: ShapeGradient.ReflectSpread
-        GradientStop { position: 0.0; color: root.smokeAt(0, root.accent) }
-        GradientStop { position: 0.5; color: root.smokeAt(1, root.magenta) }
-        GradientStop { position: 1.0; color: root.smokeAt(2, root.cyan) }
-      }
+      readonly property real stroke: 2
+      readonly property bool cords: root.phase === "idle" || root.phase === "working"
+      readonly property bool payload: !root.done && !root.failed
 
       ShapePath {
         strokeWidth: -1
         strokeColor: "transparent"
-        fillColor: root.solid
-        fillGradient: root.busy && !root.still ? smoke : null
-        fillRule: ShapePath.WindingFill
+        fillColor: "transparent"
+        PathSvg { path: "M 1 1.6 H 23 V 23.6 H 1 Z" }
+      }
 
-        Behavior on fillColor {
-          enabled: !root.bar || root.bar.foregroundAnimationEnabled
-          ColorAnimation { duration: Style.duration(180) }
+      Shape {
+        width: 24
+        height: 24
+        preferredRendererType: Shape.CurveRenderer
+        transformOrigin: Item.Center
+        scale: root.phase === "working" ? 0.97 + 0.06 * root.breath : 1
+
+        // The canopy: a dome over three scallops. Filled, because an outline
+        // this small turns to mush.
+        ShapePath {
+          strokeWidth: 1
+          strokeColor: root.paint
+          fillColor: root.paint
+          joinStyle: ShapePath.RoundJoin
+          PathSvg { path: "M 2 12.5 A 10 10 0 0 1 22 12.5 Q 18.67 10.1 15.33 12.5 Q 12 10.1 8.67 12.5 Q 5.33 10.1 2 12.5 Z" }
         }
 
-        // Canopy: a dome over three scallops.
-        PathSvg { path: "M 1.5 11.5 C 1.5 5.6 6.2 1.5 12 1.5 C 17.8 1.5 22.5 5.6 22.5 11.5 C 21.2 9.9 19.9 9.4 19 9.4 C 17.6 9.4 16.3 10.1 15.5 11.5 C 14.7 10.1 13.4 9.4 12 9.4 C 10.6 9.4 9.3 10.1 8.5 11.5 C 7.7 10.1 6.4 9.4 5 9.4 C 4.1 9.4 2.8 9.9 1.5 11.5 Z" }
-        // Lines, from the canopy's edge and its two inner points to the load.
-        PathSvg { path: "M 1.5 11.5 L 3.3 11.1 L 12.4 20 L 11.2 20.6 Z" }
-        PathSvg { path: "M 22.5 11.5 L 20.7 11.1 L 11.6 20 L 12.8 20.6 Z" }
-        PathSvg { path: "M 7.7 11.2 L 9.3 11.2 L 12.5 20 L 11.3 20.2 Z" }
-        PathSvg { path: "M 16.3 11.2 L 14.7 11.2 L 11.5 20 L 12.7 20.2 Z" }
-        // The load.
-        PathSvg { path: "M 12 18.9 A 1.9 1.9 0 1 1 11.99 18.9 Z" }
+        // Cords.
+        ShapePath {
+          strokeWidth: frame.stroke * 0.85
+          strokeColor: frame.cords ? root.paint : "transparent"
+          fillColor: "transparent"
+          capStyle: ShapePath.RoundCap
+          joinStyle: ShapePath.RoundJoin
+          PathSvg { path: "M 2.2 12.6 L 12 21 M 21.8 12.6 L 12 21" }
+        }
+
+        // Done: a tick under the canopy. Error: an exclamation mark.
+        ShapePath {
+          strokeWidth: frame.stroke * 1.1
+          strokeColor: root.done || root.failed ? root.paint : "transparent"
+          fillColor: "transparent"
+          capStyle: ShapePath.RoundCap
+          joinStyle: ShapePath.RoundJoin
+          PathSvg { path: root.failed ? "M 12 15.4 L 12 18.6 M 12 22.2 L 12 22.21" : "M 7.4 18.2 L 10.7 21.5 L 16.8 15.3" }
+        }
+      }
+
+      // The payload: at rest under the cords, pulsing while Parachute listens,
+      // circling under the dome while it thinks.
+      Rectangle {
+        readonly property real r: root.listening ? 1.9 + 1.0 * root.breath : 1.9
+        readonly property real angle: root.orbit * 2 * Math.PI
+        readonly property real cx: root.phase === "thinking" ? 12 + 5 * Math.cos(angle) : 12
+        readonly property real cy: root.phase === "thinking" ? 18.8 + 2 * Math.sin(angle) : (root.listening ? 19.6 : 21.2)
+        visible: frame.payload
+        x: cx - r
+        y: cy - r
+        width: 2 * r
+        height: 2 * r
+        radius: r
+        color: root.paint
       }
     }
   }
@@ -244,10 +288,8 @@ BarWidget {
     id: button
     anchors.fill: parent
     bar: root.bar
-    // "done" is a tick in the theme's green; every other state is the mark.
-    text: root.done ? "\u{f012c}" : ""
-    iconComponent: root.done ? null : mark
-    foreground: root.done ? root.green : root.ink
+    text: ""
+    iconComponent: mark
     tooltipText: root.tooltip
     onPressed: function(b) {
       if (b === Qt.RightButton) root.parachute("menu")
