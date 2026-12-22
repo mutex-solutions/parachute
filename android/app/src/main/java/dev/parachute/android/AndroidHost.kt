@@ -127,6 +127,46 @@ class AndroidHost : Host {
         }
     }.getOrNull()
 
+    /** What a control acts on: [name] of the thing, more of its row in [detail], the control's [bounds], the [app]. */
+    data class Subject(val name: String, val detail: String, val bounds: com.phoneuse.screen.Bounds, val app: String)
+
+    /**
+     * Finds what the control called [label] belongs to in the last read of the screen, so a question about a risky
+     * tap can name the thing and not only the button: for "Delete" in a timer's card, the timer's label and time.
+     * It looks at the smallest group round the control that holds other, non-button text and is not most of the
+     * screen. Null when the control is not on the last read; [Subject.name] is empty when nothing names the thing.
+     */
+    fun subject(label: String): Subject? = runCatching {
+        val all = synchronized(this) { nodes }
+        fun labelOf(n: UiNode) = (n.text?.takeIf { it.isNotBlank() } ?: n.contentDescription)?.lineSequence()?.firstOrNull()?.trim().orEmpty()
+        val want = label.trim()
+        val t = all.firstOrNull { it.clickable && labelOf(it).equals(want, true) }
+            ?: all.firstOrNull { labelOf(it).equals(want, true) } ?: return null
+        val service = PhoneUseAccessibilityService.instance
+        val app = service?.let { s ->
+            val pkg = AccessibilityTreeReader(s).resolve(t)?.packageName?.toString()
+            pkg?.let { runCatching { s.packageManager.getApplicationLabel(s.packageManager.getApplicationInfo(it, 0)).toString() }.getOrNull() }
+        }.orEmpty()
+        val screenH = service?.resources?.displayMetrics?.heightPixels ?: 2400
+        val sameWindow = all.filter { it.windowId == t.windowId }
+        fun under(n: UiNode, root: List<Int>) = n.path.size >= root.size && n.path.subList(0, root.size) == root
+        fun isButton(n: UiNode) = n.clickable || n.checkable || n.editable || n.className?.endsWith("Button") == true ||
+            sameWindow.any { it.clickable && it.path.size < n.path.size && under(n, it.path) && (it.bounds.bottom - it.bounds.top) < screenH / 8 && it.children.size <= 2 }
+        var words = emptyList<String>()
+        for (depth in t.path.size - 1 downTo 0) {
+            val root = t.path.subList(0, depth)
+            val group = sameWindow.firstOrNull { it.path == root } ?: continue
+            if ((group.bounds.bottom - group.bounds.top) > screenH * 45 / 100) break
+            words = sameWindow.asSequence()
+                .filter { it !== t && under(it, root) && !under(it, t.path) && it.visibleToUser && !isButton(it) }
+                .map { labelOf(it).replace(Regex("\\s+"), " ") }
+                .filter { it.length in 1..60 && !it.equals(want, true) }
+                .distinct().take(3).toList()
+            if (words.isNotEmpty()) break
+        }
+        Subject(words.firstOrNull().orEmpty(), words.drop(1).joinToString(" · "), t.uncovered ?: t.bounds, app)
+    }.getOrNull()
+
     /** Tells the overlay where the agent is about to act, for the tap mark. */
     private fun actingAt(node: UiNode) {
         val b = node.uncovered ?: node.bounds

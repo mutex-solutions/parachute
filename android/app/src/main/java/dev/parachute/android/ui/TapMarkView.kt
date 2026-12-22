@@ -22,8 +22,23 @@ internal class TapMarkView(context: Context) : View(context) {
     /** How far a mark draws beyond its target, in pixels. */
     val reach: Int get() = (40 * dp).toInt()
 
-    /** The targets of the marks that are still showing. */
-    fun live(): List<RectF> = marks.map { it.rect }
+    /** The targets of the marks that are still showing, and the held outline if there is one. */
+    fun live(): List<RectF> = marks.map { it.rect } + listOfNotNull(held)
+
+    /** The control a question is about: outlined in the warning colour until [release]. */
+    private var held: RectF? = null
+    private var heldAt = 0L
+    private var releasedAt = 0L
+
+    fun hold(left: Int, top: Int, right: Int, bottom: Int) {
+        held = RectF(left.toFloat(), top.toFloat(), right.toFloat(), bottom.toFloat())
+        heldAt = SystemClock.uptimeMillis(); releasedAt = 0L
+        invalidate()
+    }
+
+    fun release() { if (held != null && releasedAt == 0L) { releasedAt = SystemClock.uptimeMillis(); invalidate() } }
+
+    val holding: Boolean get() = held != null && releasedAt == 0L
 
     private class Mark(val rect: RectF, val at: Long)
 
@@ -44,8 +59,26 @@ internal class TapMarkView(context: Context) : View(context) {
     override fun onDraw(canvas: Canvas) {
         val now = SystemClock.uptimeMillis()
         marks.removeAll { now - it.at > LIFE_MS }
-        if (marks.isEmpty()) { onIdle?.invoke(); return }
+        if (held != null && releasedAt != 0L && now - releasedAt > 180) held = null
+        if (marks.isEmpty() && held == null) { onIdle?.invoke(); return }
         canvas.translate(-originX.toFloat(), -originY.toFloat())
+        held?.let { h ->
+            // The outline of the control in question: amber, 2 dp, breathing slowly so the eye finds it.
+            val a = ((now - heldAt) / 180f).coerceIn(0f, 1f) * (if (releasedAt == 0L) 1f else (1f - (now - releasedAt) / 180f).coerceIn(0f, 1f))
+            val breath = if (Palette.reduceMotion(context)) 1f else 0.78f + 0.22f * kotlin.math.sin((now - heldAt) / 1000f * 3.6f).let { it * it }
+            box.set(h); box.inset(-6 * dp, -6 * dp)
+            val r = minOf(minOf(box.width(), box.height()) / 2f, 12 * dp)
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = 10f * dp
+            paint.color = Palette.withAlpha(palette.warn, 0.16f * a * breath)
+            canvas.drawRoundRect(box, r, r, paint)
+            paint.strokeWidth = 5f * dp
+            paint.color = Palette.withAlpha(Palette.withAlpha(palette.surface, 1f), 0.85f * a)
+            canvas.drawRoundRect(box, r, r, paint)
+            paint.strokeWidth = 2f * dp
+            paint.color = Palette.withAlpha(palette.warn, a * breath)
+            canvas.drawRoundRect(box, r, r, paint)
+        }
         val still = Palette.reduceMotion(context)
         val ink = palette.smoke[0]
         val edge = Palette.withAlpha(palette.surface, 1f)

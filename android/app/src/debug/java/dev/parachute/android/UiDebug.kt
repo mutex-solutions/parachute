@@ -24,7 +24,7 @@ import kotlin.math.sin
  *   $B --es state heard --es text "Turn on dark theme"
  *   $B --es state plan --es text "Open Settings, then Display, and switch Dark theme on."
  *   $B --es state working --es text "Turn on dark theme" [--es step "Opening Settings"] [--ei steps 2]
- *   $B --es state approval --es text "Send the message “On my way” to Sam" [--ei seconds 20]
+ *   $B --es state approval --es text 'click "Delete"' [--ei seconds 20] [--es subject "1m Timer" --es detail "00:51" --es app Clock --ei l .. --ei t .. --ei r .. --ei b ..]
  *   $B --es state acting --ei l 100 --ei t 900 --ei r 500 --ei b 1040
  *   $B --es state done --es text "Dark theme is on." [--ez ok false]
  *   $B --es state error --es text "The model did not answer."
@@ -60,7 +60,11 @@ object UiDebug {
                 UiState.Working(text, intent.getStringExtra("step") ?: "", intent.getIntExtra("steps", 0), SystemClock.uptimeMillis()),
             )
             "approval" -> UiBus.publish(
-                UiState.Approval(nextId++, text, SystemClock.uptimeMillis() + intent.getIntExtra("seconds", 20) * 1000L),
+                UiState.Approval(
+                    nextId++, text, SystemClock.uptimeMillis() + intent.getIntExtra("seconds", 20) * 1000L,
+                    intent.getStringExtra("subject").orEmpty(), intent.getStringExtra("detail").orEmpty(), intent.getStringExtra("app").orEmpty(),
+                    if (intent.hasExtra("l")) listOf(intent.getIntExtra("l", 0), intent.getIntExtra("t", 0), intent.getIntExtra("r", 0), intent.getIntExtra("b", 0)) else null,
+                ),
             )
             "acting" -> UiBus.publish(
                 UiState.ActingAt(intent.getIntExtra("l", 300), intent.getIntExtra("t", 1000), intent.getIntExtra("r", 780), intent.getIntExtra("b", 1140)),

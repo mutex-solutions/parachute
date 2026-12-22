@@ -58,6 +58,15 @@ object TaskRunner {
     private const val APPROVAL_MS = 20_000L
     private const val MAX_STEP = 30
 
+    /** "Delete" -> "deleted", for saying what did not happen to the thing when a risky step is refused. */
+    private val PAST = mapOf(
+        "delete" to "deleted", "remove" to "removed", "send" to "sent", "erase" to "erased", "clear" to "cleared",
+        "reset" to "reset", "uninstall" to "uninstalled", "pay" to "paid", "buy" to "bought", "order" to "ordered",
+        "post" to "posted", "publish" to "published", "submit" to "submitted", "share" to "shared", "call" to "called",
+        "book" to "booked", "install" to "installed", "discard" to "discarded", "archive" to "archived",
+        "block" to "blocked", "cancel" to "cancelled", "sign out" to "signed out", "log out" to "logged out",
+    )
+
     private fun same(a: String, b: String) = a.trim().trimEnd('.').equals(b.trim().trimEnd('.'), ignoreCase = true)
 
     /** What the pill shows while the task runs. */
@@ -384,10 +393,26 @@ object TaskRunner {
             if (com.phoneuse.service.PhoneUseAccessibilityService.instance == null || stopped) return false
             val p = Pending(synchronized(TaskRunner) { nextApproval++ })
             pending = p
-            UiBus.publish(UiState.Approval(p.id, what, SystemClock.uptimeMillis() + APPROVAL_MS))
+            // The question names the thing, not only the button: what the control belongs to on the screen just read.
+            val label = control(what)
+            val about = label?.let { AndroidHost.shared.subject(it) }
+            UiBus.publish(
+                UiState.Approval(
+                    p.id, what, SystemClock.uptimeMillis() + APPROVAL_MS, about?.name.orEmpty(), about?.detail.orEmpty(), about?.app.orEmpty(),
+                    about?.bounds?.takeIf { !it.isEmpty }?.let { listOf(it.left, it.top, it.right, it.bottom) },
+                ),
+            )
             val answered = p.latch.await(APPROVAL_MS, TimeUnit.MILLISECONDS)
             p.answer(false)
-            if (!p.allowed && !stopped) refusal = (if (answered) "You said no" else "No answer") + (control(what)?.let { ", so I didn’t tap “$it”." } ?: ", so I left it alone.")
+            if (!p.allowed && !stopped) {
+                val why = if (answered) "You said no" else "No answer"
+                val done = label?.let { PAST[it.lowercase()] }
+                refusal = when {
+                    done != null && !about?.name.isNullOrEmpty() -> "$why, so “${about?.name?.take(24)}” was not $done."
+                    label != null -> "$why, so I didn’t tap “$label”."
+                    else -> "$why, so I left it alone."
+                }
+            }
 
             pending = null
             publishWorking()

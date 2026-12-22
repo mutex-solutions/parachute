@@ -284,7 +284,7 @@ internal class PillView(context: Context) : ViewGroup(context) {
             is UiState.Heard -> "heard: ${st.text}"
             is UiState.Plan -> "the plan: ${st.summary}. Buttons: Cancel, Start"
             is UiState.Working -> "working: ${st.title}. ${st.step}. Stop button at the right"
-            is UiState.Approval -> "asks: ${st.action}? Two buttons: no on the left, yes on the right"
+            is UiState.Approval -> "asks: ${st.action}${if (st.subject.isBlank()) "" else ", for ${st.subject}"}? Two buttons: no on the left, yes on the right"
             is UiState.Done -> if (st.ok) "done: ${st.result}" else st.result
             is UiState.Error -> "problem: ${st.message}"
             else -> ""
@@ -372,22 +372,28 @@ internal class PillView(context: Context) : ViewGroup(context) {
                 val tapped = Regex("^click \"(.*)\"$", RegexOption.DOT_MATCHES_ALL).find(what)?.groupValues?.get(1)?.trim()?.replace(Regex("\\s+"), " ")
                 val verb = what.substringBefore(' ').lowercase().takeIf { it in VERBS }
                 val named = tapped?.takeIf { it.length in 2..16 && it.count { c -> c == ' ' } <= 1 }
+                // What the tap is about, when the screen says it: "1m Timer · 00:51" and the app, not the button again.
+                val subject = state.subject.trim().let { if (it.length <= 22) it else it.take(21).trimEnd() + "…" }
+                val where = if (state.app.isBlank()) "on this screen" else "in ${state.app.trim()}"
+                val about = "Parachute is about to tap “$tapped” $where."
+                val lead = if (subject.isEmpty() || tapped == null) "" else listOf(state.subject.trim(), state.detail.trim()).filter { it.isNotEmpty() }.joinToString(" · ")
                 val (body, no, yes) = when {
-                    named != null -> Triple("Parachute is about to tap “$tapped” on this screen.", "Don’t ${named.lowercase()}", named.replaceFirstChar { it.uppercase() })
-                    tapped != null -> Triple("Parachute is about to tap “$tapped” on this screen.", "Don’t tap", "Tap it")
+                    named != null -> Triple(about, "Don’t ${named.lowercase()}", named.replaceFirstChar { it.uppercase() })
+                    tapped != null -> Triple(about, "Don’t tap", "Tap it")
                     what.startsWith("press ") -> Triple("Press ${what.removePrefix("press ")}", "Don’t press", "Press")
                     verb != null -> Triple(what, "Don’t $verb", verb.replaceFirstChar { it.uppercase() })
                     else -> Triple(what, "Don’t do it", "Do it")
                 }
                 card(
                     Kind.APPROVAL, state, when {
+                        named != null && subject.isNotEmpty() && ' ' !in named -> "${named.replaceFirstChar { it.uppercase() }} “$subject”?"
                         named != null -> "Tap “$named”?"
                         tapped != null -> "Tap this?"
                         verb != null -> "$yes this?"
                         else -> "Go ahead with this?"
                     }, Glyph.RING, Control.STOP, UiAction.Stop, body, true,
                     no to UiAction.Answer(state.id, false), yes to UiAction.Answer(state.id, true), busy, DriftPreset.APPROVE,
-                    hint = "No answer means no.",
+                    hint = "No answer means no.", lead = lead,
                 )
             }
             else -> null
@@ -452,12 +458,17 @@ internal class PillView(context: Context) : ViewGroup(context) {
     private fun card(
         kind: Kind, state: UiState, title: String, glyph: Glyph, control: Control, controlAction: UiAction, body: String, well: Boolean,
         no: Pair<String, UiAction>, yes: Pair<String, UiAction>, w: Float, preset: DriftPreset, hint: String = "", promise: String = "",
+        lead: String = "",
     ): Scene {
         val headerH = 56 * dp
         val t = lay(title, askPaint, w - TEXT_X_DP * dp - 56 * dp, 1)
         val pad = 16 * dp
         val wellPad = if (well) 12 * dp else 0f
-        val text: CharSequence = if (promise.isEmpty()) body.ifEmpty { "…" } else android.text.SpannableStringBuilder(body.ifEmpty { "…" }).apply {
+        val text: CharSequence = if (lead.isNotEmpty()) android.text.SpannableStringBuilder(lead).apply {
+            // The thing in question first, in bold; what will be done to it under it.
+            setSpan(android.text.style.StyleSpan(Typeface.BOLD), 0, length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            append("\n"); append(body)
+        } else if (promise.isEmpty()) body.ifEmpty { "…" } else android.text.SpannableStringBuilder(body.ifEmpty { "…" }).apply {
             // The promise stands on its own line, in bold.
             append("\n"); val at = length; append(promise)
             setSpan(android.text.style.StyleSpan(Typeface.BOLD), at, length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)

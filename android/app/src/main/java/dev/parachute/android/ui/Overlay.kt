@@ -75,6 +75,7 @@ object Overlay : UiBus.StateListener, OverlayHooks, Aura.Host {
     override fun onState(state: UiState) {
         when (state) {
             is UiState.Hidden -> pill?.let { p ->
+                marks?.release()
                 aura?.hide(quick = true)
                 removeTouch()
                 p.hide { if (UiBus.current is UiState.Hidden) remove() }
@@ -88,6 +89,9 @@ object Overlay : UiBus.StateListener, OverlayHooks, Aura.Host {
                     is UiState.Approval -> aura?.show(Aura.Mode.HOLD)
                     else -> aura?.hide(quick = stopTapped)
                 }
+                // A question outlines the control it is about until it is answered.
+                val t = (state as? UiState.Approval)?.target?.takeIf { it.size == 4 }
+                if (t != null) mark(null, Rect(t[0], t[1], t[2], t[3])) else marks?.release()
                 placeTouch()
             }
         }
@@ -193,11 +197,12 @@ object Overlay : UiBus.StateListener, OverlayHooks, Aura.Host {
     }
 
     /** Shows a tap mark: the mark window is put round all live marks and goes when the last one has faded. */
-    private fun mark(at: UiState.ActingAt) {
+    private fun mark(at: UiState.ActingAt?, hold: Rect? = null) {
         val s = service ?: return
         val existing = marks
         val v = existing ?: TapMarkView(s).also { m -> m.onIdle = { main.post { if (marks === m) { unwindow(m); marks = null } } } }
-        v.mark(at.left, at.top, at.right, at.bottom)
+        at?.let { v.mark(it.left, it.top, it.right, it.bottom) }
+        hold?.let { v.hold(it.left, it.top, it.right, it.bottom) }
         val b = Rect()
         for (r in v.live()) b.union(r.left.toInt() - v.reach, r.top.toInt() - v.reach, r.right.toInt() + v.reach, r.bottom.toInt() + v.reach)
         if (!b.intersect(screen(s))) return
