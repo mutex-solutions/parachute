@@ -872,7 +872,7 @@ internal class PillView(context: Context) : ViewGroup(context) {
         stroke.color = Palette.fade(palette.warn, alpha)
         tmp.set(cx - rr, cy - rr, cx + rr, cy + rr)
         canvas.drawArc(tmp, -90f, -360f * (left / total).coerceIn(0f, 1f), false, stroke)
-        ringPaint.textSize = 12f * sp
+        ringPaint.textSize = 12f * dp * min(resources.configuration.fontScale, 1.15f)
         ringPaint.color = Palette.fade(palette.onSurface, alpha)
         // Centred on the digits' own ink, so 20, 11 and 1 all sit in the middle.
         val digits = ceil(left / 1000f).toInt().toString()
