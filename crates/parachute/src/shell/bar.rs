@@ -77,9 +77,9 @@ fn headline(state: State) -> &'static str {
         State::Listening => "Parachute is listening",
         State::Thinking => "Parachute is thinking",
         State::Working => "Parachute is working",
-        State::Asking => "Parachute is waiting for your answer",
+        State::Asking => "Parachute needs your answer",
         State::Done => "Parachute is done",
-        State::Error => "Parachute hit a problem",
+        State::Error => "Parachute could not finish",
     }
 }
 
@@ -100,17 +100,21 @@ pub fn line(status: &Status, format: Format, config: Option<&Config>) -> String 
     if !status.detail.is_empty() {
         tooltip.push_str(&format!("\n{}", status.detail.trim()));
     }
-    let key = config.map(|c| c.get("keys.toggle")).filter(|k| !k.is_empty());
+    let key = config
+        .map(|c| parachute_config::keys::pretty(&c.get("keys.toggle")))
+        .filter(|k| !k.is_empty());
     // What the keys do right now, in plain words.
     let hint = match (status.state, key) {
         (State::Working | State::Thinking, _) => "Esc stops it".to_string(),
-        (State::Asking, _) => "Answer on the pill".to_string(),
-        (State::Listening, Some(k)) => format!("{k} to close"),
+        (State::Asking, _) => "Answer at the top of the screen".to_string(),
+        (State::Listening, Some(k)) => format!("{k} closes it"),
         (State::Idle | State::Done | State::Error, Some(k)) => format!("{k} to talk"),
-        _ => String::new(),
+        _ => "Middle-click to talk".to_string(),
     };
-    if !hint.is_empty() {
-        tooltip.push_str(&format!("\n{hint}"));
+    tooltip.push_str(&format!("\n{hint}"));
+    // With nothing going on there is room to say what the mouse does.
+    if status.state == State::Idle {
+        tooltip.push_str("\nClick for Settings, right-click for the menu");
     }
     let text = match (&colour, format) {
         (Some(c), Format::Waybar) => format!("<span color='{c}'>{GLYPH}</span>"),
@@ -198,6 +202,11 @@ mod tests {
         let idle: serde_json::Value =
             serde_json::from_str(&line(&Status::idle(), Format::Waybar, None)).unwrap();
         assert_eq!(idle["text"], GLYPH);
+        let tip = idle["tooltip"].as_str().unwrap();
+        assert!(
+            tip.starts_with("Parachute is ready\n") && tip.contains("right-click"),
+            "{tip}"
+        );
     }
 
     #[test]
