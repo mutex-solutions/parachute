@@ -153,8 +153,8 @@ the docs. It is not published. To publish it, once:
 After every release:
 
 ```sh
-gh release download v0.2.0 --repo mutex-solutions/parachute --pattern SHA256SUMS --dir /tmp/parachute-release
-scripts/aur-update.sh 0.2.0 /tmp/parachute-release/SHA256SUMS   # sets pkgver and the checksums
+gh release download v0.2.0 --repo mutex-solutions/parachute --pattern SHA256SUMS --dir dist
+scripts/aur-update.sh 0.2.0 dist/SHA256SUMS   # sets pkgver and the checksums
 cp packaging/aur/* ../parachute-bin/
 cd ../parachute-bin
 makepkg -f            # builds the package; check it installs: sudo pacman -U parachute-bin-*.pkg.tar.zst
