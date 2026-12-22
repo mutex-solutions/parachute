@@ -254,6 +254,10 @@ impl AudioOut for Player {
     }
 
     fn drain(&mut self) {
+        self.drain_while(&|| true);
+    }
+
+    fn drain_while(&mut self, go_on: &dyn Fn() -> bool) {
         if let Some((_, mut r)) = self.resampler.take() {
             let tail = r.flush();
             self.push(&tail);
@@ -262,10 +266,20 @@ impl AudioOut for Player {
             + Duration::from_millis(self.queued() as u64 * 1000 / u64::from(self.device_rate.max(1)))
             + Duration::from_secs(2);
         while self.queued() > 0 && Instant::now() < deadline {
+            if !go_on() {
+                return;
+            }
             std::thread::sleep(Duration::from_millis(10));
         }
         // What left the buffer is still in the device's own queue.
         std::thread::sleep(Duration::from_millis(150));
+    }
+
+    fn clear(&mut self) {
+        self.resampler = None;
+        if let Ok(mut b) = self.buf.lock() {
+            b.clear();
+        }
     }
 }
 

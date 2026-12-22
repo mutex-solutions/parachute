@@ -329,7 +329,16 @@ fn run_task<P: Platform + ?Sized>(p: &mut P, task: &str, max_turns: u32, yes: bo
     let mut allow = policy::AllowAll;
     let mut deny = policy::DenyRisky;
     let approver: &mut dyn policy::Approver = if yes { &mut allow } else { &mut deny };
-    let out = crate::run_agent(p, task, "segments", None, approver, max_turns, false)?;
+    let (out, _) = crate::run_agent(
+        p,
+        task,
+        "segments",
+        None,
+        approver,
+        max_turns,
+        false,
+        crate::Extras::default(),
+    )?;
     let mut text = serde_json::to_string_pretty(&out)?;
     if !yes {
         text.push_str(
