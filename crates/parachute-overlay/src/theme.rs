@@ -88,11 +88,9 @@ impl Theme {
         let spares = [
             get(&["bright_magenta", "color13"]),
             get(&["bright_cyan", "color14"]),
-            get(&["orange"]),
-            get(&["green", "color2"]),
-            get(&["yellow", "color3"]),
-            get(&["red", "color1"]),
+            get(&["bright_blue", "color12"]),
         ];
+        // Red, yellow and green are never smoke: they mean stop, wait and done.
         let mut spares = spares.into_iter().flatten();
         let fits = |c: Rgb, have: &[Rgb]| {
             saturation(c) >= 0.12 && have.iter().all(|h| distance(*h, c) > 24.0 / 255.0)
@@ -126,7 +124,13 @@ impl Theme {
             on_surface,
             smoke: [smoke[0], smoke[1], smoke[2], smoke[3]],
             ok: hue_in(get(&["green", "color2"]), 70.0, 190.0).unwrap_or(fallback.ok),
-            warn: hue_in(get(&["yellow", "color3"]), 25.0, 70.0).unwrap_or(fallback.warn),
+            // A greenish yellow is turned to amber: waiting must not look like a highlight.
+            warn: hue_in(get(&["yellow", "color3"]), 25.0, 70.0)
+                .map(|c| {
+                    let h = hsv(c).0;
+                    if h > 48.0 { rotate_hue(c, 42.0 - h) } else { c }
+                })
+                .unwrap_or(fallback.warn),
             err: get(&["red", "color1"])
                 .filter(|c| {
                     let h = hsv(*c).0;
@@ -365,7 +369,9 @@ color14 = "#a4ffff"
         // color4 repeats the accent, so the next spare is used.
         assert_eq!(t.smoke[3], hex("#ff92df").unwrap());
         assert_eq!(t.ok, hex("#50fa7b").unwrap());
-        assert_eq!(t.warn, hex("#f1fa8c").unwrap());
+        // Dracula's yellow leans green; the warning colour is its amber.
+        let (h, ..) = hsv(t.warn);
+        assert!((40.0..=44.0).contains(&h), "{h}");
         assert_eq!(t.err, hex("#ff5555").unwrap());
     }
 

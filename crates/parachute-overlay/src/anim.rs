@@ -352,8 +352,8 @@ mod tests {
         m.apply(&UiEvent::Open, 0.0);
         m.apply(&UiEvent::Idle, 0.0);
         let mut a = fresh(&m);
-        assert_eq!(run(&m, &mut a, 0.0, 2.0), Some(1.0 / 12.0));
-        assert_eq!(run(&m, &mut a, 2.0, 20.0), None);
+        assert_eq!(run(&m, &mut a, 0.0, 4.0), Some(1.0 / 12.0));
+        assert_eq!(run(&m, &mut a, 4.0, 20.0), None);
         m.apply(&UiEvent::Dismiss, 22.0);
         m.tick(22.5, false);
         assert_eq!(run(&m, &mut a, 22.0, 1.0), None);

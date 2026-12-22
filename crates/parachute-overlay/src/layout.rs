@@ -94,6 +94,8 @@ pub struct Content {
 
 /// Results up to this many characters stay on the pill's one line.
 const ONE_LINE: usize = 58;
+/// How long the idle capsule says that the microphone stays open.
+const STILL_LISTENING: f64 = 1.8;
 
 /// The verb of a risky action, for buttons that say what they do ("Send" / "Don't send").
 pub fn verb_of(what: &str) -> &'static str {
@@ -109,6 +111,90 @@ pub fn verb_of(what: &str) -> &'static str {
         "Pay"
     } else {
         "Allow"
+    }
+}
+
+/// The first quoted label in an action ("click "Empty Trash" in Files"), when it is short.
+fn quoted(what: &str) -> Option<&str> {
+    let open = what.find(['"', '“'])?;
+    let rest = &what[open..];
+    let first = rest.chars().next()?;
+    let rest = &rest[first.len_utf8()..];
+    let label = rest[..rest.find(['"', '”'])?].trim();
+    let n = label.chars().count();
+    (2..=36).contains(&n).then_some(label)
+}
+
+/// A step in the form of something going on: "Open Files" reads "Opening Files".
+/// Only known verbs change; anything else is shown as it came.
+pub fn doing(step: &str) -> String {
+    const VERBS: [(&str, &str); 60] = [
+        ("open", "Opening"),
+        ("click", "Clicking"),
+        ("type", "Typing"),
+        ("go", "Going"),
+        ("press", "Pressing"),
+        ("select", "Selecting"),
+        ("find", "Finding"),
+        ("search", "Searching"),
+        ("read", "Reading"),
+        ("check", "Checking"),
+        ("verify", "Verifying"),
+        ("delete", "Deleting"),
+        ("remove", "Removing"),
+        ("send", "Sending"),
+        ("write", "Writing"),
+        ("run", "Running"),
+        ("close", "Closing"),
+        ("switch", "Switching"),
+        ("scroll", "Scrolling"),
+        ("wait", "Waiting"),
+        ("bring", "Bringing"),
+        ("focus", "Focusing"),
+        ("save", "Saving"),
+        ("copy", "Copying"),
+        ("paste", "Pasting"),
+        ("move", "Moving"),
+        ("create", "Creating"),
+        ("set", "Setting"),
+        ("use", "Using"),
+        ("enter", "Entering"),
+        ("launch", "Launching"),
+        ("start", "Starting"),
+        ("empty", "Emptying"),
+        ("list", "Listing"),
+        ("sort", "Sorting"),
+        ("look", "Looking"),
+        ("confirm", "Confirming"),
+        ("navigate", "Navigating"),
+        ("choose", "Choosing"),
+        ("pick", "Picking"),
+        ("fill", "Filling"),
+        ("add", "Adding"),
+        ("show", "Showing"),
+        ("get", "Getting"),
+        ("make", "Making"),
+        ("put", "Putting"),
+        ("tap", "Tapping"),
+        ("dismiss", "Dismissing"),
+        ("download", "Downloading"),
+        ("rename", "Renaming"),
+        ("change", "Changing"),
+        ("update", "Updating"),
+        ("toggle", "Toggling"),
+        ("activate", "Activating"),
+        ("ask", "Asking"),
+        ("tell", "Telling"),
+        ("reply", "Replying"),
+        ("book", "Booking"),
+        ("tidy", "Tidying"),
+        ("clear", "Clearing"),
+    ];
+    let (first, rest) = step.split_once(' ').unwrap_or((step, ""));
+    match VERBS.iter().find(|(v, _)| first.eq_ignore_ascii_case(v)) {
+        Some((_, ing)) if rest.is_empty() => (*ing).to_string(),
+        Some((_, ing)) => format!("{ing} {rest}"),
+        None => step.to_string(),
     }
 }
 
@@ -165,8 +251,9 @@ impl Content {
             Phase::Heard => c.title = shorten(&m.heard, 58),
             Phase::Idle => {
                 c.live_dot = m.persistent;
-                if m.persistent && now - m.since < 4.0 {
-                    c.below = "Still listening".into();
+                // Said once, inside the capsule, which then shrinks to the mark.
+                if m.persistent && now - m.since < STILL_LISTENING {
+                    c.title = "Still listening".into();
                 }
             }
             Phase::Working => {
@@ -187,7 +274,7 @@ impl Content {
                         }
                         .into()
                     } else {
-                        shorten(&first_upper(&m.step_title), 44)
+                        shorten(&doing(&first_upper(&m.step_title)), 44)
                     };
                     c.detail = shorten(&first_upper(&m.task), 30);
                     c.meta = if m.step_index > 0 {
@@ -208,14 +295,20 @@ impl Content {
                 c.end = End::Stop;
                 c.body_in_well = true;
                 let verb = m.ask.as_ref().map_or("Allow", |a| verb_of(&a.text));
-                c.title = match verb {
-                    "Run" => "Run this command?",
-                    "Delete" => "Delete this?",
-                    "Send" => "Send this?",
-                    "Pay" => "Pay for this?",
-                    _ => "Allow this?",
-                }
-                .into();
+                // The headline names the thing: the control's own label when there is one.
+                let named = m
+                    .ask
+                    .as_ref()
+                    .and_then(|a| quoted(&a.text))
+                    .filter(|l| verb != "Run" && !l.eq_ignore_ascii_case(verb));
+                c.title = match (named, verb) {
+                    (Some(label), _) => format!("{}?", first_upper(label)),
+                    (_, "Run") => "Run this command?".into(),
+                    (_, "Delete") => "Delete this?".into(),
+                    (_, "Send") => "Send this?".into(),
+                    (_, "Pay") => "Pay for this?".into(),
+                    _ => "Allow this?".into(),
+                };
                 c.primary = verb.into();
                 c.secondary = format!("Don’t {}", verb.to_lowercase());
                 c.keycap = "Esc".into();
@@ -359,7 +452,8 @@ pub fn layout(c: &Content, m: &mut dyn Measure) -> Layout {
     let right = meta_block + key_block + end_w + 6.0;
     l.w = match c.phase {
         Phase::Hidden | Phase::Opening | Phase::Dismissing => H,
-        Phase::Idle => IDLE_W,
+        Phase::Idle if c.title.is_empty() => IDLE_W,
+        Phase::Idle => TEXT_X + l.title_w + right.max(14.0),
         Phase::Listening => 228.0,
         Phase::PlanCheck | Phase::Approval => EXPANDED_W,
         Phase::Working if c.end == End::Stop => EXPANDED_W,
@@ -500,7 +594,11 @@ pub(crate) mod tests {
         assert_eq!(c.title, "Listening…");
         assert_eq!(layout(&c, &mut Mono).w, 228.0);
         let m = model(&[UiEvent::Open, UiEvent::Idle]);
-        assert_eq!(layout(&Content::of(&m, 0.0), &mut Mono).w, 88.0);
+        // It says once that the microphone stays open, then shrinks to the mark.
+        let c = Content::of(&m, 0.5);
+        assert_eq!(c.title, "Still listening");
+        assert!(layout(&c, &mut Mono).w > 150.0);
+        assert_eq!(layout(&Content::of(&m, 3.0), &mut Mono).w, 88.0);
     }
 
     #[test]
@@ -528,7 +626,7 @@ pub(crate) mod tests {
             },
         ]);
         let c = Content::of(&m, 2.0);
-        assert_eq!(c.title, "Open the Files application window now");
+        assert_eq!(c.title, "Opening the Files application window now");
         assert_eq!(c.meta, "step 3");
         // A stalled step shows for how long.
         assert_eq!(Content::of(&m, 75.0).meta, "step 3 · 1:14");
@@ -642,6 +740,25 @@ pub(crate) mod tests {
         let lw = layout(&Content::of(&w, 0.0), &mut Mono);
         let la = layout(&Content::of(&a, 0.0), &mut Mono);
         assert_eq!(lw.end_from_right, la.end_from_right);
+    }
+
+    #[test]
+    fn steps_read_as_something_going_on_and_approvals_name_the_thing() {
+        assert_eq!(doing("Open Files"), "Opening Files");
+        assert_eq!(doing("click \"Empty Trash\""), "Clicking \"Empty Trash\"");
+        assert_eq!(doing("Sorting by price"), "Sorting by price");
+        assert_eq!(doing("Reticulate splines"), "Reticulate splines");
+        assert_eq!(quoted("click “Empty Trash” in Files"), Some("Empty Trash"));
+        assert_eq!(quoted("run `rm x`"), None);
+        let m = model(&[
+            UiEvent::Working { task: "t".into() },
+            UiEvent::Approval {
+                id: 1,
+                what: "click \"Empty Trash\" in Files".into(),
+                timeout_ms: 20_000,
+            },
+        ]);
+        assert_eq!(Content::of(&m, 1.0).title, "Empty Trash?");
     }
 
     #[test]
