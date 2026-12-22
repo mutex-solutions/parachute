@@ -383,7 +383,6 @@ object Kit {
         }
     }
 
-    /** True when the phone's "Remove animations" is on, or the app's own switch. */
     /**
      * A run's result as one line for a list: [text] is the core's sentence for the person (`Outcome::user_text`),
      * [summary] the log's words, which only tell here how a run ended. Runs saved by an older version have no [text];
@@ -396,9 +395,11 @@ object Kit {
         return when {
             stopped -> "Stopped"
             "plan was not approved" in low || low.startsWith("cancelled") -> "Not done · you cancelled the plan"
+            // [text] tells a "no" from no answer; the log's words do not.
+            "did not approve" in low && text.trim().startsWith("Not done. No answer") -> "Not done · no answer to " + s.substringAfterLast(": ", "a risky step").replace("click ", "tapping ")
             "did not approve" in low -> "Not done · you said no to " + s.substringAfterLast(": ", "a risky step").replace("click ", "tapping ")
             // A result that only repeats the request says nothing new: "Done" is enough.
-            ok && (said.isBlank() || bare(said) == "done" || (task.isNotBlank() && bare(said) == bare(task))) -> "Done"
+            ok && (said.isBlank() || bare(said) == "done" || (bare(task).isNotEmpty() && bare(said) == bare(task))) -> "Done"
             ok -> said.replaceFirstChar { it.uppercase() }
             // In a list one row high, a problem is its headline ("The key was refused"); the pill and Home say the rest.
             Problems.isLine(text.trim()) -> Problems.split(text.trim()).first
@@ -417,7 +418,7 @@ object Kit {
 
     /** The words of a sentence without case, punctuation and "the": to see that two lines say the same thing. */
     private fun bare(text: String): String =
-        text.lowercase().split(Regex("[^a-z0-9]+")).filter { it.isNotEmpty() && it != "the" }.joinToString(" ")
+        text.lowercase().split(Regex("[^\\p{L}\\p{M}\\p{N}]+")).filter { it.isNotEmpty() && it != "the" }.joinToString(" ")
 
     /** When a run happened, in a few words: "just now", "5 min ago", "14:05", "Mon 14:05". Null without a time. */
     fun ago(at: Long, now: Long = System.currentTimeMillis()): String? {
@@ -431,9 +432,9 @@ object Kit {
         }
     }
 
+    /** True when the phone's "Remove animations" is on, or the app's own switch. */
     fun reduceMotion(c: Context, settings: AppSettings? = null): Boolean =
-        settings?.reduceMotion == true || !ValueAnimator.areAnimatorsEnabled() ||
-            Settings.Global.getFloat(c.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
+        settings?.reduceMotion == true || !ValueAnimator.areAnimatorsEnabled() || dev.parachute.android.ui.Palette.reduceMotion(c)
 
     /** Applies the Look setting ("system", "light", "dark") to the whole app. Android 12+; older phones follow the system. */
     fun applyTheme(c: Context, theme: String) {

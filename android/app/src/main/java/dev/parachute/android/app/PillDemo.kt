@@ -55,7 +55,7 @@ object PillDemo {
         }
         running = true
         stopped = false
-        if (AssistantService.isOpen) AssistantService.close(activity)
+        if (AssistantService.isOpen) AssistantService.close()
         activity.moveTaskToBack(true)
         UiBus.addActionListener(stopper)
         thread(name = "pill-demo") {

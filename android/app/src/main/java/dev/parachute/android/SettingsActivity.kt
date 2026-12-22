@@ -96,6 +96,7 @@ class SettingsActivity : Activity() {
         root.addView(Kit.segmented(this, listOf("anthropic" to "Anthropic", "openai" to "OpenAI-compatible"), s.api) {
             val was = s.api
             s = s.copy(api = it)
+            status?.hide() // The result was the other provider's.
             // The model name follows the provider as long as it is still the suggested one.
             fields["model"]?.let { m -> if (m.text.isBlank() || m.text.toString() == Problems.defaultModel(was)) m.setText(Problems.defaultModel(it)) }
         })
@@ -260,7 +261,7 @@ class SettingsActivity : Activity() {
             "root" -> disk.copy(planCheck = s.planCheck)
             else -> disk
         }
-        store.save(s)
+        if (!store.save(s)) android.widget.Toast.makeText(this, "This phone could not encrypt the key, so it was not saved. Try again.", android.widget.Toast.LENGTH_LONG).show()
         return s
     }
 
@@ -269,11 +270,18 @@ class SettingsActivity : Activity() {
         val line = status ?: return
         if (now.key.isBlank()) { line.warn("Paste your key first."); return }
         if (now.model.isBlank()) { line.warn("Enter the model name."); return }
-        if (!Problems.online(this)) { line.bad(Problems.noNetwork.line); return }
+        if (!Problems.online(this) && !Problems.onThisPhone(now.baseUrl)) { line.bad(Problems.noNetwork.line); return }
         line.working("Asking ${now.model}…")
         thread {
             val text = ModelTest.run(now)
-            runOnUiThread { if (ModelTest.ok(text)) { store.modelTested = true; Problems.remember(this, null); line.ok("$text · saved. Parachute is ready to use this model.") } else { store.modelTested = false; line.bad(text) } }
+            runOnUiThread {
+                // The answer is about what was tested: not about another key, model or provider entered meanwhile.
+                fun same(name: String, value: String) = fields[name]?.text?.toString()?.trim() == value
+                val here = s.api == now.api && same("key", now.key) && same("model", now.model) && same("baseUrl", now.baseUrl)
+                if (store.markTested(now, ModelTest.ok(text)) && here) {
+                    if (ModelTest.ok(text)) { Problems.remember(this, null); line.ok("$text · saved. Parachute is ready to use this model.") } else line.bad(text)
+                }
+            }
         }
     }
 }

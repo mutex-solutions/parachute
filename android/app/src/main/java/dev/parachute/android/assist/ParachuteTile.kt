@@ -45,7 +45,8 @@ class ParachuteTile : TileService() {
         tile.icon = Icon.createWithResource(this, R.drawable.ic_parachute_small)
         tile.subtitle = when {
             working -> "Stop"
-            AssistantService.isOpen -> "Listening"
+            AssistantService.hears -> "Listening"
+            AssistantService.isOpen -> "Open"
             else -> "Talk"
         }
         tile.contentDescription = "Parachute, ${tile.subtitle}"
@@ -58,6 +59,11 @@ class ParachuteTile : TileService() {
         if (TaskRunner.running) {
             dev.parachute.android.assist.PlanCheck.answer(false) // A waiting plan is refused by Stop too.
             TaskRunner.stop()
+            return
+        }
+        // The tile toggles: a second press closes the assistant, whatever the setup is missing by now.
+        if (AssistantService.isOpen) {
+            AssistantService.close()
             return
         }
         val intent = Entry.intent(this, "tile")

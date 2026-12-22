@@ -164,6 +164,7 @@ class MainActivity : Activity(), TaskRunner.Listener {
     /** "Or type it": a pill-shaped box with a send button. */
     private fun taskBox(): View {
         task = EditText(this).apply {
+            id = android.R.id.edit // With an id, a draft survives a rotation.
             hint = "Or type what you need…"
             textSize = 16f
             background = null
@@ -235,7 +236,7 @@ class MainActivity : Activity(), TaskRunner.Listener {
         if (pillShown && !pillWasShown) (recent.rootView.findViewById<View>(android.R.id.content) as? android.view.ViewGroup)?.getChildAt(0)?.let { (it as? android.widget.ScrollView)?.smoothScrollTo(0, 0) }
         pillWasShown = pillShown
         val open = AssistantService.isOpen
-        var title = if (open) "Listening for you" else if (allSet) "Tap to talk, or hold the power button" else "Almost ready"
+        var title = if (AssistantService.hears) "Listening for you" else if (open) "Tap to talk" else if (allSet) "Tap to talk, or hold the power button" else "Almost ready"
         var sub = if (open) "The pill stays on top of your apps until you close it." else if (allSet) "" else "Tap to finish the setup. It takes a minute."
         var icon = R.drawable.ic_parachute
         var level = 0f
@@ -278,7 +279,7 @@ class MainActivity : Activity(), TaskRunner.Listener {
             }, Kit.lp(top = dp(this, 16)))
         }
         // Everything is set up, but the last task ran into a wall (the key was refused, no connection): say that.
-        standing = if (!allSet) null else if (!Problems.online(this)) Problems.noNetwork else Problems.last(this)?.takeIf { it.kind != dev.parachute.android.app.Problem.Kind.NO_NETWORK }
+        standing = if (!allSet) null else if (!Problems.online(this) && !Problems.onThisPhone(SettingsStore(this).load().baseUrl)) Problems.noNetwork else Problems.last(this)?.takeIf { it.kind != dev.parachute.android.app.Problem.Kind.NO_NETWORK }
         val fine = allSet && standing == null
         val tone = if (fine) R.color.ok else R.color.warn
         statusLine.text = when {
@@ -316,10 +317,11 @@ class MainActivity : Activity(), TaskRunner.Listener {
     private fun runTyped() {
         val text = task.text.toString().trim()
         if (text.isEmpty()) return
+        // Through the session, so the pill, the result and the follow-up listening are the same as for a spoken task.
+        // Not taken (a task is still running): the words stay in the box.
+        if (!AssistantService.task(this, text)) return
         getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(task.windowToken, 0)
         task.setText("")
-        // Through the session, so the pill, the result and the follow-up listening are the same as for a spoken task.
-        AssistantService.task(this, text)
     }
 
     private fun showLast() {
@@ -344,10 +346,7 @@ class MainActivity : Activity(), TaskRunner.Listener {
     private fun showRecent() {
         recent.removeAllViews()
         // One row per request (its newest run), so asking the same thing three times does not fill the list with one line.
-        val runs = runCatching {
-            java.io.File(filesDir, "runs.jsonl").readLines().takeLast(30).reversed().map { JSONObject(it) }
-                .distinctBy { it.optString("task").lowercase().filter { c -> c.isLetterOrDigit() } }.take(3)
-        }.getOrDefault(emptyList())
+        val runs = History.last(this, 30).distinctBy { it.optString("task").trim().lowercase().replace(Regex("\\s+"), " ") }.take(3)
         if (runs.isEmpty()) return
         recent.addView(Kit.label(this, "Recent"), Kit.lp(top = dp(this, 20), start = dp(this, 16), bottom = dp(this, 8)))
         recent.addView(Kit.group(this) {
@@ -357,7 +356,7 @@ class MainActivity : Activity(), TaskRunner.Listener {
                 val task = run.optString("task")
                 val icon = if (ok) R.drawable.ic_l_ok else if (stopped) R.drawable.ic_l_minus else R.drawable.ic_l_alert
                 // One line here: the short form of a refusal (the Last run card below has the whole sentence).
-                val what = Kit.humanResult(ok, stopped, run.optString("summary"), task, run.optString("text")).let { if (it.startsWith("Not done · you said no")) "Not done · you said no" else it }
+                val what = Kit.humanResult(ok, stopped, run.optString("summary"), task, run.optString("text")).let { listOf("Not done · you said no", "Not done · no answer").firstOrNull { short -> it.startsWith(short) } ?: it }
                 val detail = listOfNotNull(Kit.ago(run.optLong("at")), what).joinToString(" · ")
                 addView(Kit.line(context, icon, task.replaceFirstChar { it.uppercase() }, detail, Kit.icon(context, R.drawable.ic_l_replay, R.color.on_surface_variant, 20),
                     iconTint = if (ok) R.color.ok else if (stopped) R.color.on_surface_variant else R.color.warn) { AssistantService.task(context, task) }.apply {

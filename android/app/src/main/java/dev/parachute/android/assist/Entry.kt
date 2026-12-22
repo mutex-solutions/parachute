@@ -47,14 +47,20 @@ class TalkActivity : Activity() {
         }
     }
 
+    /** One instance: a second opening while the permission question is still up lands here. */
+    override fun onNewIntent(intent: Intent?) {
+        super.onNewIntent(intent)
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) go("again")
+    }
+
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) go("permission") else finish()
     }
 
     private fun go(source: String) {
-        // The tile toggles: a second press closes the assistant.
-        if (source == "tile" && AssistantService.isOpen) AssistantService.close(this) else AssistantService.open(this, source)
+        // Never closes: any app can start this activity. The tile closes the assistant itself.
+        AssistantService.open(this, source)
         finish()
         overridePendingTransition(0, 0)
     }

@@ -24,6 +24,9 @@ class HostSocket(private val host: AndroidHost) {
     @Volatile private var server: LocalServerSocket? = null
     @Volatile private var closed = false
 
+    /** The open connections: they end with the service, not only the listening socket. */
+    private val clients = java.util.concurrent.ConcurrentHashMap.newKeySet<LocalSocket>()
+
     fun start() {
         thread(name = "parachute-host-accept", isDaemon = true) {
             val s = try {
@@ -36,6 +39,7 @@ class HostSocket(private val host: AndroidHost) {
             if (closed) { s.close(); return@thread }
             while (!closed) {
                 val client = try { s.accept() } catch (_: IOException) { break }
+                clients.add(client)
                 if (closed) { client.close(); break }
                 thread(name = "parachute-host-client", isDaemon = true) { serve(client) }
             }
@@ -48,6 +52,11 @@ class HostSocket(private val host: AndroidHost) {
         // accept() does not return when the server socket is closed from another thread; wake it with a connection.
         try { LocalSocket().use { it.connect(LocalSocketAddress(NAME)) } } catch (_: IOException) {}
         try { server?.close() } catch (_: IOException) {}
+        for (c in clients) {
+            // shutdown wakes the thread that waits for the next line; close alone does not.
+            runCatching { c.shutdownInput() }
+            runCatching { c.close() }
+        }
     }
 
     private fun serve(client: LocalSocket) {
@@ -69,6 +78,8 @@ class HostSocket(private val host: AndroidHost) {
             }
         } catch (_: IOException) {
             // The computer went away; nothing to clean up.
+        } finally {
+            clients.remove(client)
         }
     }
 

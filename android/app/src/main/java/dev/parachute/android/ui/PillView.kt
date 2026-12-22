@@ -20,6 +20,7 @@ import android.text.TextUtils
 import android.view.HapticFeedbackConstants
 import android.view.ViewGroup
 import android.view.WindowInsets
+import dev.parachute.android.assist.AssistantService
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.ceil
@@ -304,7 +305,7 @@ internal class PillView(context: Context) : ViewGroup(context) {
     fun describe(): String {
         val s = scene ?: return "Parachute"
         val words = when (val st = s.state) {
-            is UiState.Idle -> "open and listening. Tap to talk"
+            is UiState.Idle -> if (AssistantService.hears) "open and listening. Tap to talk" else "open. Tap to talk"
             is UiState.Listening -> "listening. ${st.partial}"
             is UiState.Heard -> "heard: ${st.text}"
             is UiState.Plan -> "the plan: ${st.summary}. Buttons: Cancel, Start"
@@ -368,7 +369,7 @@ internal class PillView(context: Context) : ViewGroup(context) {
         val busy = if (screen <= 440 * dp) screen - 24 * dp else 352 * dp
         return when (state) {
             is UiState.Idle ->
-                if (idleSince != 0L && phase == 0) row(Kind.IDLE, state, "Still listening", null, Glyph.CANOPY, Control.CLOSE, UiAction.Dismiss, UiAction.TapToTalk, IDLE_W_DP * dp, busy, 1, DriftPreset.IDLE, variant = 1)
+                if (idleSince != 0L && phase == 0) row(Kind.IDLE, state, if (AssistantService.hears) "Still listening" else "Tap to talk", null, Glyph.CANOPY, Control.CLOSE, UiAction.Dismiss, UiAction.TapToTalk, IDLE_W_DP * dp, busy, 1, DriftPreset.IDLE, variant = 1)
                 else row(Kind.IDLE, state, "", null, Glyph.CANOPY, Control.CLOSE, UiAction.Dismiss, UiAction.TapToTalk, IDLE_W_DP * dp, IDLE_W_DP * dp, 1, DriftPreset.IDLE)
             is UiState.Listening -> row(
                 Kind.LISTENING, state, state.partial.trim().ifEmpty { "Listening…" }, null, Glyph.LISTEN, Control.CLOSE, UiAction.Dismiss,
