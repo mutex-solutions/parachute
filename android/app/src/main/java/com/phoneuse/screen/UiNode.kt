@@ -60,6 +60,15 @@ data class UiNode(
     val heading: Boolean = false,
 ) {
     val isActionable: Boolean get() = clickable || longClickable || editable || scrollable || checkable
+
+    /**
+     * This node without what is typed in it when it is a password (added by Parachute): the text, and a description
+     * that repeats it. Nothing downstream can then use it as a name, a value or a row's title. A hint is no secret.
+     */
+    fun withoutPasswordText(): UiNode = if (!password) this else copy(
+        text = text.takeIf { showingHint },
+        contentDescription = contentDescription?.takeIf { showingHint || it.trim() != text?.trim() },
+    )
 }
 
 

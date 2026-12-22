@@ -26,7 +26,8 @@ Changed by Parachute:
   - service/IdleWaiter.kt: OWN_PACKAGE is dev.parachute.android.
   - service/AccessibilityDeviceController.kt: overlay hand-off members and imports removed;
     the settings-panel check moved to model/SettingsPanel.kt (same regular expression).
-  - service/AccessibilityTreeReader.kt: OWN_PACKAGE is dev.parachute.android.
+  - service/AccessibilityTreeReader.kt: OWN_PACKAGE is dev.parachute.android; the text of password
+    fields is dropped (screen/UiNode.kt, withoutPasswordText).
   - agent/QuickSettle.kt: the one data class from upstream agent/ScreenWatch.kt.
   - service/PhoneUseAccessibilityService.kt: rewritten as a small service that keeps the
     members the copied files use and starts Parachute's host socket.
@@ -70,6 +71,12 @@ Material Icons — https://github.com/google/material-design-icons
 Copyright Google LLC. Apache License 2.0.
 Used in: android/app/src/main/res/drawable/ic_*.xml (icon path data; each file names its icon),
 except ic_parachute.xml and ic_launcher_*.xml, which were drawn for this project.
+
+-------------------------------------------------------------------------------
+Kotlin standard library and kotlinx.coroutines — https://github.com/JetBrains/kotlin,
+https://github.com/Kotlin/kotlinx.coroutines
+Copyright JetBrains s.r.o. and Kotlin contributors. Apache License 2.0.
+Compiled into the Android app.
 
 -------------------------------------------------------------------------------
 Mika — https://github.com/wangzan101/Mika, commit 04a31fa

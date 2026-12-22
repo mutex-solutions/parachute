@@ -168,6 +168,20 @@ pub fn build(raw: &Value, apps: &[(String, String)], ids: &mut Ids) -> Screen {
         .unwrap_or(&empty)
         .iter()
         .map(|n| {
+            let flags: BTreeSet<&str> = n["flags"]
+                .as_array()
+                .map(|a| a.iter().filter_map(Value::as_str).collect())
+                .unwrap_or_default();
+            let mut text = n["text"].as_str().unwrap_or("").trim();
+            let mut desc = n["desc"].as_str().unwrap_or("").trim();
+            // What is typed in a password field stops here, before anything can use it as a name,
+            // a value or a row's title. The app drops it too; an older app does not.
+            if flags.contains("password") {
+                if desc == text {
+                    desc = "";
+                }
+                text = "";
+            }
             let b: Vec<i64> = n["bounds"]
                 .as_array()
                 .map(|a| a.iter().filter_map(Value::as_i64).collect())
@@ -183,14 +197,11 @@ pub fn build(raw: &Value, apps: &[(String, String)], ids: &mut Ids) -> Screen {
                 path: n["path"].as_str().unwrap_or(""),
                 depth: n["depth"].as_u64().unwrap_or(0) as usize,
                 class: n["class"].as_str().unwrap_or(""),
-                text: n["text"].as_str().unwrap_or("").trim(),
-                desc: n["desc"].as_str().unwrap_or("").trim(),
+                text,
+                desc,
                 hint: n["hint"].as_str().unwrap_or("").trim(),
                 view_id: n["view_id"].as_str().unwrap_or(""),
-                flags: n["flags"]
-                    .as_array()
-                    .map(|a| a.iter().filter_map(Value::as_str).collect())
-                    .unwrap_or_default(),
+                flags,
                 area,
             }
         })
@@ -270,7 +281,7 @@ pub fn build(raw: &Value, apps: &[(String, String)], ids: &mut Ids) -> Screen {
             .is_some_and(|p| all[p].has("clickable") || parent[p].is_some_and(|g| all[g].has("clickable")));
         let role = role(n, in_web[i], in_clickable);
         let editable = n.has("editable");
-        let (mut name, value) = if editable {
+        let (mut name, value) = if editable || n.has("password") {
             let label = if !n.hint.is_empty() {
                 n.hint
             } else if !n.desc.is_empty() {
@@ -278,14 +289,7 @@ pub fn build(raw: &Value, apps: &[(String, String)], ids: &mut Ids) -> Screen {
             } else {
                 id_tail(n.view_id)
             };
-            (
-                label.to_string(),
-                if n.has("password") {
-                    String::new()
-                } else {
-                    n.text.to_string()
-                },
-            )
+            (label.to_string(), n.text.to_string())
         } else {
             (n.label().to_string(), String::new())
         };
@@ -467,5 +471,34 @@ mod tests {
         assert_eq!(s.ui.nodes[0].role, "image");
         assert_eq!(s.ui.nodes[1].value, "");
         assert!(s.ui.nodes[1].states.contains("password"));
+    }
+
+    #[test]
+    fn password_text_never_names_a_node() {
+        let secret = "hunter2-marker";
+        let raw = json!({"gen": 1, "app": "a.b", "nodes": [
+            // A row: the password field and an unnamed "show it" checkbox that takes the row's title.
+            n(0, 0, "android.widget.LinearLayout", "", "", &[]),
+            n(1, 1, "android.widget.EditText", secret, "", &["editable", "password"]),
+            n(2, 1, "android.widget.CheckBox", "", "", &["checkable", "clickable"]),
+            // Password text that cannot be edited: with nothing else to call it, with a hint, and
+            // with the same text again as its description.
+            n(3, 0, "android.widget.TextView", secret, "", &["password"]),
+            {"id": 4, "depth": 0, "class": "android.widget.TextView", "text": secret, "hint": "Wi-Fi password", "view_id": "a.b:id/key", "bounds": [0, 0, 5, 5], "flags": ["password"]},
+            n(5, 0, "android.view.View", secret, secret, &["password", "clickable"]),
+            // A checkable password node and a pressable one name themselves by their own text.
+            n(6, 0, "android.widget.CheckedTextView", secret, "", &["password", "checkable"]),
+            // A row whose title is still a real one.
+            n(7, 0, "android.widget.LinearLayout", "", "", &[]),
+            n(8, 1, "android.widget.EditText", secret, "", &["editable", "password"]),
+            n(9, 1, "android.widget.TextView", "Show password", "", &[]),
+            n(10, 1, "android.widget.Switch", "", "", &["checkable"]),
+        ]});
+        let s = build(&raw, &[], &mut Ids::default());
+        let text = view::render(&s.ui, 100);
+        assert!(!text.contains(secret), "{text}");
+        assert!(!format!("{:?}", s.ui).contains(secret));
+        assert!(text.contains("text \"Wi-Fi password\""), "{text}");
+        assert!(text.contains("switch \"Show password\""), "{text}");
     }
 }
