@@ -188,6 +188,9 @@ enum Cmd {
         /// Print the steps as JSON
         #[arg(long)]
         json: bool,
+        /// With --json: also print a line when a step starts and when it ends
+        #[arg(long, hide = true, requires = "json")]
+        progress: bool,
         /// Leave a step out (repeat for more)
         #[arg(long, value_enum)]
         skip: Vec<demo::Step>,
@@ -223,7 +226,7 @@ fn main() -> Result<()> {
             anyhow::bail!("doctor and demo check the Linux desktop; the Android app has its own self-test");
         }
         Cmd::Doctor { json } => std::process::exit(doctor::run(*json)),
-        Cmd::Demo { json, skip } => std::process::exit(demo::run(*json, skip)),
+        Cmd::Demo { json, progress, skip } => std::process::exit(demo::run(*json, *progress, skip)),
         _ => {}
     }
     if let Cmd::Mcp { yes } = cli.cmd {

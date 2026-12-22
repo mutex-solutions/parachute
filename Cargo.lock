@@ -1816,6 +1816,7 @@ dependencies = [
  "parachute-overlay",
  "parachute-voice",
  "rmcp",
+ "rustix 1.1.6",
  "schemars",
  "serde",
  "serde_json",

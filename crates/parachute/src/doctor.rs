@@ -16,20 +16,24 @@ pub fn run(json: bool) -> i32 {
     if json {
         println!("{}", report::json("checks", &lines));
     } else {
-        let color = report::use_color();
-        println!("parachute doctor ({})", env!("CARGO_PKG_VERSION"));
+        let (color, width) = (report::use_color(), report::width());
+        let name = format!("Parachute {} · setup check", env!("CARGO_PKG_VERSION"));
+        println!("\n  {}\n", report::bold(&name, color));
         for l in &lines {
-            print!("{}", l.render(color));
+            print!("{}", l.render(color, width));
         }
-        println!("{}", report::summary(&lines));
+        println!("\n  {}", report::bold(&report::summary(&lines), color));
+        if !report::all_ok(&lines) {
+            println!("  Fix the lines marked ✗, then run parachute doctor again.");
+        }
+        println!();
     }
     if report::all_ok(&lines) { 0 } else { 1 }
 }
 
 /// Every check, in the order it is printed.
 pub fn checks() -> Vec<Line> {
-    let mut lines = vec![settings_file(), desktop()];
-    lines.splice(0..0, config_files());
+    let mut lines = vec![desktop()];
     let backend = LinuxBackend::new(None);
     lines.push(accessibility(&backend));
     lines.push(keyboard(backend.ok()));
@@ -39,6 +43,8 @@ pub fn checks() -> Vec<Line> {
     lines.extend(model());
     lines.push(typesafe());
     lines.extend(voice());
+    lines.extend(config_files());
+    lines.extend(settings_file());
     lines
 }
 
@@ -52,38 +58,39 @@ fn config_files() -> Option<Line> {
     if !config.paths.config.exists() && !config.paths.secrets.exists() {
         return None;
     }
-    let shown = config.paths.config.display();
+    let shown = tilde(&config.paths.config);
     let problems = config.problems();
     Some(if problems.is_empty() {
-        Line::ok("config", format!("{shown}: no problems"))
+        Line::ok("config", shown)
     } else {
         Line::warn(
             "config",
-            format!("{shown}: {}", problems.join("; ")),
-            "see them with: parachute config check",
+            format!("{shown}: {}.", problems.join("; ")),
+            "parachute config check",
         )
     })
 }
 
-fn settings_file() -> Line {
-    let Some(path) = crate::envfile::path() else {
-        return Line::skip(
-            "settings",
-            "the settings file is turned off (PARACHUTE_ENV_FILE is empty)",
-        );
-    };
-    let shown = path.display();
-    match (path.exists(), crate::envfile::loaded_count()) {
-        (true, Some(n)) => Line::ok("settings", format!("{shown}: {n} variables read")),
-        (true, None) => Line::ok(
-            "settings",
-            format!("{shown}: nothing to add (empty, or all of it is already in the environment)"),
-        ),
-        (false, _) => Line::skip(
-            "settings",
-            format!("no {shown}; settings come from the environment only"),
-        ),
+/// A path with the home directory as `~`.
+fn tilde(path: &std::path::Path) -> String {
+    match env("HOME").and_then(|h| path.strip_prefix(h).ok().map(std::path::Path::to_path_buf)) {
+        Some(rest) => format!("~/{}", rest.display()),
+        None => path.display().to_string(),
     }
+}
+
+/// The older env file. Only a file that exists is worth a line: new setups have none.
+fn settings_file() -> Option<Line> {
+    let path = crate::envfile::path().filter(|p| p.exists())?;
+    let shown = tilde(&path);
+    Some(Line::ok(
+        "settings",
+        match crate::envfile::loaded_count() {
+            Some(1) => format!("{shown}, 1 setting read"),
+            Some(n) => format!("{shown}, {n} settings read"),
+            None => format!("{shown}, nothing new in it"),
+        },
+    ))
 }
 
 fn desktop() -> Line {
@@ -99,40 +106,35 @@ fn desktop() -> Line {
     if name.to_lowercase().contains("gnome") {
         return Line::ok(
             "desktop",
-            format!("{name} (keys go through GNOME remote desktop)"),
+            format!("{name}. Keys go through GNOME's remote desktop."),
         );
     }
     if name.to_lowercase().contains("hyprland") || env("HYPRLAND_INSTANCE_SIGNATURE").is_some() {
         return Line::fail(
             "desktop",
-            "Hyprland is named in the environment, but its socket was not found",
-            "run parachute inside the Hyprland session (check XDG_RUNTIME_DIR and HYPRLAND_INSTANCE_SIGNATURE)",
+            "Hyprland does not answer.",
+            "Run this in a terminal on the desktop, not over SSH. (It needs XDG_RUNTIME_DIR and HYPRLAND_INSTANCE_SIGNATURE.)",
         );
     }
     let shown = if name.is_empty() {
-        "unknown".to_string()
+        "Unknown desktop".to_string()
     } else {
         name
     };
     Line::warn(
         "desktop",
-        format!("{shown}: not Hyprland or GNOME"),
-        "Parachute is tested on Omarchy (Hyprland) and GNOME; reading apps may still work here, \
-         switching windows will not",
+        format!("{shown} is not tested. Reading apps may work, switching windows will not."),
+        "Use Omarchy (Hyprland) or GNOME.",
     )
 }
 
 fn accessibility(backend: &anyhow::Result<LinuxBackend>) -> Line {
-    const FIX_BUS: &str = "install at-spi2-core and run parachute inside your desktop session \
-        (DBUS_SESSION_BUS_ADDRESS must be set); check with: busctl --user status org.a11y.Bus";
+    const FIX_BUS: &str = "Install at-spi2-core and run this in a terminal on the desktop. To check it:\n\
+        busctl --user status org.a11y.Bus";
     let b = match backend {
         Ok(b) => b,
         Err(e) => {
-            return Line::fail(
-                "accessibility",
-                format!("cannot reach the AT-SPI bus: {e:#}"),
-                FIX_BUS,
-            );
+            return Line::fail("accessibility", format!("Apps cannot be read: {e:#}."), FIX_BUS);
         }
     };
     match b.windows() {
@@ -140,44 +142,37 @@ fn accessibility(backend: &anyhow::Result<LinuxBackend>) -> Line {
             let open: std::collections::BTreeSet<String> =
                 hypr::clients().into_iter().map(|c| c.class).collect();
             if open.is_empty() {
-                Line::ok(
-                    "accessibility",
-                    "AT-SPI bus reachable; no window is open right now",
-                )
+                Line::ok("accessibility", "Ready. No window is open right now.")
             } else {
                 // Terminals and Omarchy's own Files and Calculator never show up there.
                 Line::ok(
                     "accessibility",
-                    format!(
-                        "AT-SPI bus reachable; the open windows ({}) are not on it, which is normal for \
-                         terminals. `parachute demo` tests it with a real app",
-                        open.into_iter().take(4).collect::<Vec<_>>().join(", ")
-                    ),
+                    "Ready. The windows open now have nothing to read, which is normal for terminals.",
                 )
+                .note(open.into_iter().collect::<Vec<_>>().join(", "))
             }
         }
         Ok(w) if w.is_empty() => Line::warn(
             "accessibility",
-            "AT-SPI bus reachable, but no window is visible on it",
-            "open an app (for example Files) and run doctor again; if it stays empty: \
-             gsettings set org.gnome.desktop.interface toolkit-accessibility true, and \
-             QT_ACCESSIBILITY=1 for Qt apps",
+            "Ready, but no open window can be read.",
+            "Open an app such as Files and check again. If nothing changes, turn accessibility on (Qt apps need QT_ACCESSIBILITY=1):\n\
+             gsettings set org.gnome.desktop.interface toolkit-accessibility true",
         ),
         Ok(w) => {
             let apps: std::collections::BTreeSet<&str> = w.iter().map(|(a, ..)| a.as_str()).collect();
             let n = w.len();
             Line::ok(
                 "accessibility",
-                format!(
-                    "AT-SPI bus reachable, {n} window{} visible ({})",
-                    if n == 1 { "" } else { "s" },
-                    apps.into_iter().take(6).collect::<Vec<_>>().join(", ")
-                ),
+                match n {
+                    1 => "Ready. 1 window can be read.".to_string(),
+                    n => format!("Ready. {n} windows can be read."),
+                },
             )
+            .note(apps.into_iter().collect::<Vec<_>>().join(", "))
         }
         Err(e) => Line::fail(
             "accessibility",
-            format!("AT-SPI bus reachable, but listing windows failed: {e:#}"),
+            format!("The open windows cannot be listed: {e:#}."),
             FIX_BUS,
         ),
     }
@@ -193,10 +188,10 @@ fn keyboard(backend: Option<LinuxBackend>) -> Line {
             .map_err(|e| format!("{e:#}")),
     };
     match route {
-        Ok(route) => Line::ok("keyboard", format!("keys are sent with {route}")),
+        Ok(route) => Line::ok("keyboard", format!("Ready, through {route}.")),
         Err(e) => Line::fail(
             "keyboard",
-            format!("no way to send keys: {e}"),
+            format!("Parachute cannot type: {e}."),
             uinput_fix(&uinput_state()),
         ),
     }
@@ -276,37 +271,38 @@ pub fn uinput_fix(s: &UinputState) -> String {
     let user = &s.user;
     if !s.exists {
         return format!(
-            "/dev/uinput does not exist: load the module and let your user write it:\n\
+            "Turn on /dev/uinput and let your user write to it (install.sh does this too):\n\
              sudo modprobe uinput && echo uinput | sudo tee /etc/modules-load.d/parachute.conf\n\
-             {RULE}\n{RELOAD}\nsudo usermod -aG input {user}   # then log out and in again\n\
-             (the installer does all of this when you answer yes: install.sh)"
+             {RULE}\n{RELOAD}\nsudo usermod -aG input {user}   # then log out and in again"
         );
     }
     match &s.group {
         None => format!(
-            "only root can write /dev/uinput: add a udev rule and join the group:\n\
+            "Only root can write to /dev/uinput. Let your user do it too (install.sh does this as well):\n\
              {RULE}\n{RELOAD}\nsudo usermod -aG input {user}   # then log out and in again\n\
              (the installer does all of this when you answer yes: install.sh)"
         ),
-        Some(g) if s.member && !s.active => format!(
-            "you are in group {g}, but this session started before that: log out and in again (or reboot)"
-        ),
-        Some(g) if !s.member => format!("sudo usermod -aG {g} {user}   # then log out and in again"),
+        Some(g) if s.member && !s.active => {
+            format!("Log out and in again: you joined the group {g} after this session started.")
+        }
+        Some(g) if !s.member => {
+            format!("Join the group {g}, then log out and in again:\nsudo usermod -aG {g} {user}")
+        }
         Some(g) => format!(
-            "group {g} may write /dev/uinput and you are in it, yet opening it failed: \
-             check with `ls -l /dev/uinput` and `id`, and that the uinput module is loaded (sudo modprobe uinput)"
+            "You are in the group {g}, yet /dev/uinput does not open. Load its module, then look at its rights:\n\
+             sudo modprobe uinput\nls -l /dev/uinput"
         ),
     }
 }
 
 fn tmux() -> Line {
     if terminal::available() {
-        Line::ok("tmux", "installed (the agent's own terminal)")
+        Line::ok("tmux", "Ready, in tmux.")
     } else {
         Line::fail(
             "tmux",
-            "not installed: terminal tasks will not work",
-            "install tmux (Omarchy/Arch: sudo pacman -S tmux; Debian/Ubuntu: sudo apt install tmux)",
+            "tmux is missing, so tasks in the terminal will not work.",
+            "Install tmux with your package manager. On Omarchy:\nomarchy-pkg-add tmux",
         )
     }
 }
@@ -332,8 +328,8 @@ pub fn browser_without_flag(args: &[&str]) -> Option<&'static str> {
 }
 
 fn browser() -> Line {
-    const FIX: &str = "add --force-renderer-accessibility to ~/.config/chromium-flags.conf \
-        (Chrome: ~/.config/chrome-flags.conf), or start the browser with that flag, then restart it";
+    const FIX: &str = "Add this line to ~/.config/chromium-flags.conf (Chrome: chrome-flags.conf) and restart the browser:\n\
+        --force-renderer-accessibility";
     let mut running = 0;
     let mut bad: Vec<String> = Vec::new();
     for entry in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
@@ -352,24 +348,18 @@ fn browser() -> Line {
         }
         running += 1;
         if let Some(name) = browser_without_flag(&args) {
-            bad.push(format!("{name} (pid {pid})"));
+            bad.push(name.to_string());
         }
     }
     if !bad.is_empty() {
         return Line::warn(
             "browser",
-            format!(
-                "{} runs without --force-renderer-accessibility: its web pages are invisible to Parachute",
-                bad.join(", ")
-            ),
+            format!("Parachute cannot read web pages in {}.", bad.join(", ")),
             FIX,
         );
     }
     if running > 0 {
-        return Line::ok(
-            "browser",
-            "the running browser exposes web pages to accessibility",
-        );
+        return Line::ok("browser", "Ready. Web pages can be read.");
     }
     let flagged = env("HOME").is_some_and(|home| {
         ["chromium-flags.conf", "chrome-flags.conf"].iter().any(|f| {
@@ -378,37 +368,40 @@ fn browser() -> Line {
         })
     });
     if flagged {
-        Line::ok(
-            "browser",
-            "no browser running; the accessibility flag is in the flags file",
-        )
+        Line::ok("browser", "Ready. Web pages can be read once it runs.")
     } else {
         Line::skip(
             "browser",
-            "no Chromium or Chrome running; for web tasks start it with --force-renderer-accessibility",
+            "Not running. For tasks on web pages, start it with --force-renderer-accessibility.",
         )
     }
 }
 
 fn microphone() -> Line {
-    const FIX: &str = "plug in or enable a microphone (check: pactl list sources short); \
-        on PipeWire install pipewire-alsa. Only `parachute listen` needs one";
+    const FIX: &str = "Plug one in or switch it on. With PipeWire, pipewire-alsa must be installed. To see what is there:\n\
+        pactl list sources short";
     match input_devices() {
-        Ok(0) => Line::warn("microphone", "none found", FIX),
-        Ok(n) => Line::ok(
+        Ok(m) if m.is_empty() => Line::warn("microphone", "None found. You can still type tasks.", FIX),
+        Ok(m) => {
+            let names: Vec<String> = m.into_iter().map(|m| m.label).collect();
+            let (first, rest) = names.split_at(names.len().min(2));
+            let more = match rest.len() {
+                0 => String::new(),
+                n => format!(" and {n} more"),
+            };
+            Line::ok("microphone", format!("{}{more}", first.join(", "))).note(names.join(", "))
+        }
+        Err(e) => Line::warn(
             "microphone",
-            format!(
-                "{n} input device{} (list them: parachute listen --list-mics)",
-                if n == 1 { "" } else { "s" }
-            ),
+            format!("The microphones cannot be listed: {e:#}."),
+            FIX,
         ),
-        Err(e) => Line::warn("microphone", format!("cannot list input devices: {e:#}"), FIX),
     }
 }
 
-/// How many input devices `parachute listen --list-mics` prints. It runs as a
-/// child so the messages ALSA writes while probing stay out of the report.
-fn input_devices() -> anyhow::Result<usize> {
+/// The microphones `parachute listen --list-mics` prints, one per card. It runs as a child
+/// so the messages ALSA writes while probing stay out of the report.
+fn input_devices() -> anyhow::Result<Vec<parachute_config::mics::Mic>> {
     let out = std::process::Command::new(std::env::current_exe()?)
         .args(["listen", "--list-mics"])
         .stdin(std::process::Stdio::null())
@@ -417,10 +410,16 @@ fn input_devices() -> anyhow::Result<usize> {
     if !out.status.success() {
         anyhow::bail!("`parachute listen --list-mics` failed");
     }
-    Ok(String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .filter(|l| !l.trim().is_empty())
-        .count())
+    let names = String::from_utf8_lossy(&out.stdout);
+    let mut mics = parachute_config::mics::named(&names);
+    // Only the default input is there (a sound server without cards of its own).
+    if mics.is_empty() && !names.trim().is_empty() {
+        mics.push(parachute_config::mics::Mic {
+            id: String::new(),
+            label: "Default input".into(),
+        });
+    }
+    Ok(mics)
 }
 
 /// One answered `GET`: status code, body (cut to 256 kB) and the time it took.
@@ -485,21 +484,21 @@ pub fn judge_models(
                 .filter_map(|m| m.get("id").and_then(|i| i.as_str()).map(String::from))
                 .collect();
             if listed.is_empty() {
-                (Status::Ok, "answers; it does not list its models".into(), None)
+                (Status::Ok, "answers. It does not list its models.".into(), None)
             } else if listed.iter().any(|m| m == model) {
-                (Status::Ok, format!("answers and serves {model}"), None)
+                (Status::Ok, format!("answers and has {model}."), None)
             } else if official {
                 (
                     Status::Warn,
-                    format!("answers, but {model} is not among its {} models", listed.len()),
-                    Some("check PARACHUTE_MODEL against the provider's model list".into()),
+                    format!("answers, but does not have {model}."),
+                    Some("Choose another model:\nparachute config set model.name NAME".into()),
                 )
             } else {
                 // A gateway may list only some of what it serves, or under other names.
                 (
                     Status::Ok,
                     format!(
-                        "answers and accepts the key ({model} is not in its list of {}; gateways often list only a part)",
+                        "answers and accepts the key. {model} is not among the {} models it lists; that is common for gateways.",
                         listed.len()
                     ),
                     None,
@@ -508,44 +507,45 @@ pub fn judge_models(
         }
         401 | 403 => (
             Status::Fail,
-            format!("rejects the key (HTTP {status})"),
+            format!("refuses the key (HTTP {status})."),
             Some(
-                "check PARACHUTE_API_KEY, and that PARACHUTE_API (anthropic or openai) matches the endpoint"
+                "Enter the key again, and check that the API style fits the server:\nparachute config set secrets.api_key YOUR_KEY"
                     .into(),
             ),
         ),
         404 | 405 => (
             Status::Warn,
-            format!("reachable, but has no model list (HTTP {status}); the key was not checked"),
-            Some("fine for some gateways; if runs fail, check PARACHUTE_BASE_URL".into()),
+            format!("answers, but has no model list (HTTP {status}), so the key was not checked."),
+            Some("Normal for some gateways. If tasks fail, check the address:\nparachute config get model.base_url".into()),
         ),
         _ => (
             Status::Warn,
-            format!("reachable, but answered HTTP {status}"),
-            Some("the endpoint may be down or overloaded; try again".into()),
+            format!("answers with an error (HTTP {status})."),
+            Some("It may be busy or down. Try again in a minute.".into()),
         ),
     }
 }
 
 /// The model settings, and whether the endpoint answers (only when they are set).
 fn model() -> Vec<Line> {
-    const FIX: &str = "set PARACHUTE_API (anthropic or openai), PARACHUTE_API_KEY, PARACHUTE_MODEL and, \
-        for a gateway, PARACHUTE_BASE_URL in ~/.config/parachute/env";
+    const FIX: &str = "Open Settings and add your key, or do it here:\n\
+        parachute config set model.provider anthropic   # or openai\n\
+        parachute config set secrets.api_key YOUR_KEY";
     let m = match HttpModel::from_env(None) {
         Ok(m) => m,
-        Err(e) => return vec![Line::fail("model", format!("not set up: {e:#}"), FIX)],
+        Err(e) => return vec![Line::fail("model", "No model is set up.", FIX).note(format!("{e:#}"))],
     };
     let api = match m.api {
-        Api::Anthropic => "anthropic",
-        Api::OpenAi => "openai",
+        Api::Anthropic => "Anthropic",
+        Api::OpenAi => "OpenAI",
     };
     let default = if env("PARACHUTE_MODEL").is_some() || env("ANTHROPIC_MODEL").is_some() {
         ""
     } else {
-        " (the default; PARACHUTE_MODEL is not set)"
+        " (the standard one)"
     };
     let host = host_of(&m.base_url).to_string();
-    let settings = Line::ok("model", format!("{}{default}, {api} API at {host}", m.model));
+    let settings = Line::ok("model", format!("{}{default}, {api} API.", m.model));
     let headers = match m.api {
         Api::Anthropic => vec![
             ("x-api-key", m.key.clone()),
@@ -564,31 +564,26 @@ fn model() -> Vec<Line> {
         }
         Err(e) => Line::fail(
             "model endpoint",
-            format!("{host} does not answer: {e}"),
-            "check PARACHUTE_BASE_URL and your network",
-        ),
+            format!("{host} does not answer."),
+            "Check your network and the address:\nparachute config get model.base_url",
+        )
+        .note(e),
     };
     vec![settings, endpoint]
 }
 
 fn typesafe() -> Line {
     if env("TYPESAFE_API_KEY").is_none() {
-        return Line::skip(
-            "typesafe",
-            "not set up (optional: TYPESAFE_API_KEY adds Jev as the first done-checker)",
-        );
+        return Line::skip("typesafe", "Off. Optional: it double-checks that a task is done.");
     }
     match get("https://api.typesafe.ai/", &[]) {
-        Ok(r) => Line::ok(
-            "typesafe",
-            "api.typesafe.ai reachable (the key is checked on first use)",
-        )
-        .ms(r.ms),
+        Ok(r) => Line::ok("typesafe", "On. The key is checked when it is first used.").ms(r.ms),
         Err(e) => Line::warn(
             "typesafe",
-            format!("api.typesafe.ai does not answer: {e}"),
-            "runs still work: the model checks the result instead. Check your network",
-        ),
+            "api.typesafe.ai does not answer. The model checks results instead.",
+            "Check your network.",
+        )
+        .note(e),
     }
 }
 
@@ -599,7 +594,7 @@ fn voice() -> Vec<Line> {
     if local.is_none() && eleven.is_none() {
         return vec![Line::skip(
             "voice",
-            "not set up (optional: SPEECH_BASE_URL or ELEVENLABS_API_KEY for parachute listen)",
+            "Off. To talk to Parachute, add a speech server or an ElevenLabs key in Settings → Voice.",
         )];
     }
     let mut lines = Vec::new();
@@ -607,7 +602,7 @@ fn voice() -> Vec<Line> {
         lines.push(Line::fail(
             "voice",
             format!("{e:#}"),
-            "see the settings table in docs/omarchy.md",
+            "Open Settings → Voice, or read docs/configuration.md.",
         ));
     } else if let Err(e) = parachute_voice::tts::from_env() {
         lines.push(Line::fail(
@@ -625,42 +620,38 @@ fn voice() -> Vec<Line> {
         lines.push(match get(&v1_url(&base, "models"), &headers) {
             Ok(r) if r.status == 401 || r.status == 403 => Line::fail(
                 "speech server",
-                format!("{host} rejects the key (HTTP {})", r.status),
-                "check SPEECH_API_KEY",
+                format!("{host} refuses the key (HTTP {}).", r.status),
+                "Enter it again:\nparachute config set secrets.speech_api_key YOUR_KEY",
             )
             .ms(r.ms),
-            Ok(r) => Line::ok("speech server", format!("{host} answers (HTTP {})", r.status)).ms(r.ms),
+            Ok(r) => Line::ok("speech server", format!("{host} answers.")).ms(r.ms),
             Err(e) => Line::fail(
                 "speech server",
-                format!("{host} does not answer: {e}"),
-                "start the speech server, or fix SPEECH_BASE_URL",
-            ),
+                format!("{host} does not answer."),
+                "Start the speech server, or correct its address:\nparachute config get voice.speech_base_url",
+            )
+            .note(e),
         });
     }
     if let Some(key) = eleven {
         let base = env("ELEVENLABS_BASE_URL").unwrap_or_else(|| "https://api.elevenlabs.io".into());
-        let host = host_of(&base).to_string();
         lines.push(match get(&v1_url(&base, "models"), &[("xi-api-key", key)]) {
             Ok(r) if (200..300).contains(&r.status) => {
-                Line::ok("elevenlabs", format!("{host} answers and accepts the key")).ms(r.ms)
+                Line::ok("elevenlabs", "It answers and accepts the key.").ms(r.ms)
             }
             Ok(r) if r.status == 401 || r.status == 403 => Line::warn(
                 "elevenlabs",
-                format!("{host} refused the key for the model list (HTTP {})", r.status),
-                "check ELEVENLABS_API_KEY; a key limited to speech can still work for parachute listen",
+                format!("It refuses to list its models with this key (HTTP {}).", r.status),
+                "Normal for a key that is limited to speech. If Parachute stays silent, make a new key.",
             )
             .ms(r.ms),
             Ok(r) => Line::warn(
                 "elevenlabs",
-                format!("{host} answered HTTP {}", r.status),
-                "the service may be down; try again",
+                format!("It answers with an error (HTTP {}).", r.status),
+                "It may be down. Try again in a minute.",
             )
             .ms(r.ms),
-            Err(e) => Line::fail(
-                "elevenlabs",
-                format!("{host} does not answer: {e}"),
-                "check your network",
-            ),
+            Err(e) => Line::fail("elevenlabs", "It does not answer.", "Check your network.").note(e),
         });
     }
     lines
@@ -744,13 +735,13 @@ mod tests {
             active: false,
             ..base.clone()
         });
-        assert!(relogin.contains("log out and in again") && !relogin.contains("usermod"));
+        assert!(relogin.contains("Log out and in again") && !relogin.contains("usermod"));
         let join = uinput_fix(&UinputState {
             member: false,
             active: false,
             ..base.clone()
         });
-        assert!(join.starts_with("sudo usermod -aG input ann"));
+        assert!(join.contains("\nsudo usermod -aG input ann"));
         assert!(uinput_fix(&base).contains("ls -l /dev/uinput"));
     }
 
@@ -762,7 +753,7 @@ mod tests {
         assert_eq!((gateway.0, gateway.2), (Status::Ok, None));
         let (s, detail, fix) = judge_models(200, body, "gpt-z", true);
         assert_eq!(s, Status::Warn);
-        assert!(detail.contains("gpt-z") && detail.contains("2 models") && fix.is_some());
+        assert!(detail.contains("gpt-z") && fix.is_some());
         assert_eq!(judge_models(200, "not json", "m", true).0, Status::Ok);
         assert_eq!(judge_models(401, "", "m", true).0, Status::Fail);
         assert_eq!(judge_models(403, "", "m", true).0, Status::Fail);

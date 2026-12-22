@@ -13,12 +13,13 @@
 //! every key press it checks that its own window is the focused one.
 
 use crate::doctor::which;
-use crate::report::{self, Line, Status};
+use crate::report::{self, Line};
 use anyhow::{Context, Result, anyhow, bail};
 use parachute_core::{Backend, Effect, Program, Session};
 use parachute_linux::hypr_lua::Dispatch;
 use parachute_linux::{LinuxBackend, hypr, launch, terminal};
 use std::collections::BTreeSet;
+use std::io::{IsTerminal, Write};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -43,12 +44,13 @@ impl Step {
         }
     }
 
+    /// What it does, shown while it runs.
     fn what(self) -> &'static str {
         match self {
-            Step::Terminal => "run a command in the agent's own terminal and read its output",
-            Step::App => "open an app (Files or Document Viewer), wait for its window, read it, close it",
-            Step::Keyboard => "open a terminal window, type into it with the virtual keyboard, close it",
-            Step::Voice => "say one sentence with the speech backend",
+            Step::Terminal => "Running a command and reading its output…",
+            Step::App => "Opening an app, reading its window and closing it…",
+            Step::Keyboard => "Opening a terminal and typing into it. Do not type now…",
+            Step::Voice => "Saying one sentence…",
         }
     }
 
@@ -64,65 +66,88 @@ impl Step {
 
 /// How a step ended: what it saw, or why it did not run, or what went wrong.
 enum Outcome {
-    Passed(String),
+    /// In plain words, and the technical detail.
+    Passed(String, String),
     Skipped(String),
-    Failed { detail: String, fix: String },
+    Failed {
+        detail: String,
+        fix: String,
+    },
 }
 
 fn failed(e: anyhow::Error, fix: &str) -> Outcome {
     Outcome::Failed {
-        detail: format!("{e:#}"),
+        detail: sentence(&format!("{e:#}")),
         fix: fix.to_string(),
     }
 }
 
-/// Run the steps not in `skip`, print each as it goes, and return the exit code.
-pub fn run(json: bool, skip: &[Step]) -> i32 {
-    let color = report::use_color();
+/// An error text as a sentence: a capital first letter and a full stop.
+fn sentence(text: &str) -> String {
+    let text = text.trim().trim_end_matches('.');
+    let mut c = text.chars();
+    c.next().map_or_else(String::new, |f| {
+        f.to_uppercase().chain(c).collect::<String>() + "."
+    })
+}
+
+/// Run the steps not in `skip`, print each as it goes, and return the exit code. With
+/// `progress` the JSON output starts with one line per step as it starts and ends, which
+/// the Settings window shows live.
+pub fn run(json: bool, progress: bool, skip: &[Step]) -> i32 {
+    let (color, width) = (report::use_color(), report::width());
+    // The running step is shown on a line that its result then replaces.
+    let live = !json && std::io::stdout().is_terminal();
     let steps: Vec<Step> = Step::ALL.into_iter().filter(|s| !skip.contains(s)).collect();
     if !json {
-        println!("parachute demo: fixed programs, no model. It only touches windows it opens itself.");
+        let name = format!("Parachute {} · self-test", env!("CARGO_PKG_VERSION"));
+        println!("\n  {}", report::bold(&name, color));
+        println!("  No AI is used. It only touches windows it opens itself.\n");
     }
     let mut lines = Vec::new();
-    for (i, step) in steps.iter().enumerate() {
-        if !json {
-            println!("{}/{} {}: {}", i + 1, steps.len(), step.id(), step.what());
+    for step in &steps {
+        let running = Line::skip(step.id(), step.what());
+        if json && progress {
+            println!(
+                "{}",
+                serde_json::json!({"id": running.id, "label": running.label, "status": "running", "detail": running.detail})
+            );
+        } else if live {
+            // One line only, so that it can be wiped.
+            let text = format!("  · {:<15} {}", running.label, running.detail);
+            print!("{}", text.chars().take(width - 1).collect::<String>());
         }
+        let _ = std::io::stdout().flush();
         let t = Instant::now();
         let outcome = step.run();
         let ms = t.elapsed().as_millis() as u64;
         let line = match outcome {
-            Outcome::Passed(detail) => Line::ok(step.id(), detail).ms(ms),
+            Outcome::Passed(detail, note) => Line::ok(step.id(), detail).note(note).ms(ms),
             Outcome::Skipped(why) => Line::skip(step.id(), why),
             Outcome::Failed { detail, fix } => Line::fail(step.id(), detail, fix).ms(ms),
         };
-        if !json {
-            print!("{}", indent(&line.render(color)));
+        if json && progress {
+            if let Ok(text) = serde_json::to_string(&line) {
+                println!("{text}");
+            }
+        } else if !json {
+            let wipe = if live { "\r\x1b[2K" } else { "" };
+            print!("{wipe}{}", line.render(color, width));
         }
         lines.push(line);
     }
+    let ok = report::all_ok(&lines);
     if json {
         println!("{}", report::json("steps", &lines));
     } else {
-        let ran = lines.iter().filter(|l| l.status != Status::Skip).count();
-        if report::all_ok(&lines) {
-            println!(
-                "demo passed: {ran} of {} steps ran ({})",
-                lines.len(),
-                report::summary(&lines)
-            );
+        println!("\n  {}", report::bold(&report::summary(&lines), color));
+        if ok {
+            println!("  Parachute can read and act on this desktop.\n");
         } else {
-            println!(
-                "demo FAILED ({}); run `parachute doctor` for the causes",
-                report::summary(&lines)
-            );
+            println!("  Run parachute doctor to find the cause.\n");
         }
     }
-    if report::all_ok(&lines) { 0 } else { 1 }
-}
-
-fn indent(text: &str) -> String {
-    text.lines().map(|l| format!("    {l}\n")).collect()
+    if ok { 0 } else { 1 }
 }
 
 /// Two numbers whose sum the shell must compute, so the expected output is not
@@ -198,17 +223,20 @@ fn run_program(src: &str) -> Result<(LinuxBackend, u32)> {
 }
 
 fn terminal_step() -> Outcome {
-    const FIX: &str = "install tmux; then `parachute terminal` shows the agent's session";
+    const FIX: &str = "Install tmux. On Omarchy:\nomarchy-pkg-add tmux";
     if !terminal::available() {
-        return failed(anyhow!("tmux is not installed"), FIX);
+        return failed(anyhow!("The program tmux is missing"), FIX);
     }
     let (a, b) = sum_parts();
     let (src, marker) = terminal_program(a, b);
     match run_program(&src) {
-        Ok(_) => Outcome::Passed(format!(
-            "ran `echo parachute-selftest-$(({a}+{b}))` in tmux session `{}` and read back {marker}",
-            terminal::SESSION
-        )),
+        Ok(_) => Outcome::Passed(
+            "Ran a command and read its output.".into(),
+            format!(
+                "echo parachute-selftest-$(({a}+{b})) in the tmux session {}, read back {marker}",
+                terminal::SESSION
+            ),
+        ),
         Err(e) => failed(e, FIX),
     }
 }
@@ -290,13 +318,13 @@ fn close_window(w: &hypr::Window) -> Result<()> {
 }
 
 fn app_step() -> Outcome {
-    const FIX: &str = "run `parachute doctor`: the accessibility line says what is missing";
+    const FIX: &str = "Look at the line Screen reading in parachute doctor.";
     if !hypr::detected() {
         return read_active_window();
     }
     let Some(app) = APPS.iter().find(|a| launch::find(a.id).as_deref() == Some(a.id)) else {
         return Outcome::Skipped(
-            "none of GNOME Files, Document Viewer, Text Editor or Calculator is installed".into(),
+            "No app to test with. Install GNOME Files, Document Viewer, Text Editor or Calculator.".into(),
         );
     };
     let (id, label, class) = (app.id, app.label, app.class);
@@ -313,16 +341,19 @@ fn app_step() -> Outcome {
         (Ok((backend, _)), Some(w), Some(Ok(()))) => {
             let ui = backend.snapshot();
             let buttons = ui.nodes.iter().filter(|n| n.role == "button").count();
-            Outcome::Passed(format!(
-                "opened {label} ({id}), read its window {:?}: {} nodes, {buttons} buttons; closed it",
-                w.title,
-                ui.nodes.len()
-            ))
+            Outcome::Passed(
+                format!("Opened {label}, read its window and closed it."),
+                format!(
+                    "{id}, window {:?}: {} elements, {buttons} buttons",
+                    w.title,
+                    ui.nodes.len()
+                ),
+            )
         }
-        (Ok(_), Some(_), Some(Err(e))) => failed(e, "close the window yourself"),
+        (Ok(_), Some(_), Some(Err(e))) => failed(e, "Close the window yourself."),
         (Ok(_), None, _) | (Ok(_), Some(_), None) => failed(
             anyhow!("{id} showed up on the accessibility bus, but Hyprland lists no new window for it"),
-            "close the window yourself if one opened",
+            "Close the window yourself if one opened.",
         ),
         (Err(e), opened, _) => failed(
             e.context(if opened.is_some() {
@@ -339,16 +370,19 @@ fn app_step() -> Outcome {
 fn read_active_window() -> Outcome {
     match LinuxBackend::new(None) {
         Ok(b) if b.snapshot().unavailable || b.snapshot().nodes.is_empty() => {
-            Outcome::Skipped("no readable window is active (the open-and-close test needs Hyprland)".into())
+            Outcome::Skipped("Needs Hyprland, or an open window that can be read.".into())
         }
-        Ok(b) => Outcome::Passed(format!(
-            "read the active window {:?}: {} nodes (the open-and-close test needs Hyprland)",
-            b.snapshot().window.as_deref().unwrap_or("?"),
-            b.snapshot().nodes.len()
-        )),
+        Ok(b) => Outcome::Passed(
+            "Read the active window. Opening and closing an app needs Hyprland.".into(),
+            format!(
+                "window {:?}: {} elements",
+                b.snapshot().window.as_deref().unwrap_or("?"),
+                b.snapshot().nodes.len()
+            ),
+        ),
         Err(e) => failed(
             e.context("cannot reach the accessibility bus"),
-            "run `parachute doctor`",
+            "Look at the line Screen reading in parachute doctor.",
         ),
     }
 }
@@ -388,12 +422,12 @@ fn wait_for(timeout: Duration, mut done: impl FnMut() -> bool) -> bool {
 }
 
 fn keyboard_step() -> Outcome {
-    const FIX: &str = "run `parachute doctor`: the keyboard line has the fix (US layout is assumed)";
+    const FIX: &str = "Look at the line Keyboard in parachute doctor. The test expects a US keyboard layout.";
     if !hypr::detected() {
-        return Outcome::Skipped("needs Hyprland, to be sure the keys go to the demo's own window".into());
+        return Outcome::Skipped("Needs Hyprland, to be sure the keys go to the test's own window.".into());
     }
     if !terminal::available() {
-        return Outcome::Skipped("tmux is not installed".into());
+        return Outcome::Skipped("Needs tmux.".into());
     }
     let launcher = if which("omarchy-launch-terminal") {
         "omarchy-launch-terminal -e"
@@ -401,7 +435,7 @@ fn keyboard_step() -> Outcome {
         "xdg-terminal-exec"
     } else {
         return Outcome::Skipped(
-            "no terminal launcher (omarchy-launch-terminal or xdg-terminal-exec)".into(),
+            "Needs omarchy-launch-terminal or xdg-terminal-exec to open a terminal.".into(),
         );
     };
     let session = OwnSession(format!("parachute-selftest-{}", std::process::id()));
@@ -436,8 +470,10 @@ fn keyboard_step() -> Outcome {
     let typed = type_into(&window, &session.0);
     let closed = close_window(&window);
     match (typed, closed) {
-        (Ok(detail), Ok(())) => Outcome::Passed(format!("{detail}; closed the window")),
-        (Ok(_), Err(e)) => failed(e, "close the test terminal yourself"),
+        (Ok(detail), Ok(())) => {
+            Outcome::Passed("Typed into a terminal and read the text back.".into(), detail)
+        }
+        (Ok(_), Err(e)) => failed(e, "Close the test terminal yourself."),
         (Err(e), _) => failed(e, FIX),
     }
 }
@@ -506,11 +542,13 @@ const SENTENCE: &str = "Parachute is ready.";
 
 fn voice_step() -> Outcome {
     use parachute_voice::speaker::AudioOut;
-    const FIX: &str = "run `parachute doctor`: the voice lines say what does not answer";
+    const FIX: &str = "Look at the voice lines in parachute doctor.";
     let tts = match parachute_voice::tts::from_env() {
         Ok(Some(t)) => t,
         Ok(None) => {
-            return Outcome::Skipped("no speech backend (set SPEECH_BASE_URL or ELEVENLABS_API_KEY)".into());
+            return Outcome::Skipped(
+                "No voice yet. Add a speech server or an ElevenLabs key in Settings → Voice.".into(),
+            );
         }
         Err(e) => return failed(e, FIX),
     };
@@ -539,11 +577,14 @@ fn voice_step() -> Outcome {
         Ok((samples, rate))
     })();
     match spoken {
-        Ok((samples, rate)) => Outcome::Passed(format!(
-            "said {SENTENCE:?} with {} ({:.1} s of audio)",
-            tts.name(),
-            samples as f64 / f64::from(rate.max(1))
-        )),
+        Ok((samples, rate)) => Outcome::Passed(
+            format!("Said “{}”", SENTENCE),
+            format!(
+                "{}, {:.1} s of audio",
+                tts.name(),
+                samples as f64 / f64::from(rate.max(1))
+            ),
+        ),
         Err(e) => failed(e, FIX),
     }
 }
@@ -585,6 +626,13 @@ mod tests {
         let program = Program::parse(&src).unwrap();
         let mut session = Session::new(&program, Mock::default());
         assert!(session.run().is_err());
+    }
+
+    #[test]
+    fn errors_become_sentences() {
+        assert_eq!(sentence("tmux is not installed"), "Tmux is not installed.");
+        assert_eq!(sentence("It ended."), "It ended.");
+        assert_eq!(sentence(""), "");
     }
 
     #[test]
