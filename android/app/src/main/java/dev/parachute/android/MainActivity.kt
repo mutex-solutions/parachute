@@ -40,6 +40,8 @@ class MainActivity : Activity(), TaskRunner.Listener {
     private lateinit var statusLine: TextView
     private lateinit var statusIcon: ImageView
     private lateinit var heroOrb: View
+    /** What stands in the top bar. The pill lands exactly there, so the bar is cleared while the pill is shown. */
+    private val barViews = ArrayList<View>()
     private var allSet = false
     private lateinit var recent: LinearLayout
     private lateinit var task: EditText
@@ -62,10 +64,10 @@ class MainActivity : Activity(), TaskRunner.Listener {
         // The bar: the wordmark on the left (its middle is where the pill lands), Help on the right.
         // (The column takes the focus first, so the text box does not open the keyboard by itself.)
         val root = Kit.screen(this, null, back = false, leading = {
-            addView(Kit.icon(context, R.drawable.ic_parachute, R.color.on_surface, 24), Kit.lp(dp(context, 24), dp(context, 24), start = dp(context, 20)))
-            addView(Kit.text(context, "Parachute", 20f), Kit.lp(Kit.WRAP, Kit.WRAP, start = dp(context, 12)))
+            addView(Kit.icon(context, R.drawable.ic_parachute, R.color.on_surface, 24).also { barViews.add(it) }, Kit.lp(dp(context, 24), dp(context, 24), start = dp(context, 20)))
+            addView(Kit.text(context, "Parachute", 20f).also { barViews.add(it) }, Kit.lp(Kit.WRAP, Kit.WRAP, start = dp(context, 12)))
         }, actions = {
-            addView(Kit.iconButton(context, R.drawable.ic_l_info, "Help") { open(HelpActivity::class.java) })
+            addView(Kit.iconButton(context, R.drawable.ic_l_info, "Help") { open(HelpActivity::class.java) }.also { barViews.add(it) })
         })
         statusIcon = Kit.icon(this, R.drawable.ic_l_ok, R.color.ok, 20)
         statusLine = Kit.text(this, "", 14f, R.color.ok)
@@ -88,7 +90,7 @@ class MainActivity : Activity(), TaskRunner.Listener {
         lastSummary = Kit.text(this, "", 14f)
         log = Kit.text(this, "", 12f, R.color.on_surface_variant).apply { typeface = Typeface.MONOSPACE; setTextIsSelectable(true); visibility = View.GONE }
         lastRun = Kit.card(this) {
-            addView(Kit.label(context, "Last run, step by step"))
+            addView(Kit.label(context, "Last run"))
             addView(lastSummary, Kit.lp(top = dp(context, 8)))
             addView(Kit.textButton(context, "Show the log") { log.visibility = if (log.visibility == View.GONE) View.VISIBLE else View.GONE }.apply { setPadding(0, 0, 0, 0); minHeight = dp(context, 40) }, Kit.lp(Kit.WRAP, Kit.WRAP))
             addView(log)
@@ -219,6 +221,9 @@ class MainActivity : Activity(), TaskRunner.Listener {
 
     /** The hero mirrors the assistant: what the pill says over other apps, it says here. */
     private fun showState(state: UiState) {
+        // One Parachute mark and one Stop at the top: while the pill is shown, the bar underneath it is empty.
+        val pillShown = state !is UiState.Hidden
+        for (v in barViews) { v.visibility = if (pillShown) View.INVISIBLE else View.VISIBLE }
         val open = AssistantService.isOpen
         var title = if (open) "Listening for you" else "Tap to talk, or hold the power button"
         var sub = if (open) "The pill stays on top of your apps until you close it." else ""
@@ -227,7 +232,7 @@ class MainActivity : Activity(), TaskRunner.Listener {
         var speed = 0.25f
         var intensity = if (open) 1f else 0.9f
         when (state) {
-            is UiState.Listening -> { title = state.partial.ifBlank { "Listening…" }; sub = "Tap when you are done, or just stop talking."; level = state.level; intensity = 1f; speed = 0.5f }
+            is UiState.Listening -> { title = state.partial.ifBlank { "Say what you need" }; sub = "Tap when you are done, or just stop talking."; level = state.level; intensity = 1f; speed = 0.5f }
             is UiState.Heard -> { title = "“${state.text}”"; sub = "On it."; speed = 0.9f; intensity = 1f }
             is UiState.Plan -> { title = "Here's the plan"; sub = state.summary }
             is UiState.Working -> { title = state.title.ifBlank { "Working…" }; sub = state.step; icon = R.drawable.ic_stop; speed = 1.1f; intensity = 1f }
@@ -304,7 +309,9 @@ class MainActivity : Activity(), TaskRunner.Listener {
         log.text = lines.joinToString("\n")
         val end = lines.lastOrNull { it.startsWith("DONE") || it.startsWith("NOT DONE") || it.startsWith("STOPPED") }
         lastRun.visibility = if (lines.isEmpty()) View.GONE else View.VISIBLE
-        lastSummary.text = end ?: lines.firstOrNull().orEmpty()
+        // "DONE: …" is the log's wording; here it is a sentence.
+        lastSummary.text = (end ?: lines.firstOrNull().orEmpty())
+            .replaceFirst(Regex("^NOT DONE:\\s*"), "Not done · ").replaceFirst(Regex("^DONE:\\s*"), "Done · ").replaceFirst(Regex("^STOPPED.*"), "Stopped")
     }
 
     /** The last runs (files/runs.jsonl, written by TaskRunner) as cards: result and request; a tap runs it again. */
@@ -319,7 +326,8 @@ class MainActivity : Activity(), TaskRunner.Listener {
                 val stopped = run.optBoolean("stopped")
                 val task = run.optString("task")
                 val icon = if (ok) R.drawable.ic_l_ok else if (stopped) R.drawable.ic_l_minus else R.drawable.ic_l_alert
-                val detail = if (stopped) "Stopped" else run.optString("summary").ifBlank { if (ok) "Done" else "Not done" }
+                val what = if (stopped) "Stopped" else run.optString("summary").ifBlank { if (ok) "Done" else "Not done" }
+                val detail = listOfNotNull(Kit.ago(run.optLong("at")), what).joinToString(" · ")
                 addView(Kit.line(context, icon, task.replaceFirstChar { it.uppercase() }, detail, Kit.icon(context, R.drawable.ic_l_replay, R.color.on_surface_variant, 20),
                     iconTint = if (ok) R.color.ok else if (stopped) R.color.on_surface_variant else R.color.warn) { AssistantService.task(context, task) }.apply {
                     contentDescription = "Run again: $task"

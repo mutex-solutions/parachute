@@ -419,6 +419,23 @@ pub fn prewarm(request: &Value) -> Value {
     json!({"ok": true, "ms": start.elapsed().as_millis() as u64})
 }
 
+/// `{"op":"turn","text":"open the calculator and compute","preset":"normal"}`: is this spoken request
+/// finished? Answers `{"ok":true,"sense":"complete"|"incomplete"|"unknown","silence_ms":..,"max_silence_ms":..}`
+/// with the same word rules and presets as the desktop, so the phone's session can wait for the rest
+/// of an unfinished sentence (for at most `max_silence_ms`) instead of running half of it.
+pub fn turn(request: &Value) -> Value {
+    use parachute_voice::semantic::{Sense, completeness};
+    use parachute_voice::turn::{Preset, TurnConfig};
+    let preset = Preset::parse(request["preset"].as_str().unwrap_or("")).unwrap_or(Preset::Normal);
+    let config = TurnConfig::preset(preset);
+    let sense = match completeness(request["text"].as_str().unwrap_or("")) {
+        Sense::Complete => "complete",
+        Sense::Incomplete => "incomplete",
+        Sense::Unknown => "unknown",
+    };
+    json!({"ok": true, "sense": sense, "preset": preset.name(), "silence_ms": config.silence_ms, "max_silence_ms": config.max_silence_ms})
+}
+
 /// `{"op":"test_model","settings":{...}}`: one tiny model call, for the settings screen's Test button.
 pub fn test_model(request: &Value) -> Value {
     let settings = match Settings::parse(&request["settings"]) {
@@ -556,6 +573,17 @@ mod tests {
         );
         assert_eq!(calls(&phone, "plan"), 1);
         assert!(!phone.0.borrow().dark);
+    }
+
+    #[test]
+    fn an_unfinished_request_is_told_from_a_finished_one() {
+        let judge = |text: &str| turn(&json!({"text": text, "preset": "normal"}));
+        let half = judge("open the calculator and");
+        assert_eq!(half["sense"], "incomplete", "{half}");
+        assert_eq!(half["max_silence_ms"], 1600);
+        assert_ne!(judge("turn on dark theme")["sense"], "incomplete");
+        // An unknown preset name is the normal one, not an error.
+        assert_eq!(turn(&json!({"text": "hi", "preset": "?"}))["preset"], "normal");
     }
 
     #[test]

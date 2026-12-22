@@ -29,6 +29,8 @@ class AppDebugReceiver : BroadcastReceiver() {
                 "PlanYes" -> UiBus.act(UiAction.PlanAnswer(true))
                 "PlanNo" -> UiBus.act(UiAction.PlanAnswer(false))
             }
+            // Words as if the recognizer had just delivered them (for the smart end of turn).
+            "HEARD" -> dev.parachute.android.assist.AssistantService.live?.heardForTest(intent.getStringExtra("text") ?: "")
             "PLAN" -> thread {
                 val yes = PlanCheck.askBlocking(intent.getStringExtra("summary") ?: "Open Settings and turn on Dark theme.")
                 Log.i("ParachuteDebug", "plan answered: $yes")

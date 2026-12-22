@@ -11,9 +11,9 @@
     <color name="primary_container">#FFE5DEFF</color>
     <color name="on_primary_container">#FF1A0A63</color>
     <color name="outline">#FFCBC7D8</color>
-    <color name="ok">#FF1F9D57</color>
+    <color name="ok">#FF146C3C</color>
     <color name="bad">#FFC7253E</color>
-    <color name="warn">#FFB97400</color>
+    <color name="warn">#FF8A5600</color>
     <!-- The smoky gradient (LAB/design/tokens.md): the same three on both platforms. -->
     <color name="smoke_a">#FF5B46E0</color>
     <color name="smoke_b">#FFD6408A</color>

@@ -24,6 +24,10 @@ data class AppSettings(
     val speak: Boolean = true,
     /** How long a pause ends your turn: "patient", "normal" or "fast" ([TurnPreset]). */
     val turn: String = "normal",
+    /** Your own silence in milliseconds (300 to 2000) instead of the preset's; 0 = the preset's. */
+    val turnMs: Int = 0,
+    /** Smart end of turn: a sentence that is clearly unfinished ("open the clock and") waits for the rest. */
+    val smartTurn: Boolean = true,
     /** After a task, keep listening for the next request without a tap. */
     val keepListening: Boolean = true,
     /** Talking while Parachute speaks stops its speech. */
@@ -35,6 +39,9 @@ data class AppSettings(
     /** Calm the smoky gradient and the glow (also on when the phone's "Remove animations" is on). */
     val reduceMotion: Boolean = false,
 ) {
+    /** The silence that ends a turn: your own value, else the preset's. */
+    val endSilenceMs: Int get() = if (turnMs > 0) turnMs else TurnPreset.of(turn).endSilenceMs
+
     val ready: Boolean get() = key.isNotBlank() && model.isNotBlank()
 
     /** The part the Rust core needs for one task. */
@@ -58,9 +65,9 @@ data class AppSettings(
  * phone's recognizer.
  */
 enum class TurnPreset(val id: String, val label: String, val endSilenceMs: Int) {
-    PATIENT("patient", "Patient", 1500),
-    NORMAL("normal", "Normal", 700),
-    FAST("fast", "Fast", 450);
+    PATIENT("patient", "Patient", 1000),
+    NORMAL("normal", "Normal", 600),
+    FAST("fast", "Fast", 400);
 
     companion object {
         fun of(id: String?): TurnPreset = values().firstOrNull { it.id == id } ?: NORMAL
@@ -85,6 +92,8 @@ class SettingsStore(context: Context, private val box: SecretBox = KeystoreSecre
         elevenVoice = prefs.getString("eleven_voice", null)?.takeIf { it.isNotBlank() } ?: AppSettings.DEFAULT_VOICE,
         speak = prefs.getBoolean("speak", true),
         turn = TurnPreset.of(prefs.getString("turn", null)).id,
+        turnMs = prefs.getInt("turn_ms", 0).let { if (it == 0) 0 else it.coerceIn(300, 2000) },
+        smartTurn = prefs.getBoolean("smart_turn", true),
         keepListening = prefs.getBoolean("keep_listening", true),
         bargeIn = prefs.getBoolean("barge_in", true),
         planCheck = prefs.getBoolean("plan_check", false),
@@ -106,6 +115,8 @@ class SettingsStore(context: Context, private val box: SecretBox = KeystoreSecre
             .putString("eleven_voice", s.elevenVoice.trim())
             .putBoolean("speak", s.speak)
             .putString("turn", TurnPreset.of(s.turn).id)
+            .putInt("turn_ms", s.turnMs)
+            .putBoolean("smart_turn", s.smartTurn)
             .putBoolean("keep_listening", s.keepListening)
             .putBoolean("barge_in", s.bargeIn)
             .putBoolean("plan_check", s.planCheck)

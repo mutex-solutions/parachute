@@ -75,7 +75,7 @@ class SettingsActivity : Activity() {
         }
         section("Voice") {
             addView(Kit.navRow(context, R.drawable.ic_l_mic, "Voice", (if (s.elevenKey.isNotEmpty()) "ElevenLabs" else "The phone's own speech") + " · " + speaks) { open("voice") })
-            addView(Kit.navRow(context, R.drawable.ic_l_wave, "Turn detection", "Ends after ${TurnPreset.of(s.turn).endSilenceMs} ms of silence") { open("turn") })
+            addView(Kit.navRow(context, R.drawable.ic_l_wave, "Turn detection", "${if (s.turnMs > 0) "Custom" else TurnPreset.of(s.turn).label} · ${s.endSilenceMs} ms of silence" + if (s.smartTurn) " · smart" else "") { open("turn") })
         }
         section("Look") {
             addView(Kit.navRow(context, R.drawable.ic_l_theme, "Look", "Theme: ${s.theme} · " + if (s.reduceMotion) "reduced motion" else "full motion") { open("look") })
@@ -130,7 +130,7 @@ class SettingsActivity : Activity() {
             }
         }
         section("If I do not answer") {
-            addView(Kit.line(context, R.drawable.ic_l_minus, "It does not do it", "The question on the pill waits for your tap or your voice. No answer means no."))
+            addView(Kit.line(context, R.drawable.ic_l_minus, "It does not do it", "A risky step waits for your tap on the pill: never your voice, and never from the notification. No answer means no. (A plan can be answered by voice.)"))
             addView(Kit.line(context, R.drawable.ic_l_stopc, "Stop", "The red button on the pill, Stop in the notification, or the tile. Back does not stop: it belongs to the app underneath."))
         }
         Kit.enter(root)
@@ -155,11 +155,36 @@ class SettingsActivity : Activity() {
     private fun turn() {
         root = Kit.screen(this, "Turn detection")
         root.addView(Kit.label(this, "When you have finished talking"), Kit.lp(start = dp(this, 16), bottom = dp(this, 8)))
-        val hint = Kit.text(this, turnTitle(s.turn), 16f)
-        val more = Kit.soft(this, turnHint(s.turn))
-        root.addView(Kit.segmented(this, TurnPreset.values().map { it.id to it.label }, s.turn) { s = s.copy(turn = it); hint.text = turnTitle(it); more.text = turnHint(it) })
+        val hint = Kit.text(this, turnTitle(s.endSilenceMs), 16f)
+        val more = Kit.soft(this, turnHint(s))
+        // The exact silence, 300 to 2000 ms in steps of 50; a preset moves it, moving it makes the value your own.
+        val slider = android.widget.SeekBar(this).apply {
+            max = (2000 - 300) / 50
+            progress = (s.endSilenceMs - 300) / 50
+            progressTintList = android.content.res.ColorStateList.valueOf(Kit.col(context, R.color.primary))
+            thumbTintList = android.content.res.ColorStateList.valueOf(Kit.col(context, R.color.primary))
+            contentDescription = "Silence that ends your turn"
+            setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(bar: android.widget.SeekBar?, value: Int, fromUser: Boolean) {
+                    if (!fromUser) return
+                    s = s.copy(turnMs = 300 + value * 50)
+                    hint.text = turnTitle(s.endSilenceMs); more.text = turnHint(s)
+                }
+                override fun onStartTrackingTouch(bar: android.widget.SeekBar?) = Unit
+                override fun onStopTrackingTouch(bar: android.widget.SeekBar?) = Unit
+            })
+        }
+        root.addView(Kit.segmented(this, TurnPreset.values().map { it.id to it.label }, s.turn) {
+            s = s.copy(turn = it, turnMs = 0)
+            slider.progress = (s.endSilenceMs - 300) / 50
+            hint.text = turnTitle(s.endSilenceMs); more.text = turnHint(s)
+        })
         root.addView(Kit.group(this) {
-            addView(Kit.pad(context) { addView(hint); addView(more, Kit.lp(top = dp(context, 2))) })
+            addView(Kit.pad(context) {
+                addView(hint); addView(more, Kit.lp(top = dp(context, 2)))
+                addView(slider, Kit.lp(Kit.MATCH, dp(context, 48), top = dp(context, 4)))
+            })
+            addView(Kit.switchRow(context, "Smart end of turn", "A sentence that is clearly unfinished (“open the clock and…”) waits for the rest", s.smartTurn, R.drawable.ic_l_wave) { s = s.copy(smartTurn = it) })
             addView(Kit.switchRow(context, "Let me interrupt while it speaks", "Talking while Parachute speaks stops its speech", s.bargeIn, R.drawable.ic_l_mic) { s = s.copy(bargeIn = it) })
         }, Kit.lp(top = dp(this, 12)))
         section("Session") {
@@ -182,7 +207,7 @@ class SettingsActivity : Activity() {
         })
         root.addView(Kit.group(this) {
             addView(Kit.line(context, R.drawable.ic_l_theme, "Colours follow your wallpaper", "Material You · Android 12 and later"))
-            addView(Kit.switchRow(context, "Reduce motion", "A still gradient in the app · the pill follows the phone's “Remove animations”", s.reduceMotion, R.drawable.ic_l_pulse) { s = s.copy(reduceMotion = it) })
+            addView(Kit.switchRow(context, "Reduce motion", "Stills the smoke in the app. The phone's “Remove animations” does the same, and stills the pill and the glow too.", s.reduceMotion, R.drawable.ic_l_pulse) { s = s.copy(reduceMotion = it) })
         }, Kit.lp(top = dp(this, 12)))
         Kit.enter(root)
     }
@@ -205,12 +230,13 @@ class SettingsActivity : Activity() {
         Kit.enter(root)
     }
 
-    private fun turnTitle(id: String) = "End of turn after ${TurnPreset.of(id).endSilenceMs} ms of silence"
+    private fun turnTitle(ms: Int) = "End of turn after $ms ms of silence"
 
-    private fun turnHint(id: String) = when (TurnPreset.of(id)) {
-        TurnPreset.PATIENT -> "Patient: good if you pause to think."
-        TurnPreset.NORMAL -> "Normal: right for most people."
-        TurnPreset.FAST -> "Fast: quick, but may cut in on a pause."
+    private fun turnHint(s: AppSettings) = when {
+        s.turnMs > 0 -> "Your own value. A preset above sets it back."
+        TurnPreset.of(s.turn) == TurnPreset.PATIENT -> "Patient: good if you pause to think."
+        TurnPreset.of(s.turn) == TurnPreset.NORMAL -> "Normal: right for most people."
+        else -> "Fast: quick, but may cut in on a pause."
     }
 
     private fun save(): AppSettings {
@@ -221,7 +247,7 @@ class SettingsActivity : Activity() {
             "model" -> disk.copy(api = s.api, baseUrl = text("baseUrl", disk.baseUrl), key = text("key", disk.key), model = text("model", disk.model), planCheck = s.planCheck)
             "checker" -> disk.copy(checkModel = text("checkModel", disk.checkModel), jevKey = text("jevKey", disk.jevKey))
             "voice" -> disk.copy(speak = s.speak, elevenKey = text("elevenKey", disk.elevenKey))
-            "turn" -> disk.copy(turn = s.turn, bargeIn = s.bargeIn, keepListening = s.keepListening)
+            "turn" -> disk.copy(turn = s.turn, turnMs = s.turnMs, smartTurn = s.smartTurn, bargeIn = s.bargeIn, keepListening = s.keepListening)
             "look" -> disk.copy(theme = s.theme, reduceMotion = s.reduceMotion)
             "root" -> disk.copy(planCheck = s.planCheck)
             else -> disk

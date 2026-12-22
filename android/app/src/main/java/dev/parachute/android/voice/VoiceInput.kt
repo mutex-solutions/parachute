@@ -55,7 +55,7 @@ class VoiceInput(
 
     fun start(settings: AppSettings, testAudio: File? = null) {
         cancel()
-        endSilenceMs = dev.parachute.android.TurnPreset.of(settings.turn).endSilenceMs
+        endSilenceMs = settings.endSilenceMs
         val id = ++session
         listening = true
         onState(State.LISTENING, "Listening…")

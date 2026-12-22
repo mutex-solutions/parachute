@@ -21,6 +21,7 @@
             <intent-filter>
                 <action android:name="dev.parachute.android.debug.ACT" />
                 <action android:name="dev.parachute.android.debug.PLAN" />
+                <action android:name="dev.parachute.android.debug.HEARD" />
                 <action android:name="dev.parachute.android.debug.SCREEN" />
             </intent-filter>
         </receiver>

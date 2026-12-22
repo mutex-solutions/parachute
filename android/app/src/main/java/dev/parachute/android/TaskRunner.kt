@@ -150,7 +150,7 @@ object TaskRunner {
 
         val timing = timing(outcome, voice, startAt, endAt, firstActionAt)
         val result = JSONObject().put("task", task).put("ok", ok).put("stopped", stopped).put("summary", summary)
-            .put("model", settings.model).put("timing", timing)
+            .put("model", settings.model).put("timing", timing).put("at", System.currentTimeMillis())
         outcome?.let { result.put("outcome", it) }
         var reported = false
         fun report(resultAudioAt: Long) {

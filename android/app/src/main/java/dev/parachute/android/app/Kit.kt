@@ -324,6 +324,18 @@ object Kit {
     }
 
     /** True when the phone's "Remove animations" is on, or the app's own switch. */
+    /** When a run happened, in a few words: "just now", "5 min ago", "14:05", "Mon 14:05". Null without a time. */
+    fun ago(at: Long, now: Long = System.currentTimeMillis()): String? {
+        if (at <= 0) return null
+        val min = (now - at) / 60_000
+        return when {
+            min < 1 -> "just now"
+            min < 60 -> "$min min ago"
+            min < 24 * 60 -> java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date(at))
+            else -> java.text.SimpleDateFormat("EEE HH:mm", java.util.Locale.getDefault()).format(java.util.Date(at))
+        }
+    }
+
     fun reduceMotion(c: Context, settings: AppSettings? = null): Boolean =
         settings?.reduceMotion == true || !ValueAnimator.areAnimatorsEnabled() ||
             Settings.Global.getFloat(c.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f

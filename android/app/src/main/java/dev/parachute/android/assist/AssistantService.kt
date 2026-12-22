@@ -67,7 +67,7 @@ class AssistantService : Service(), TaskRunner.Listener {
             is UiState.Heard -> "On it" to state.text
             is UiState.Plan -> "Asking: shall I go ahead?" to state.summary
             is UiState.Approval -> "Asking: ${state.action}" to "Waiting for your answer"
-            is UiState.Working -> ("Working" + if (state.step.isBlank()) "" else " · ${state.step}") to (state.title + if (state.stepsDone > 0) " · step ${state.stepsDone + 1}" else "")
+            is UiState.Working -> ("Working" + if (state.step.isBlank()) "" else " · ${state.step}") to (state.title + when (state.stepsDone) { 0 -> ""; 1 -> " · 1 step done"; else -> " · ${state.stepsDone} steps done" })
             is UiState.Done -> (if (state.ok) "Done" else "Not done") to state.result
             is UiState.Error -> "Something is missing" to state.message
             else -> "Parachute is open" to "Tap the pill, or just talk"
@@ -103,7 +103,6 @@ class AssistantService : Service(), TaskRunner.Listener {
         when (intent?.action) {
             ACTION_CLOSE -> { dismiss(); return START_NOT_STICKY }
             ACTION_STOP -> { TaskRunner.stop(); return START_NOT_STICKY }
-            ACTION_ALLOW -> { UiBus.act(UiAction.Answer(intent.getLongExtra("id", 0), true)); return START_NOT_STICKY }
             ACTION_DENY -> { UiBus.act(UiAction.Answer(intent.getLongExtra("id", 0), false)); return START_NOT_STICKY }
             ACTION_TASK -> {
                 open(listen = false)
@@ -230,7 +229,9 @@ class AssistantService : Service(), TaskRunner.Listener {
             VoiceInput.State.LISTENING -> {
                 val words = text.takeUnless { it == "Listening…" || it == "…" }.orEmpty()
                 if (words.isNotBlank() && !Echo.isEcho(words, Speaker.speaking ?: recentLine())) {
-                    partial = words
+                    partial = if (held.isBlank()) words else "$held $words"
+                    // The rest of an unfinished sentence is coming: the wait starts again.
+                    if (held.isNotBlank()) { main.removeCallbacks(runHeld); main.postDelayed(runHeld, heldWaitMs + 1500) }
                     quietUntil = 0
                     lastActivityAt = SystemClock.uptimeMillis()
                     bargeIn(words)
@@ -252,6 +253,8 @@ class AssistantService : Service(), TaskRunner.Listener {
         val now = SystemClock.uptimeMillis()
         when {
             PlanCheck.pending -> listenLater(300)
+            // The rest of an unfinished sentence did not come: the timer runs what there is; keep the microphone open.
+            held.isNotBlank() -> if (nothingHeard) listenLater(150)
             // Silence is not an error in an open session: keep listening for a while, then rest (the pill stays).
             nothingHeard && now - lastActivityAt < IDLE_AFTER_MS -> listenLater(250, keepQuiet = true)
             nothingHeard -> if (!quiet()) UiBus.publish(UiState.Idle) else main.postDelayed({ if (!voice.listening && !TaskRunner.running) UiBus.publish(UiState.Idle) }, quietUntil - now)
@@ -284,9 +287,54 @@ class AssistantService : Service(), TaskRunner.Listener {
             PlanCheck.said(text)
             return
         }
-        UiBus.publish(UiState.Heard(text))
-        startTask(text, timing)
+        // Smart end of turn: "open the clock and" is not a request yet. Keep it, listen on, and join what comes.
+        val whole = if (held.isBlank()) text else "$held $text"
+        val settings = SettingsStore(this).load()
+        val wait = if (settings.smartTurn && joins < MAX_JOINS) Turn.waitFor(whole, settings.turn) else 0
+        main.removeCallbacks(runHeld)
+        if (wait > 0) {
+            Log.i(TAG, "unfinished sentence (${whole.length} chars): waiting up to $wait ms for the rest")
+            held = whole
+            heldTiming = timing
+            heldWaitMs = wait.toLong()
+            joins++
+            partial = "$whole…"
+            UiBus.publish(UiState.Listening(level, partial))
+            listenLater(0)
+            main.postDelayed(runHeld, heldWaitMs)
+            return
+        }
+        forgetHeld()
+        UiBus.publish(UiState.Heard(whole))
+        startTask(whole, timing)
     }
+
+    /** The words of a sentence that was not finished when the recognizer ended the turn, and how long to wait. */
+    private var held = ""
+    private var heldTiming: VoiceTiming? = null
+    private var heldWaitMs = 0L
+    private var joins = 0
+
+    private fun forgetHeld() {
+        main.removeCallbacks(runHeld)
+        held = ""
+        heldTiming = null
+        joins = 0
+    }
+
+    /** Nothing more came in time: run what there is. */
+    private val runHeld = Runnable {
+        val text = held
+        val timing = heldTiming
+        forgetHeld()
+        if (text.isNotBlank() && live === this && !TaskRunner.running) {
+            UiBus.publish(UiState.Heard(text))
+            startTask(text, timing)
+        }
+    }
+
+    /** Test hook (debug receiver): [text] as if the recognizer had just delivered it. */
+    fun heardForTest(text: String) = main.post { if (live === this) onHeard(text, SystemClock.uptimeMillis().let { VoiceTiming("test", it, it, it) }) }
 
     // ---- tasks -------------------------------------------------------------------------------------------------
 
@@ -349,6 +397,7 @@ class AssistantService : Service(), TaskRunner.Listener {
     private fun dismiss() {
         Log.i(TAG, "dismissed")
         PlanCheck.answer(false)
+        forgetHeld()
         TaskRunner.stop()
         Speaker.stop()
         voice.cancel()
@@ -374,7 +423,6 @@ class AssistantService : Service(), TaskRunner.Listener {
         const val ACTION_CLOSE = "dev.parachute.android.assist.CLOSE"
         const val ACTION_STOP = "dev.parachute.android.assist.STOP"
         /** Refuses the open question (the "id" extra is the approval's id). */
-        const val ACTION_ALLOW = "dev.parachute.android.assist.ALLOW"
         const val ACTION_DENY = "dev.parachute.android.assist.DENY"
         const val ACTION_TASK = "dev.parachute.android.assist.TASK"
         const val EXTRA_SOURCE = "source"
@@ -388,6 +436,8 @@ class AssistantService : Service(), TaskRunner.Listener {
         private const val RESULT_SHOWN_MS = 6_000L
         private const val RESULT_BEFORE_LISTEN_MS = 400L
         private const val ERROR_SHOWN_MS = 4_000L
+        /** An unfinished sentence is joined with what follows at most this many times. */
+        private const val MAX_JOINS = 2
 
         private const val PREWARM_EVERY_MS = 50_000L
 
@@ -440,7 +490,7 @@ class AssistantService : Service(), TaskRunner.Listener {
 
         /**
          * Quiet and ongoing; a tap opens the app. Actions follow the state: working = Stop; a question =
-         * Do it, Don't; otherwise Close.
+         * Show, Don't (never a yes from the shade); otherwise Close.
          */
         private fun notification(c: Context, title: String, text: String, working: Boolean, approval: Long?): Notification {
             val open = PendingIntent.getActivity(c, 10, Intent(c, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
@@ -452,8 +502,9 @@ class AssistantService : Service(), TaskRunner.Listener {
                 .setOngoing(true).setOnlyAlertOnce(true).setContentIntent(open)
             fun action(label: String, intent: PendingIntent) = b.addAction(Notification.Action.Builder(null, label, intent).build())
             when {
-                approval != null -> { action("Do it", service(14, ACTION_ALLOW, approval)); action("Don't", service(13, ACTION_DENY, approval)) }
-                working -> action("Stop", service(12, ACTION_STOP))
+                // A risky step is never allowed from the shade: Show brings the question, or it is refused here.
+                approval != null -> { action("Show", open); action("Don't", service(13, ACTION_DENY, approval)) }
+                working -> { action("Stop", service(12, ACTION_STOP)); action("Show", open) }
                 else -> action("Close", service(11, ACTION_CLOSE))
             }
             return b.build()
