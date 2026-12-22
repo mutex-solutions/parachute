@@ -4,6 +4,7 @@ pub mod decider;
 pub mod maps;
 pub mod model;
 pub mod partial;
+pub mod plan;
 pub mod policy;
 pub mod prompt;
 pub mod segment;
