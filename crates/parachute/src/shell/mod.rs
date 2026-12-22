@@ -107,7 +107,8 @@ pub fn apply_config_env() {
             return;
         }
     };
-    let mut set = Vec::new();
+    // Names a parent `parachute` took from the files stay marked as such.
+    let mut set = parachute_config::store::from_files();
     for (name, value) in config.env_pairs() {
         // `set_var` panics on these, and prints the value.
         if value.contains('\0') {

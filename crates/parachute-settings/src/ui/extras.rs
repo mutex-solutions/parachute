@@ -42,7 +42,10 @@ pub fn model_test(ctx: &Rc<Ctx>) -> adw::ActionRow {
     row.add_suffix(&test);
     let (ctx, row2) = (ctx.clone(), row.clone());
     test.connect_clicked(move |b| {
-        let plan = probe::plan(&ctx.cfg.borrow());
+        let plan = match probe::plan(&ctx.cfg.borrow()) {
+            Ok(p) => p,
+            Err(e) => return set_result(&row2, "result-bad", &format!("✗  {e}")),
+        };
         set_result(
             &row2,
             "result-busy",
