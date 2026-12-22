@@ -39,7 +39,7 @@ import kotlin.math.abs
  * has "Test the model" for that.
  */
 class SelfTestActivity : Activity() {
-    private enum class Mark { WAITING, RUNNING, PASS, WARN, FAIL }
+    private enum class Mark { WAITING, RUNNING, PASS, WARN, FAIL, SKIP }
 
     private class Row(val icon: ImageView, val spinner: ProgressBar, val detail: TextView)
     private class Check(val title: String, val what: String, val run: () -> Pair<Mark, String>)
@@ -54,24 +54,27 @@ class SelfTestActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         checks = listOf(
-            Check("Core", "The shared Rust core loads.", ::core),
-            Check("Accessibility", "Parachute can see and tap.", ::accessibility),
-            Check("Microphone", "Opens and gives sound.", ::microphone),
-            Check("Speaking", "The phone says a short line.", ::speaking),
-            Check("Hearing", "Say a few words when this step runs.", ::hearing),
-            Check("Screen reading", "Reads the screen through the core.", ::reading),
-            Check("Screen control", "Opens Settings, waits for it, goes Home.", ::program),
-            Check("Ways in", "The assistant role and the tile.", ::waysIn),
+            Check("Engine", "The shared Rust core loads", ::core),
+            Check("Accessibility", "Parachute can read and tap", ::accessibility),
+            Check("Microphone", "Opens and delivers audio", ::microphone),
+            Check("Speaking", "The phone says a short line", ::speaking),
+            Check("Hearing", "Say a few words when this step runs", ::hearing),
+            Check("Screen reading", "Reads the screen through the engine", ::reading),
+            Check("Screen control", "Opens Settings, waits for it, goes Home", ::program),
+            Check("Ways in", "Assistant gesture and tile", ::waysIn),
+            Check("Model reachable", "Skipped: the self-test uses no AI.") { Mark.SKIP to "Skipped · the self-test uses no AI. Settings → Model has “Test connection”." },
         )
         val root = Kit.screen(this, "Self-test")
-        summary = Kit.body(this, "Eight checks, about 30 seconds. No AI and no key are used (the model is skipped): this tests the phone, the permissions and Parachute's own engine.").apply { textSize = 16f }
-        root.addView(summary, Kit.lp(start = dp(this, 8), end = dp(this, 8), bottom = dp(this, 16)))
-        root.addView(Kit.card(this, padDp = 8) {
+        summary = Kit.soft(this, "Eight checks, about 15 seconds. No AI and no key are used: this tests the phone, the permissions and Parachute's own engine.")
+        root.addView(summary, Kit.lp(start = dp(this, 16), end = dp(this, 16), bottom = dp(this, 12)))
+        root.addView(Kit.group(this) {
             for ((i, c) in checks.withIndex()) addView(row(i + 1, c))
         })
-        start = Kit.filledButton(this, "Run the self-test", R.drawable.ic_play) { run() }
+        root.addView(Kit.group(this) {
+            addView(Kit.navRow(context, R.drawable.ic_l_play, "Play the pill demo", "A fixed story with the real pill, no AI") { PillDemo.play(this@SelfTestActivity) })
+        }, Kit.lp(top = dp(this, 12)))
+        start = Kit.filledButton(this, "Run the self-test") { run() }
         root.addView(start, Kit.lp(top = dp(this, 20)))
-        root.addView(Kit.tonalButton(this, "Play the pill demo · no AI", R.drawable.ic_parachute_small) { PillDemo.play(this) }, Kit.lp(top = dp(this, 10)))
         Kit.enter(root)
         if (intent?.getBooleanExtra("run", false) == true) root.post { run() }
     }
@@ -79,40 +82,32 @@ class SelfTestActivity : Activity() {
     private fun row(number: Int, c: Check): View {
         val icon = ImageView(this)
         val spinner = ProgressBar(this).apply { indeterminateTintList = ColorStateList.valueOf(Kit.col(context, R.color.primary)); visibility = View.GONE }
-        val detail = Kit.body(this, c.what)
-        rows.add(Row(icon, spinner, detail))
-        return Kit.row(this) {
-            minimumHeight = dp(context, 72)
-            setPadding(dp(context, 16), dp(context, 12), dp(context, 16), dp(context, 12))
-            addView(FrameLayout(context).apply {
-                addView(icon, FrameLayout.LayoutParams(dp(context, 40), dp(context, 40)))
-                addView(spinner, FrameLayout.LayoutParams(dp(context, 40), dp(context, 40)))
-            }, LinearLayout.LayoutParams(dp(context, 40), dp(context, 40)))
-            addView(Kit.column(context) {
-                addView(Kit.text(context, c.title, 16f))
-                addView(detail, Kit.lp(top = dp(context, 2)))
-            }, Kit.lp(0, Kit.WRAP, 1f, start = dp(context, 16)))
-        }.also { mark(number - 1, Mark.WAITING, null) }
+        val mark = FrameLayout(this).apply {
+            addView(icon, FrameLayout.LayoutParams(dp(context, 24), dp(context, 24)))
+            addView(spinner, FrameLayout.LayoutParams(dp(context, 24), dp(context, 24)))
+        }
+        val line = Kit.line(this, null, c.title, c.what)
+        line.addView(mark, 0, Kit.lp(dp(this, 24), dp(this, 24), start = dp(this, 4), end = dp(this, 16)))
+        rows.add(Row(icon, spinner, line.findViewWithTag("sub")))
+        return line.also { mark(number - 1, Mark.WAITING, null) }
     }
 
     private fun mark(i: Int, m: Mark, detail: String?) {
         val r = rows[i]
         val (drawable, fg) = when (m) {
-            Mark.PASS -> R.drawable.ic_check to R.color.ok
-            Mark.WARN -> R.drawable.ic_warn to R.color.warn
-            Mark.FAIL -> R.drawable.ic_close to R.color.bad
-            else -> R.drawable.ic_play to R.color.on_surface_variant
+            Mark.PASS -> R.drawable.ic_l_ok to R.color.ok
+            Mark.WARN -> R.drawable.ic_l_alert to R.color.warn
+            Mark.FAIL -> R.drawable.ic_l_fail to R.color.bad
+            Mark.SKIP -> R.drawable.ic_l_minus to R.color.on_surface_variant
+            else -> R.drawable.ic_l_target to R.color.on_surface_variant
         }
         r.spinner.visibility = if (m == Mark.RUNNING) View.VISIBLE else View.GONE
         r.icon.visibility = if (m == Mark.RUNNING) View.INVISIBLE else View.VISIBLE
         r.icon.setImageResource(drawable)
         r.icon.imageTintList = ColorStateList.valueOf(Kit.col(this, fg))
-        val p = dp(this, 9)
-        r.icon.setPadding(p, p, p, p)
-        r.icon.background = Kit.round(Kit.alpha(Kit.col(this, fg), 0.14f), dp(this, 20).toFloat())
         if (detail != null) {
             r.detail.text = detail
-            r.detail.setTextColor(Kit.col(this, if (m == Mark.FAIL) R.color.bad else R.color.on_surface_variant))
+            r.detail.setTextColor(if (m == Mark.FAIL) Kit.col(this, R.color.bad) else Kit.alpha(Kit.col(this, R.color.on_surface), 0.86f))
         }
     }
 
@@ -127,6 +122,8 @@ class SelfTestActivity : Activity() {
         AssistantService.close(this) // The session would hold the microphone.
         for (i in checks.indices) mark(i, Mark.WAITING, checks[i].what)
         summary.text = "Running…"
+        summary.setTextColor(Kit.alpha(Kit.col(this, R.color.on_surface), 0.86f))
+        val began = android.os.SystemClock.uptimeMillis()
         thread(name = "parachute-selftest") {
             val marks = ArrayList<Mark>()
             for ((i, c) in checks.withIndex()) {
@@ -142,11 +139,17 @@ class SelfTestActivity : Activity() {
                 start.text = "Run again"
                 val failed = marks.count { it == Mark.FAIL }
                 val warned = marks.count { it == Mark.WARN }
-                summary.text = when {
-                    failed > 0 -> "$failed of ${marks.size} checks failed. The lines below say what to fix."
-                    warned > 0 -> "Everything essential works. $warned check${if (warned == 1) "" else "s"} could not be fully confirmed."
-                    else -> "All ${marks.size} checks passed. Parachute is ready."
-                }
+                val skipped = marks.count { it == Mark.SKIP }
+                val passed = marks.count { it == Mark.PASS }
+                val seconds = "%.1f s".format((android.os.SystemClock.uptimeMillis() - began) / 1000.0)
+                summary.text = listOfNotNull(
+                    "$passed of ${marks.size - skipped} passed",
+                    if (failed > 0) "$failed failed" else null,
+                    if (warned > 0) "$warned need${if (warned == 1) "s" else ""} you" else null,
+                    if (skipped > 0) "$skipped skipped" else null,
+                    seconds,
+                ).joinToString(" · ")
+                summary.setTextColor(Kit.col(this, if (failed > 0) R.color.bad else if (warned > 0) R.color.warn else R.color.ok))
                 android.util.Log.i("ParachuteSelfTest", "result: ${marks.joinToString(",")}")
                 // The last check went Home: come back to show the result.
                 startActivity(intent.addFlags(android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT).putExtra("run", false))
@@ -165,7 +168,7 @@ class SelfTestActivity : Activity() {
     private fun core(): Pair<Mark, String> = Mark.PASS to Core.nativeVersion()
 
     private fun accessibility(): Pair<Mark, String> =
-        if (PhoneUseAccessibilityService.instance != null) Mark.PASS to "The accessibility service is on."
+        if (PhoneUseAccessibilityService.instance != null) Mark.PASS to "On · it can read and tap"
         else Mark.FAIL to "Turn on Parachute in Settings → Accessibility."
 
     /** One second of the microphone: it must open, and real microphones are never perfectly silent. */
@@ -186,8 +189,8 @@ class SelfTestActivity : Activity() {
         return when {
             frames == 0 -> Mark.FAIL to "The microphone gave no audio. Another app may be using it."
             peak == 0 -> Mark.WARN to "Opened, but the signal is pure silence (normal on an emulator without a microphone)."
-            peak < 40 -> Mark.PASS to "Opened; the room is very quiet (peak $peak of 32768)."
-            else -> Mark.PASS to "Opened and hears sound (peak ${peak * 100 / 32768}% of full scale)."
+            peak < 40 -> Mark.PASS to "Delivers audio · the room is very quiet"
+            else -> Mark.PASS to "Delivers audio · peak ${peak * 100 / 32768} %"
         }
     }
 
@@ -199,7 +202,7 @@ class SelfTestActivity : Activity() {
         Speaker.say(this, "Parachute self test.", AppSettings()) { at = it; started.countDown() }
         if (!started.await(8, TimeUnit.SECONDS)) return Mark.FAIL to "No speech engine answered. Install or enable a text-to-speech engine."
         Thread.sleep(1_800)
-        return Mark.PASS to "Speech started after ${at - asked} ms."
+        return Mark.PASS to "Speech started after ${at - asked} ms"
     }
 
     /** The phone's own recognizer: passes when it returns words. */
@@ -221,7 +224,7 @@ class SelfTestActivity : Activity() {
                     else -> Unit
                 }
             }, { text, timing ->
-                result = Mark.PASS to "Heard “$text” (${timing.engine})."
+                result = Mark.PASS to "Heard “$text”"
                 done.countDown()
             }).also { it.start(AppSettings(), audio) }
         }
@@ -237,13 +240,13 @@ class SelfTestActivity : Activity() {
         val reply = JSONObject(Core.nativeRun(AndroidHost.shared, JSONObject().put("op", "tree").put("limit", 300).toString()))
         if (!reply.optBoolean("ok")) return Mark.FAIL to "Could not read the screen: ${why(reply)}"
         val lines = reply.optString("view").lines().count { it.isNotBlank() }
-        return if (lines > 1) Mark.PASS to "Read $lines lines of this screen in ${SystemClock.uptimeMillis() - t0} ms."
+        return if (lines > 1) Mark.PASS to "$lines lines of this screen in ${SystemClock.uptimeMillis() - t0} ms"
         else Mark.WARN to "The screen read came back empty."
     }
 
     /** Not required, so never a failure: says how Parachute can be opened from outside the app. */
     private fun waysIn(): Pair<Mark, String> =
-        if (dev.parachute.android.assist.AssistService.held(this)) Mark.PASS to "Parachute is the phone's digital assistant: hold power or swipe from a corner."
+        if (dev.parachute.android.assist.AssistService.held(this)) Mark.PASS to "Assistant gesture" + (if (getSharedPreferences("app", MODE_PRIVATE).getBoolean("tile_added", false)) ", tile" else "") + " and app button"
         else Mark.WARN to "Another app is the digital assistant. Use the tile or the app, or choose Parachute in Settings."
 
     /** A fixed program through the core's "do" request: no model decides anything. */
@@ -255,7 +258,7 @@ class SelfTestActivity : Activity() {
         val t1 = SystemClock.uptimeMillis()
         val home = PillDemo.doProgram(PillDemo.GO_HOME)
         if (!home.optBoolean("ok")) return Mark.FAIL to "Settings opened, but going Home failed: ${why(home)}"
-        return Mark.PASS to "Opened Settings in ${t1 - t0} ms and went Home in ${SystemClock.uptimeMillis() - t1} ms."
+        return Mark.PASS to "Opened Settings in ${t1 - t0} ms, went Home in ${SystemClock.uptimeMillis() - t1} ms"
     }
 
     private fun why(reply: JSONObject): String =

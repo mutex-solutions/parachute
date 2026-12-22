@@ -51,18 +51,20 @@ class OnboardingActivity : Activity() {
         api = store.load().api
         modelOpen = savedInstanceState?.getBoolean("model") ?: (intent.getIntExtra("step", -1) == 3)
         val root = Kit.screen(this, null, back = store.welcomed)
-        root.addView(hero(), Kit.lp(Kit.MATCH, dp(this, 240)))
-        root.addView(Kit.label(this, "NEEDED"), Kit.lp(top = dp(this, 20), start = dp(this, 12), bottom = dp(this, 8)))
-        steps = Kit.card(this, padDp = 8)
+        root.addView(hero(), Kit.lp(Kit.MATCH, dp(this, 120)))
+        root.addView(Kit.display(this, "Set up Parachute"), Kit.lp(top = dp(this, 20), start = dp(this, 4)))
+        root.addView(Kit.soft(this, "Three things it needs. Then just talk."), Kit.lp(top = dp(this, 2), start = dp(this, 4)))
+        root.addView(Kit.label(this, "Needed"), Kit.lp(top = dp(this, 20), start = dp(this, 8), bottom = dp(this, 8)))
+        steps = Kit.column(this)
         root.addView(steps)
-        root.addView(Kit.label(this, "SHORTCUTS  ·  OPTIONAL"), Kit.lp(top = dp(this, 20), start = dp(this, 12), bottom = dp(this, 8)))
-        extras = Kit.card(this, padDp = 8)
+        root.addView(Kit.label(this, "Shortcuts · optional"), Kit.lp(top = dp(this, 12), start = dp(this, 8), bottom = dp(this, 8)))
+        extras = Kit.column(this)
         root.addView(extras)
         demo = Kit.filledButton(this, "Try the demo · no AI") { store.welcomed = true; PillDemo.play(this) }
         root.addView(Kit.row(this) {
             addView(Kit.tonalButton(context, "Run self-test") { finishFlow(SelfTestActivity::class.java) }, Kit.lp(0, Kit.WRAP, 1f, end = dp(context, 6)))
             addView(demo, Kit.lp(0, Kit.WRAP, 1f, start = dp(context, 6)))
-        }, Kit.lp(top = dp(this, 24)))
+        }, Kit.lp(top = dp(this, 16)))
         tryIt = Kit.textButton(this, "Later") { finishFlow(talk = ready()) }
         root.addView(tryIt, Kit.lp(top = dp(this, 4)))
         Kit.enter(root)
@@ -104,41 +106,37 @@ class OnboardingActivity : Activity() {
     private fun modelOk() = store.load().ready
     private fun ready() = micOk() && accessOk() && modelOk()
 
-    /** The brand moment: live smoke, the canopy, and what this screen is for. */
+    /** The brand moment: a card of live Drift with the canopy in its calm middle. */
     private fun hero(): View = FrameLayout(this).apply {
-        background = Kit.round(Kit.col(context, R.color.surface), dp(context, 32).toFloat())
+        background = Kit.round(Kit.col(context, R.color.surface), dp(context, 28).toFloat())
         clipToOutline = true
         addView(Aurora(context).apply { intensity = 1f; speed = 0.4f }, FrameLayout.LayoutParams(Kit.MATCH, Kit.MATCH))
-        addView(View(context).apply { setBackgroundColor(Kit.alpha(Kit.col(context, R.color.surface), 0.18f)) }, FrameLayout.LayoutParams(Kit.MATCH, Kit.MATCH))
-        addView(Kit.column(context) {
-            addView(Kit.badge(context, R.drawable.ic_parachute, 56, R.color.on_surface, R.color.bg))
-            addView(Kit.text(context, "Set up Parachute", 26f), Kit.lp(top = dp(context, 18)))
-            addView(Kit.text(context, "Three things it needs. Then just talk.", 15f, R.color.on_surface), Kit.lp(top = dp(context, 4)))
-        }, FrameLayout.LayoutParams(Kit.MATCH, Kit.WRAP, Gravity.BOTTOM).apply { setMargins(dp(context, 24), 0, dp(context, 24), dp(context, 24)) })
+        addView(Kit.icon(context, R.drawable.ic_parachute, R.color.on_surface, 48), FrameLayout.LayoutParams(dp(context, 48), dp(context, 48), Gravity.CENTER))
     }
 
-    /** One step: icon, title, one sentence, and a button that becomes "Done ✓". */
+    /** One step, a card of its own: round icon, title, one sentence, and a button that becomes "Done". */
     private fun step(icon: Int, title: String, sentence: String, done: Boolean, action: String, optional: Boolean = false, onClick: () -> Unit) {
         (if (optional) extras else steps).addView(Kit.row(this) {
-            minimumHeight = dp(context, 76)
-            setPadding(dp(context, 12), dp(context, 12), dp(context, 12), dp(context, 12))
+            minimumHeight = dp(context, 68)
+            background = Kit.round(Kit.col(context, R.color.surface), dp(context, 20).toFloat())
+            setPadding(dp(context, 14), dp(context, 12), dp(context, 12), dp(context, 12))
             addView(Kit.badge(context, icon))
             addView(Kit.column(context) {
-                addView(Kit.text(context, title, 15f, medium = true))
-                addView(Kit.text(context, sentence, 13f, R.color.on_surface_variant), Kit.lp(top = dp(context, 2)))
+                addView(Kit.text(context, title, 16f))
+                addView(Kit.soft(context, sentence), Kit.lp(top = dp(context, 1)))
             }, Kit.lp(0, Kit.WRAP, 1f, start = dp(context, 14), end = dp(context, 10)))
             if (done) {
-                addView(Kit.text(context, "Done ✓", 14f, R.color.ok, medium = true).apply {
+                addView(Kit.text(context, "Done", 14f, R.color.ok, medium = true).apply {
                     gravity = Gravity.CENTER
                     minHeight = dp(context, 40)
-                    setPadding(dp(context, 12), 0, dp(context, 12), 0)
-                    background = Kit.round(Kit.alpha(Kit.col(context, R.color.ok), 0.12f), dp(context, 20).toFloat())
+                    setPadding(dp(context, 14), 0, dp(context, 14), 0)
+                    background = Kit.pressable(context, 0, 20)
                     setOnClickListener { onClick() }
                 })
             } else {
                 addView(Kit.smallButton(context, action, onClick))
             }
-        })
+        }, Kit.lp(bottom = dp(this, 8)))
     }
 
     private fun show() {
@@ -146,30 +144,30 @@ class OnboardingActivity : Activity() {
         if (modelOpen && fields.size == 3) saveModel()
         steps.removeAllViews()
         extras.removeAllViews()
-        step(R.drawable.ic_mic, "Microphone", "So you can talk to it. It listens only while the pill is open.", micOk(), "Allow") {
+        step(R.drawable.ic_l_mic, "Microphone", "So it can hear you, only while the pill is open", micOk(), "Allow") {
             if (!micOk()) requestPermissions(listOfNotNull(Manifest.permission.RECORD_AUDIO, if (Build.VERSION.SDK_INT >= 33) Manifest.permission.POST_NOTIFICATIONS else null).toTypedArray(), 1)
         }
-        step(R.drawable.ic_accessibility, "Accessibility", "So it can tap and read the screen, only for a task you asked for.", accessOk(), "Turn on") {
+        step(R.drawable.ic_l_access, "Accessibility", "So it can read and tap the screen", accessOk(), "Allow") {
             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
         }
         if (!accessOk()) steps.addView(Kit.text(this, "In the list, open “Parachute” and turn it on. If the switch is greyed out (the app was installed from a file): App info → ⋮ → Allow restricted settings.", 12.5f, R.color.on_surface_variant), Kit.lp(start = dp(this, 66), end = dp(this, 16), bottom = dp(this, 8)))
-        step(R.drawable.ic_key, "Model and key", "Your own model, called straight from this phone.", modelOk(), if (modelOpen) "Close" else "Set up") {
+        step(R.drawable.ic_l_model, "Model", "Your own key, called straight from this phone", modelOk(), if (modelOpen) "Close" else "Add") {
             if (modelOpen) saveModel()
             modelOpen = !modelOpen
             show()
         }
         if (modelOpen) modelForm()
-        step(R.drawable.ic_assistant, "Digital assistant", "Hold the power button, or swipe from a bottom corner, to open it anywhere.", AssistService.held(this), "Choose", optional = true) {
+        step(R.drawable.ic_l_assist, "Default assistant", "Hold the power button to talk", AssistService.held(this), "Set", optional = true) {
             startActivity(AssistService.settingsIntent())
         }
-        if (Build.VERSION.SDK_INT >= 33) step(R.drawable.ic_parachute_small, "Quick Settings tile", "One tap in the shade opens or closes Parachute.", tileAdded, "Add", optional = true) { addTile() }
+        if (Build.VERSION.SDK_INT >= 33) step(R.drawable.ic_l_toggle, "Quick Settings tile", "One tap in the shade to talk or stop", tileAdded, "Add", optional = true) { addTile() }
         Kit.enable(demo, accessOk())
         tryIt.text = if (ready()) "Start talking" else "Later"
     }
 
     private fun modelForm() {
         val s = store.load()
-        val form = Kit.column(this) { setPadding(dp(context, 12), 0, dp(context, 12), dp(context, 12)) }
+        val form = Kit.column(this) { background = Kit.round(Kit.col(context, R.color.surface), dp(context, 20).toFloat()); setPadding(dp(context, 16), dp(context, 6), dp(context, 16), dp(context, 16)) }
         form.addView(Kit.segmented(this, listOf("anthropic" to "Anthropic", "openai" to "OpenAI-compatible"), api) { api = it })
         val key = Kit.field(form, "API key", s.key, "required", secret = true, helper = "Stored encrypted on this phone (Android Keystore).")
         val model = Kit.field(form, "Model", s.model, "model id")
@@ -180,7 +178,7 @@ class OnboardingActivity : Activity() {
             addView(Kit.tonalButton(context, "Test", R.drawable.ic_play) { testModel() })
             addView(Kit.textButton(context, "Save") { saveModel(); modelOpen = false; show() })
         }, Kit.lp(top = dp(this, 6)))
-        steps.addView(form)
+        steps.addView(form, Kit.lp(bottom = dp(this, 8)))
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {

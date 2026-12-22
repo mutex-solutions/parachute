@@ -59,21 +59,24 @@ class AssistantService : Service(), TaskRunner.Listener {
 
     private val actions = UiBus.ActionListener { onAction(it) }
 
-    /** The notification says what the pill says. */
+    /** The notification mirrors the pill: headline = what happens now, second line = the task and its step. */
     private val states = UiBus.StateListener { state ->
-        val title = when (state) {
-            is UiState.Listening -> "Listening"
-            is UiState.Heard -> "On it"
-            is UiState.Plan -> "Waiting for your answer"
-            is UiState.Approval -> "Waiting for your answer"
-            is UiState.Working -> "Working: ${state.title}".take(60)
-            is UiState.Done -> if (state.ok) "Done" else "Not done"
-            is UiState.Error -> "Something is missing"
-            else -> "Ready"
+        val mic = "The microphone is on until you close Parachute"
+        val (title, text) = when (state) {
+            is UiState.Listening -> "Listening" to mic
+            is UiState.Heard -> "On it" to state.text
+            is UiState.Plan -> "Here's the plan" to "${state.summary} · Waiting for your answer"
+            is UiState.Approval -> state.action to "Waiting for your answer"
+            is UiState.Working -> state.step.ifBlank { "Working" } to (state.title + if (state.stepsDone > 0) " · step ${state.stepsDone + 1}" else "")
+            is UiState.Done -> (if (state.ok) "Done" else "Not done") to state.result
+            is UiState.Error -> "Something is missing" to state.message
+            else -> "Listening" to mic
         }
-        if (title != shownTitle && live === this && state !is UiState.Hidden && state !is UiState.ActingAt) {
-            shownTitle = title
-            runCatching { getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification(this, title, TaskRunner.running)) }
+        val approval = (state as? UiState.Approval)?.id
+        val key = "$title\n$text"
+        if (key != shownTitle && live === this && state !is UiState.Hidden && state !is UiState.ActingAt) {
+            shownTitle = key
+            runCatching { getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification(this, title.take(60), text.take(120), TaskRunner.running, approval)) }
             ParachuteTile.refresh(this)
         }
     }
@@ -97,6 +100,7 @@ class AssistantService : Service(), TaskRunner.Listener {
         when (intent?.action) {
             ACTION_CLOSE -> { dismiss(); return START_NOT_STICKY }
             ACTION_STOP -> { TaskRunner.stop(); return START_NOT_STICKY }
+            ACTION_DENY -> { UiBus.act(UiAction.Answer(intent.getLongExtra("id", 0), false)); return START_NOT_STICKY }
             ACTION_TASK -> {
                 open(listen = false)
                 intent.getStringExtra(EXTRA_TEXT)?.let { startTask(it, null) }
@@ -133,7 +137,7 @@ class AssistantService : Service(), TaskRunner.Listener {
                 granted() -> ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
                 else -> ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
             }
-            startForeground(NOTIFICATION_ID, notification(this, shownTitle.ifEmpty { "Ready" }, TaskRunner.running), type)
+            startForeground(NOTIFICATION_ID, notification(this, "Listening", "The microphone is on until you close Parachute", TaskRunner.running, null), type)
         } catch (e: Exception) {
             Log.w(TAG, "foreground refused: ${e.javaClass.simpleName}")
         }
@@ -360,6 +364,8 @@ class AssistantService : Service(), TaskRunner.Listener {
         const val ACTION_OPEN = "dev.parachute.android.assist.OPEN"
         const val ACTION_CLOSE = "dev.parachute.android.assist.CLOSE"
         const val ACTION_STOP = "dev.parachute.android.assist.STOP"
+        /** Refuses the open question (the "id" extra is the approval's id). */
+        const val ACTION_DENY = "dev.parachute.android.assist.DENY"
         const val ACTION_TASK = "dev.parachute.android.assist.TASK"
         const val EXTRA_SOURCE = "source"
         const val EXTRA_TEXT = "text"
@@ -422,18 +428,24 @@ class AssistantService : Service(), TaskRunner.Listener {
             },
         )
 
-        /** Quiet and ongoing: the state as its title, opens the app on tap; actions Stop (while working), Open and Close. */
-        private fun notification(c: Context, title: String, working: Boolean): Notification {
+        /**
+         * Quiet and ongoing; a tap opens the app. Actions follow the state: working = Stop, Show; a question =
+         * Show, Don't do it; otherwise Close, Show.
+         */
+        private fun notification(c: Context, title: String, text: String, working: Boolean, approval: Long?): Notification {
             val open = PendingIntent.getActivity(c, 10, Intent(c, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
-            fun service(code: Int, action: String) = PendingIntent.getService(
-                c, code, Intent(c, AssistantService::class.java).setAction(action), PendingIntent.FLAG_IMMUTABLE,
+            fun service(code: Int, action: String, id: Long = 0) = PendingIntent.getService(
+                c, code, Intent(c, AssistantService::class.java).setAction(action).putExtra("id", id), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
             )
             val b = Notification.Builder(c, CHANNEL).setSmallIcon(R.drawable.ic_parachute_small)
-                .setContentTitle(title).setContentText("Parachute is open. Close it to turn the microphone off.")
+                .setContentTitle(title).setContentText(text)
                 .setOngoing(true).setOnlyAlertOnce(true).setContentIntent(open)
-            if (working) b.addAction(Notification.Action.Builder(null, "Stop", service(12, ACTION_STOP)).build())
-            b.addAction(Notification.Action.Builder(null, "Open", open).build())
-            b.addAction(Notification.Action.Builder(null, "Close", service(11, ACTION_CLOSE)).build())
+            fun action(label: String, intent: PendingIntent) = b.addAction(Notification.Action.Builder(null, label, intent).build())
+            when {
+                approval != null -> { action("Show", open); action("Don't do it", service(13, ACTION_DENY, approval)) }
+                working -> { action("Stop", service(12, ACTION_STOP)); action("Show", open) }
+                else -> { action("Close", service(11, ACTION_CLOSE)); action("Show", open) }
+            }
             return b.build()
         }
     }

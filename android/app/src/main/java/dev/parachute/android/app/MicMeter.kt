@@ -21,7 +21,8 @@ class MicMeter(context: Context) : View(context) {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val d = resources.displayMetrics.density
     private val track = context.getColor(R.color.surface_high)
-    private val fill = context.getColor(R.color.primary)
+    private val ok = context.getColor(R.color.ok)
+    private val warn = context.getColor(R.color.warn)
     private val ink = context.getColor(R.color.on_surface_variant)
     @Volatile private var running = false
     @Volatile private var level = 0f
@@ -80,12 +81,17 @@ class MicMeter(context: Context) : View(context) {
         val w = width.toFloat()
         val barH = 10 * d
         shown += (level - shown) * 0.35f
-        paint.color = track
-        canvas.drawRoundRect(0f, 0f, w, barH, barH / 2, barH / 2, paint)
-        paint.color = fill
-        if (shown > 0.01f) canvas.drawRoundRect(0f, 0f, maxOf(barH, w * shown), barH, barH / 2, barH / 2, paint)
+        // 24 segments, green turning amber at the loud end: a meter, visibly not a slider.
+        val gap = 3 * d
+        val seg = (w - gap * 23) / 24
+        val lit = (shown * 24 + 0.5f).toInt()
+        for (i in 0 until 24) {
+            paint.color = if (i >= lit) track else if (i < 18) ok else warn
+            val x = i * (seg + gap)
+            canvas.drawRoundRect(x, 0f, x + seg, barH, 2 * d, 2 * d, paint)
+        }
         paint.color = ink
-        paint.textSize = 13 * resources.displayMetrics.scaledDensity
+        paint.textSize = 14 * resources.displayMetrics.scaledDensity
         canvas.drawText(note, 0f, barH + 22 * d, paint)
         if (running || shown > 0.01f) postInvalidateOnAnimation()
     }

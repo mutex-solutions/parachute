@@ -65,12 +65,16 @@ object Kit {
         setLineSpacing(0f, 1.12f)
     }
 
-    /** The large screen title: 26 sp regular (spec §6.3). */
-    fun display(c: Context, s: CharSequence) = text(c, s, 26f)
+    /** The large screen title: 28 sp regular (spec §6.3). */
+    fun display(c: Context, s: CharSequence) = text(c, s, 28f)
     fun headline(c: Context, s: CharSequence) = text(c, s, 22f)
     fun title(c: Context, s: CharSequence) = text(c, s, 16f, medium = true)
     fun body(c: Context, s: CharSequence) = text(c, s, 14f, R.color.on_surface_variant)
-    fun label(c: Context, s: CharSequence) = text(c, s, 12f, R.color.primary, medium = true).apply { letterSpacing = 0.04f }
+    /** A section label: 13 sp medium in the accent, sentence case. */
+    fun label(c: Context, s: CharSequence) = text(c, s, 13f, R.color.primary, medium = true)
+
+    /** Supporting text: 14 sp in on_surface at 86 %. */
+    fun soft(c: Context, s: CharSequence, sizeSp: Float = 14f) = text(c, s, sizeSp).apply { setTextColor(alpha(col(c, R.color.on_surface), 0.86f)) }
 
     // ---- containers --------------------------------------------------------------------------------------------
 
@@ -137,71 +141,116 @@ object Kit {
     fun filledButton(c: Context, s: String, icon: Int? = null, onClick: () -> Unit) =
         button(c, s, col(c, R.color.on_surface), col(c, R.color.bg), icon, onClick)
 
-    /** A compact button for the end of a row. */
+    /** A compact pill for the end of a row, in on_surface like the primary button. */
     fun smallButton(c: Context, s: String, onClick: () -> Unit) =
-        button(c, s, col(c, R.color.primary_container), col(c, R.color.on_primary_container), null, onClick).apply {
-            minHeight = dp(c, 40)
+        button(c, s, col(c, R.color.on_surface), col(c, R.color.bg), null, onClick).apply {
+            minHeight = dp(c, 36)
             textSize = 14f
-            setPadding(dp(c, 18), 0, dp(c, 18), 0)
-            background = pressable(c, col(c, R.color.primary_container), 20, col(c, R.color.on_primary_container))
+            setPadding(dp(c, 16), 0, dp(c, 16), 0)
+            background = pressable(c, col(c, R.color.on_surface), 18, col(c, R.color.bg))
         }
 
     fun tonalButton(c: Context, s: String, icon: Int? = null, onClick: () -> Unit) =
-        button(c, s, col(c, R.color.primary_container), col(c, R.color.on_primary_container), icon, onClick)
+        button(c, s, col(c, R.color.surface_high), col(c, R.color.on_surface), icon, onClick)
 
     fun textButton(c: Context, s: String, onClick: () -> Unit) = button(c, s, 0, col(c, R.color.primary), null, onClick)
 
     /** Greys a button out without changing its size. */
     fun enable(v: View, on: Boolean) { v.isEnabled = on; v.alpha = if (on) 1f else 0.38f }
 
-    /** A labelled text field on a filled well. */
+    /** A Material outlined text field: the label sits inside the outline, above the value. */
     fun field(parent: LinearLayout, labelText: String, value: String, hint: String, secret: Boolean = false, helper: String? = null): EditText {
         val c = parent.context
-        parent.addView(text(c, labelText, 13f, R.color.on_surface_variant, medium = true), lp(top = dp(c, 14)))
         val e = EditText(c).apply {
             setText(value)
             this.hint = hint
             isSingleLine = true
-            textSize = 15f
+            textSize = 16f
             setTextColor(col(c, R.color.on_surface))
-            setHintTextColor(alpha(col(c, R.color.on_surface_variant), 0.6f))
+            setHintTextColor(alpha(col(c, R.color.on_surface), 0.45f))
             inputType = if (secret) InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
             else InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
             typeface = Typeface.DEFAULT // A password field would otherwise show its hint in monospace.
-            background = round(col(c, R.color.surface_high), dp(c, 14).toFloat())
-            setPadding(dp(c, 16), dp(c, 14), dp(c, 16), dp(c, 14))
+            background = null
+            setPadding(0, dp(c, 2), 0, 0)
         }
-        parent.addView(e, lp(top = dp(c, 6)))
-        if (helper != null) parent.addView(text(c, helper, 12f, R.color.on_surface_variant), lp(top = dp(c, 4), start = dp(c, 4)))
+        val label = text(c, labelText, 12f, R.color.primary)
+        val box = column(c) {
+            setPadding(dp(c, 16), dp(c, 8), dp(c, 16), dp(c, 8))
+            minimumHeight = dp(c, 56)
+            addView(label)
+            addView(e)
+            setOnClickListener { e.requestFocus() }
+        }
+        fun outline(focused: Boolean) {
+            box.background = round(0, dp(c, 8).toFloat(), dp(c, if (focused) 2 else 1), col(c, if (focused) R.color.primary else R.color.outline))
+        }
+        outline(false)
+        e.setOnFocusChangeListener { _, f -> outline(f) }
+        parent.addView(box, lp(top = dp(c, 10)))
+        if (helper != null) parent.addView(soft(c, helper, 12f), lp(top = dp(c, 4), start = dp(c, 16), end = dp(c, 16)))
         return e
     }
 
-    /** Title, an optional line under it, and a switch. The whole row toggles. */
-    fun switchRow(c: Context, titleText: String, sub: String?, checked: Boolean, onChange: (Boolean) -> Unit): LinearLayout {
-        val sw = Toggle(c).apply { isChecked = checked; this.onChange = onChange }
-        return row(c) {
-            minimumHeight = dp(c, 64)
-            setPadding(0, dp(c, 8), 0, dp(c, 8))
-            addView(column(c) {
-                addView(text(c, titleText, 15f, medium = true))
-                if (sub != null) addView(text(c, sub, 13f, R.color.on_surface_variant), lp(top = dp(c, 2)))
-            }, lp(0, WRAP, 1f, end = dp(c, 12)))
-            addView(sw)
-            setOnClickListener { sw.performClick() }
-        }
+    /**
+     * A group of rows: one rounded card whose rows are split by a hairline of the background (spec §6.3).
+     * Add rows made by [line], [navRow], [switchRow] or [pad].
+     */
+    fun group(c: Context, block: LinearLayout.() -> Unit = {}) = column(c) {
+        background = round(col(c, R.color.bg), dp(c, 24).toFloat())
+        clipToOutline = true
+        showDividers = LinearLayout.SHOW_DIVIDER_MIDDLE
+        dividerDrawable = GradientDrawable().apply { setSize(1, dp(c, 2)); setColor(0) }
+        block()
     }
 
-    /** A row of choices where one is picked (Material's segmented button). */
+    /** Free content as one row of a [group]. */
+    fun pad(c: Context, block: LinearLayout.() -> Unit) = column(c) {
+        setBackgroundColor(col(c, R.color.surface))
+        setPadding(dp(c, 16), dp(c, 14), dp(c, 16), dp(c, 16))
+        block()
+    }
+
+    /**
+     * One row of a [group], at least 64 dp: a 24 dp line icon in the accent, a 16 sp title, a 14 sp line under it
+     * and something at the right end (a switch, a button, a mark).
+     */
+    fun line(c: Context, icon: Int?, titleText: CharSequence, sub: CharSequence? = null, trailing: View? = null, iconTint: Int = R.color.primary, onClick: (() -> Unit)? = null) = row(c) {
+        minimumHeight = dp(c, 64)
+        setPadding(dp(c, 16), dp(c, 11), dp(c, 16), dp(c, 11))
+        background = if (onClick != null) RippleDrawable(ColorStateList.valueOf(alpha(col(c, R.color.on_surface), 0.12f)), android.graphics.drawable.ColorDrawable(col(c, R.color.surface)), null)
+        else android.graphics.drawable.ColorDrawable(col(c, R.color.surface))
+        if (icon != null) addView(icon(c, icon, iconTint), lp(dp(c, 24), dp(c, 24), end = dp(c, 16), start = dp(c, 4)))
+        addView(column(c) {
+            addView(text(c, titleText, 16f).apply { tag = "title" })
+            if (sub != null) addView(soft(c, sub).apply { tag = "sub" }, lp(top = dp(c, 1)))
+        }, lp(0, WRAP, 1f, end = dp(c, if (trailing != null) 12 else 0)))
+        if (trailing != null) addView(trailing)
+        if (onClick != null) setOnClickListener { onClick() }
+    }
+
+    /** Title, an optional line under it, and a switch. The whole row toggles. */
+    fun switchRow(c: Context, titleText: String, sub: String?, checked: Boolean, icon: Int? = null, onChange: (Boolean) -> Unit): LinearLayout {
+        val sw = Toggle(c).apply { isChecked = checked; this.onChange = onChange }
+        return line(c, icon, titleText, sub, sw) { sw.performClick() }
+    }
+
+    /** A row that leads somewhere. */
+    fun navRow(c: Context, drawable: Int, titleText: String, sub: String, onClick: () -> Unit) = line(c, drawable, titleText, sub, onClick = onClick)
+
+    /** A row of choices where one is picked (Material's outlined segmented button). */
     fun segmented(c: Context, options: List<Pair<String, String>>, selected: String, onSelect: (String) -> Unit): LinearLayout {
         val cells = ArrayList<Pair<String, TextView>>()
         fun paint(now: String) = cells.forEach { (id, v) ->
             val on = id == now
-            v.background = pressable(c, if (on) col(c, R.color.primary_container) else 0, 20)
-            v.setTextColor(col(c, if (on) R.color.on_primary_container else R.color.on_surface_variant))
+            v.setBackgroundColor(if (on) col(c, R.color.primary_container) else 0)
+            v.setTextColor(col(c, if (on) R.color.on_primary_container else R.color.on_surface))
         }
         return row(c) {
-            background = round(col(c, R.color.surface_high), dp(c, 24).toFloat())
-            setPadding(dp(c, 4), dp(c, 4), dp(c, 4), dp(c, 4))
+            background = round(0, dp(c, 20).toFloat(), dp(c, 1), col(c, R.color.outline))
+            clipToOutline = true
+            showDividers = LinearLayout.SHOW_DIVIDER_MIDDLE
+            dividerDrawable = GradientDrawable().apply { setSize(dp(c, 1), 1); setColor(col(c, R.color.outline)) }
             for ((id, name) in options) {
                 val v = text(c, name, 14f, medium = true).apply {
                     gravity = Gravity.CENTER
@@ -222,22 +271,8 @@ object Kit {
         addView(ImageView(c).apply {
             setImageResource(drawable)
             imageTintList = ColorStateList.valueOf(col(c, fgId))
-        }, FrameLayout.LayoutParams(dp(c, sizeDp * 0.5f), dp(c, sizeDp * 0.5f), Gravity.CENTER))
+        }, FrameLayout.LayoutParams(dp(c, sizeDp * 0.55f), dp(c, sizeDp * 0.55f), Gravity.CENTER))
         layoutParams = LinearLayout.LayoutParams(dp(c, sizeDp), dp(c, sizeDp))
-    }
-
-    /** A row that leads somewhere: icon, title, a line under it, chevron. */
-    fun navRow(c: Context, drawable: Int, titleText: String, sub: String, onClick: () -> Unit) = row(c) {
-        minimumHeight = dp(c, 72)
-        setPadding(dp(c, 16), dp(c, 12), dp(c, 12), dp(c, 12))
-        background = pressable(c, 0, 20)
-        addView(badge(c, drawable))
-        addView(column(c) {
-            addView(text(c, titleText, 15f, medium = true))
-            addView(text(c, sub, 13f, R.color.on_surface_variant), lp(top = dp(c, 2)))
-        }, lp(0, WRAP, 1f, start = dp(c, 16), end = dp(c, 8)))
-        addView(icon(c, R.drawable.ic_chevron, R.color.on_surface_variant))
-        setOnClickListener { onClick() }
     }
 
     // ---- screens -----------------------------------------------------------------------------------------------
@@ -250,7 +285,7 @@ object Kit {
         a.window.setDecorFitsSystemWindows(false)
         val content = column(a) { setPadding(dp(a, 16), 0, dp(a, 16), dp(a, 24)) }
         val bar = row(a) {
-            minimumHeight = dp(a, 64)
+            minimumHeight = dp(a, 56)
             setPadding(dp(a, 4), 0, dp(a, 4), 0)
             if (back) addView(iconButton(a, R.drawable.ic_back, "Back") { a.finishAfterTransition() })
             leading?.invoke(this)

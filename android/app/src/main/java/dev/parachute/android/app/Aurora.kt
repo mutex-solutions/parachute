@@ -18,6 +18,10 @@ import kotlin.math.sin
  */
 class Aurora(context: Context) : View(context) {
     private val colors = smoke(context)
+    private val base = context.getColor(R.color.surface)
+    /** Drift, the brand's smoke, as a shader (Android 13+); older phones draw the blobs below. */
+    private val drift: android.graphics.RuntimeShader? =
+        if (android.os.Build.VERSION.SDK_INT >= 33) runCatching { android.graphics.RuntimeShader(DRIFT) }.getOrNull() else null
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val still = Kit.reduceMotion(context)
     private var phase = 7.0
@@ -48,6 +52,21 @@ class Aurora(context: Context) : View(context) {
         last = now
         shown += (level - shown) * (1 - Math.exp(-dt / 0.15).toFloat())
         if (!still) phase += dt * (speed + 1.8f * shown) * 2.2
+        if (drift != null && android.os.Build.VERSION.SDK_INT >= 33) {
+            drift.setFloatUniform("uSize", w, h)
+            drift.setFloatUniform("uTime", phase.toFloat())
+            drift.setFloatUniform("uLevel", shown)
+            drift.setFloatUniform("uIntensity", intensity)
+            drift.setColorUniform("uBase", base)
+            drift.setColorUniform("uA", colors[0])
+            drift.setColorUniform("uB", colors[1])
+            drift.setColorUniform("uC", colors[2])
+            drift.setColorUniform("uD", colors[3])
+            paint.shader = drift
+            canvas.drawPaint(paint)
+            if (!still && isShown) postInvalidateDelayed(33)
+            return
+        }
         val radius = maxOf(w, h) * (0.55f + 0.18f * shown)
         for (i in 0..3) {
             val cx = w * (0.5f + 0.42f * sin(phase * wx[i] + ax[i]).toFloat())
@@ -64,6 +83,40 @@ class Aurora(context: Context) : View(context) {
     }
 
     companion object {
+        /**
+         * Drift's "hero" look (LAB/design/spec.md §6.3): slow, folded smoke in the four smoke colours over the
+         * surface colour, calm in the middle where the canopy sits and full at the edges. The microphone level
+         * pulls the plume inward. Written for this app; the pill has its own, richer Drift.
+         */
+        private const val DRIFT = """
+            uniform float2 uSize; uniform float uTime; uniform float uLevel; uniform float uIntensity;
+            layout(color) uniform half4 uBase; layout(color) uniform half4 uA; layout(color) uniform half4 uB;
+            layout(color) uniform half4 uC; layout(color) uniform half4 uD;
+            float hash(float2 p) { p = fract(p * float2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+            float noise(float2 p) {
+                float2 i = floor(p); float2 f = fract(p); f = f * f * (3.0 - 2.0 * f);
+                return mix(mix(hash(i), hash(i + float2(1.0, 0.0)), f.x), mix(hash(i + float2(0.0, 1.0)), hash(i + float2(1.0, 1.0)), f.x), f.y);
+            }
+            float fbm(float2 p) { float v = 0.0; float a = 0.5; for (int i = 0; i < 4; i++) { v += a * noise(p); p = p * 2.03 + float2(17.1, 9.2); a *= 0.5; } return v; }
+            half4 main(float2 xy) {
+                float2 uv = xy / uSize.y;
+                float2 c = float2(uSize.x / uSize.y * 0.5, 0.5);
+                float t = uTime;
+                float2 q = uv * 1.5 + float2(t * 0.05, -t * 0.03);
+                float2 w = float2(fbm(q + float2(0.0, t * 0.07)), fbm(q + float2(5.2, 1.3) - float2(t * 0.06, 0.0)));
+                float n = fbm(q + 1.8 * w);
+                float n2 = fbm(q * 1.3 - 1.5 * w + 3.7);
+                half3 col = mix(uA.rgb, uB.rgb, half(smoothstep(0.3, 0.7, n)));
+                col = mix(col, uC.rgb, half(smoothstep(0.4, 0.75, n2) * 0.75));
+                col = mix(col, uD.rgb, half(smoothstep(0.5, 0.8, w.x) * 0.45));
+                float d = distance(uv, c) / 0.5;
+                float edge = smoothstep(0.1, 1.0 - 0.45 * uLevel, d);
+                float dens = smoothstep(0.3, 0.72, n * 0.6 + n2 * 0.5);
+                float a = clamp(uIntensity * (0.22 + 0.78 * edge) * (0.3 + 0.7 * dens) * (0.9 + 0.4 * uLevel), 0.0, 1.0);
+                return half4(mix(uBase.rgb, col, half(a)), 1.0);
+            }
+        """
+
         /**
          * The four smoke colours: the phone's Material You accents (res colours smoke_a..d), made to read as smoke.
          * Grey or single-hue wallpapers give dull, near-equal accents, so (tokens.md §1.2, the dedupe rule) a colour
