@@ -273,7 +273,12 @@ impl Content {
                     // The headline is what it is doing now; the task comes second.
                     let quiet = now - m.progress_at;
                     c.title = if m.checking {
-                        "Checking the result".into()
+                        if quiet > 8.0 {
+                            "Still checking…"
+                        } else {
+                            "Checking the result"
+                        }
+                        .into()
                     } else if m.step_title.is_empty() {
                         if quiet > 8.0 {
                             "Still thinking…"
@@ -357,15 +362,15 @@ impl Content {
                 let text = first_upper(&m.result);
                 if text.is_empty() {
                     c.title = "Done".into();
+                } else if m.result_ok && is_instruction(&text) && !m.task.is_empty() {
+                    // The agent's last step is not an answer. Say that it is done, and what was.
+                    c.title = "Done".into();
+                    c.detail = shorten(&first_upper(&m.task), 48);
                 } else if text.chars().count() > ONE_LINE {
                     // A long answer is read, not skimmed: give it lines.
                     c.title = if m.result_ok { "Done" } else { "Stopped" }.into();
                     c.body = shorten(&text, 400);
                     c.card = true;
-                } else if m.result_ok && is_instruction(&text) && !m.task.is_empty() {
-                    // The agent's last step is not an answer. Say that it is done, and what was.
-                    c.title = "Done".into();
-                    c.detail = shorten(&first_upper(&m.task), 48);
                 } else {
                     c.title = text;
                 }
