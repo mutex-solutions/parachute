@@ -19,6 +19,7 @@ pub const FIX_ADDRESS: &str = "No model list at this address. Check the address.
 pub const FIX_NETWORK: &str = "No answer from this address. Check the address and your connection.";
 pub const FIX_SCHEME: &str = "Start the address with https:// (or http:// on your own network).";
 pub const OTHER_KEY: &str = "Paste the key for this provider. To use the key above, press Save and test.";
+pub const LEAVE_ADDRESS: &str = "Press Enter when the address is complete";
 pub const NEED_KEY: &str = "Enter your key to see the models";
 pub const NEED_ADDRESS: &str = "Enter the address to see the models";
 

@@ -127,7 +127,7 @@ object SetupCheck {
                 for ((k, v) in headers) setRequestProperty(k, v)
             }
             val code = c.responseCode
-            code to (if (code in 200..299) c.inputStream.bufferedReader().readText() else "")
+            code to ((if (code in 200..299) c.inputStream else c.errorStream)?.bufferedReader()?.readText() ?: "")
         } catch (e: OwnNetwork.PublicHttp) {
             PUBLIC_HTTP to ""
         } catch (e: Exception) {
@@ -181,15 +181,23 @@ object SetupCheck {
         else Result(false, "This phone has no voice installed. Install a text-to-speech engine or pick another option.")
     }
 
-    /** TypeSafe Jev has no free call to test a key with, so this claims no more than that it is saved. */
-    fun jev(s: AppSettings): Result =
-        if (s.jevKey.isBlank()) Result(null, "Not set · Parachute works without it") else Result(null, "Saved")
+    /** TypeSafe Jev: one tiny question through the Rust core, the same call a task makes. */
+    fun jev(s: AppSettings): Result {
+        if (s.jevKey.isBlank()) return Result(null, "Not set · Parachute works without it")
+        val request = JSONObject().put("op", "test_jev").put("key", s.jevKey)
+        val reply = runCatching { JSONObject(Core.nativeRun(AndroidHost.shared, request.toString())) }.getOrNull() ?: return Result(false, Problems.engine.line)
+        if (reply.optBoolean("ok")) return Result(true, "Works · Jev answered in ${reply.optLong("ms")} ms")
+        val error = reply.optString("error")
+        return Result(false, if ("401" in error || "403" in error) FIX_KEY else "No answer from TypeSafe. Check your connection.")
+    }
 
     private fun eleven(key: String): Result {
         if (key.isBlank()) return Result(false, FIX_NO_KEY)
-        return when (get("https://api.elevenlabs.io/v1/user", mapOf("xi-api-key" to key)).first) {
-            in 200..299 -> Result(true, "Works · ElevenLabs accepted the key")
-            0 -> Result(false, "No answer from ElevenLabs. Check your connection.")
+        val (status, body) = get("https://api.elevenlabs.io/v1/user", mapOf("xi-api-key" to key))
+        return when {
+            // A key limited to speech may not read the account, but it is a real key.
+            status in 200..299 || "missing_permissions" in body -> Result(true, "Works · ElevenLabs accepted the key")
+            status == 0 -> Result(false, "No answer from ElevenLabs. Check your connection.")
             else -> Result(false, FIX_KEY)
         }
     }

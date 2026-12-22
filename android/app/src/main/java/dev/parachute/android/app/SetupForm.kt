@@ -95,7 +95,7 @@ class SetupForm(private val a: Activity, private val store: SettingsStore, priva
 
         for (e in listOf(elevenKey, speechUrl, jevKey)) onEdit(e) { edited() }
         for (e in listOf(address, key)) {
-            onEdit(e) { edited(); if (e === key) { foreignKey = false; guessProvider() }; listSoon() }
+            onEdit(e) { edited(); if (e === key) { foreignKey = false; guessProvider(); listSoon() } else holdList() }
             val outline = e.onFocusChangeListener
             e.setOnFocusChangeListener { v, focused -> outline.onFocusChange(v, focused); if (!focused) loadModels() }
         }
@@ -240,6 +240,16 @@ class SetupForm(private val a: Activity, private val store: SettingsStore, priva
         if (found != provider && own == SetupCheck.defaultAddress(provider) && provider != "other") pickProvider(found, sameKey = true)
     }
 
+    /** While an address is typed nothing is asked: the key must not go to a half-typed host. Leaving the field asks. */
+    private fun holdList() {
+        view.removeCallbacks(refresh)
+        listSeq++
+        listing = false
+        listedFor = ""
+        models = emptyList()
+        help(LEAVE_ADDRESS)
+    }
+
     private fun listSoon() { view.removeCallbacks(refresh); view.postDelayed(refresh, 700) }
 
     private fun loadModels() {
@@ -359,4 +369,5 @@ class SetupForm(private val a: Activity, private val store: SettingsStore, priva
     })
 
     private companion object { const val NEED_KEY = "Enter your key to see the models" }
+        const val LEAVE_ADDRESS = "Tap another field when the address is complete"
 }

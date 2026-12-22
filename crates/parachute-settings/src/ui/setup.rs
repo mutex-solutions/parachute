@@ -28,6 +28,8 @@ struct Page {
     model_hint: gtk::Label,
     /// The saved key was typed for another provider: do not send it to this one unasked.
     foreign_key: Cell<bool>,
+    /// The address is being typed: the key must not go to a half-typed host.
+    typing_address: Cell<bool>,
     models: gtk::ListBox,
     pick: gtk::MenuButton,
     /// Counts the model list requests, so a late answer to an old one is dropped.
@@ -72,6 +74,7 @@ pub fn page(ctx: &Rc<Ctx>) -> gtk::Widget {
             .build(),
         model_hint: label(setup::NEED_KEY, "field-hint"),
         foreign_key: Cell::new(false),
+        typing_address: Cell::new(false),
         models,
         pick: gtk::MenuButton::builder()
             .icon_name("pan-down-symbolic")
@@ -339,6 +342,30 @@ impl Page {
                 }
             });
         }
+        {
+            let done = {
+                let page = Rc::downgrade(self);
+                move || {
+                    let Some(page) = page.upgrade() else { return };
+                    for flush in page.flushes.borrow().iter() {
+                        flush();
+                    }
+                    page.typing_address.set(false);
+                    page.ask_models();
+                }
+            };
+            let focus = gtk::EventControllerFocus::new();
+            let page = Rc::downgrade(self);
+            focus.connect_enter(move |_| {
+                if let Some(page) = page.upgrade() {
+                    page.typing_address.set(true);
+                }
+            });
+            let left = done.clone();
+            focus.connect_leave(move |_| left());
+            address.add_controller(focus);
+            address.connect_activate(move |_| done());
+        }
         let weak = Rc::downgrade(self);
         let provider = move || {
             weak.upgrade()
@@ -414,6 +441,11 @@ impl Page {
             ..Endpoint::of(&self.ctx.cfg.borrow())
         };
         if self.last.borrow().as_ref() == Some(&endpoint) {
+            return;
+        }
+        if self.typing_address.get() {
+            self.offer(&[]);
+            self.hint(setup::LEAVE_ADDRESS, false);
             return;
         }
         if self.foreign_key.get() {
@@ -668,6 +700,7 @@ impl Page {
             for flush in page.flushes.borrow().iter() {
                 flush();
             }
+            page.typing_address.set(false);
             if page.model_hint.has_css_class("bad") {
                 // Maybe the server is up by now, or the key is meant for this provider.
                 page.foreign_key.set(false);
