@@ -81,7 +81,7 @@ pass "changed download refused"
 # 5. Omarchy (Lua) bindings: our own file plus one line in bindings.lua; a second run adds nothing.
 mkdir -p "$WORK/omarchy/default/hypr" "$WORK/home/.config/hypr"
 printf -- '-- my keys\n\no.bind("SUPER + X", "x", "true")\n\n' > "$WORK/home/.config/hypr/bindings.lua"
-printf -- '-- hyprland.lua\n' > "$WORK/home/.config/hypr/hyprland.lua"
+printf -- 'require("hypr.bindings")\n' > "$WORK/home/.config/hypr/hyprland.lua"
 cp "$WORK/home/.config/hypr/bindings.lua" "$WORK/bindings.before"
 omarchy() { run env OMARCHY_PATH="$WORK/omarchy" sh "$ROOT/install.sh" --yes --no-packages --no-uinput; }
 omarchy > "$WORK/log4" 2>&1 || { cat "$WORK/log4"; fail "omarchy install failed"; }

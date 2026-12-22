@@ -55,6 +55,7 @@ jobs:
           tool: cargo-about@0.9.3
       - run: scripts/package-linux.sh
       - run: scripts/test-install.sh dist
+      - run: scripts/test-install-edges.sh
 
   # The Android app builds on every pull request (debug variant).
   android:
