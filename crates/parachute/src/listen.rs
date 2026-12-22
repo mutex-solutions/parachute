@@ -403,44 +403,18 @@ pub fn run(a: ListenArgs) -> Result<i32> {
             s.take_first_sound()
         });
         let said_stop = stop_said.load(Ordering::SeqCst);
-        let stopped = said_stop
-            || verdict == Some(WorkVerdict::Stopped)
-            || out.summary == parachute_core::agent::STOPPED;
+        let stopped = said_stop || verdict == Some(WorkVerdict::Stopped) || out.stopped();
         let refused_plan = plan_report.as_ref().is_some_and(|p| !p.approved);
-        if stopped {
-            if !said_stop {
-                say(STOPPED_WORK, true);
-            }
-            if out.ok {
-                eprintln!("parachute listen: the stop came when the work was already done");
-            }
-        } else if refused_plan {
-            // "Okay, I won't." was said when the answer came; a planning failure is explained.
-            if plan_report
-                .as_ref()
-                .is_some_and(|p| p.rounds == 0 || p.plan.is_empty())
-            {
-                say(
-                    &format!("Sorry, {}", parachute_voice::spoken(&out.summary, 160)),
-                    false,
-                );
-            }
-        } else if out.ok {
-            let said = parachute_voice::spoken(&out.summary, 200);
-            let answer = if said.to_lowercase().starts_with("done") {
-                said
-            } else {
-                format!("Done. {said}")
-            };
-            say(&answer, false);
-        } else {
-            say(
-                &format!(
-                    "Sorry, I could not finish. {}",
-                    parachute_voice::spoken(&out.summary, 160)
-                ),
-                false,
-            );
+        // "Okay, I won't." was said when the answer came; only a planning failure is explained.
+        let plan_failed = plan_report
+            .as_ref()
+            .is_some_and(|p| !p.approved && (p.rounds == 0 || p.plan.is_empty()));
+        if stopped && out.ok {
+            eprintln!("parachute listen: the stop came when the work was already done");
+        }
+        let answer = final_words(&out, stopped, said_stop, refused_plan, plan_failed);
+        if let Some(answer) = &answer {
+            say(answer, stopped);
         }
         // A single run waits for its answer to be heard, and times it. A session
         // goes straight back to listening, so the user can cut the answer short.
@@ -452,7 +426,15 @@ pub fn run(a: ListenArgs) -> Result<i32> {
                 None
             }
         });
-        println!("{} {}", if out.ok { "DONE:" } else { "NOT DONE:" }, out.summary);
+        println!(
+            "{} {}",
+            if out.ok { "DONE:" } else { "NOT DONE:" },
+            out.user_text()
+        );
+        println!("said: {}", answer.as_deref().unwrap_or("(nothing)"));
+        if !out.ok && !out.summary.trim().is_empty() {
+            eprintln!("parachute listen: why: {}", out.summary.trim());
+        }
         if let Some(p) = &plan_report {
             println!(
                 "plan check: {} after {} plan(s); planning {} ms (first plan {} ms), speaking and answer {} ms",
@@ -674,8 +656,92 @@ impl Timing {
             "speech_end_to_answer_audio_ms": self.speech_to_answer_ms,
             "ok": out.ok,
             "summary": out.summary,
+            "user_text": out.user_text(),
             "turn": {"silence_ms": h.silence_ms, "sense": format!("{:?}", h.sense), "barged": h.barged},
         })
         .to_string()
+    }
+}
+
+/// What is said when a run ends, or nothing when it was said already. Always the outcome's own
+/// words for the person ([`Outcome::spoken_text`]): never the planner's step note, never the log.
+fn final_words(
+    out: &parachute_core::agent::Outcome,
+    stopped: bool,
+    said_stop: bool,
+    refused_plan: bool,
+    plan_failed: bool,
+) -> Option<String> {
+    if stopped {
+        // A spoken "stop" was answered when it was heard.
+        (!said_stop).then(|| STOPPED_WORK.to_string())
+    } else if refused_plan {
+        plan_failed.then(|| format!("Sorry. {}", out.spoken_text()))
+    } else if out.ok {
+        Some(out.spoken_text())
+    } else {
+        Some(format!("Sorry. {}", out.spoken_text()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use parachute_core::agent::{End, Outcome, Timing};
+
+    fn outcome(end: End, summary: &str) -> Outcome {
+        Outcome {
+            ok: end == End::Done,
+            end,
+            summary: summary.into(),
+            verdict: None,
+            turns: Vec::new(),
+            model_calls: 0,
+            input_tokens: 0,
+            output_tokens: 0,
+            ms: 0,
+            model_calls_ms: Vec::new(),
+            model_first_text_ms: Vec::new(),
+            timing: Timing::default(),
+        }
+    }
+
+    #[test]
+    fn the_session_says_an_answer_or_done_never_a_step() {
+        let words = |end, summary: &str| final_words(&outcome(end, summary), false, false, false, false);
+        assert_eq!(words(End::Done, "").as_deref(), Some("Done."));
+        assert_eq!(
+            words(
+                End::Done,
+                "Open Display settings and enable dark theme if it is off."
+            )
+            .as_deref(),
+            Some("Done.")
+        );
+        assert_eq!(
+            words(End::Done, "Today is Tuesday, December 22, 2026.").as_deref(),
+            Some("Today is Tuesday, December 22, 2026.")
+        );
+        assert_eq!(
+            words(End::Failed, "three failed segments in a row").as_deref(),
+            Some("Sorry. I got stuck: the app did not react the way I expected.")
+        );
+    }
+
+    #[test]
+    fn a_stop_or_a_refused_plan_is_not_answered_twice() {
+        let out = outcome(End::Stopped, parachute_core::agent::STOPPED);
+        assert_eq!(
+            final_words(&out, true, false, false, false).as_deref(),
+            Some(STOPPED_WORK)
+        );
+        assert_eq!(final_words(&out, true, true, false, false), None);
+        let out = outcome(End::Refused, "nothing was done: the plan was not approved");
+        assert_eq!(final_words(&out, false, false, true, false), None);
+        let out = outcome(End::ModelError, "nothing was done: the model gave no plan");
+        assert!(
+            final_words(&out, false, false, true, true)
+                .is_some_and(|w| w.starts_with("Sorry. I could not reach")),
+        );
     }
 }
