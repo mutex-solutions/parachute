@@ -426,3 +426,43 @@ fn nth_picks_one_of_identical_twins() {
     let zero = json!({"version":1,"steps":[{"act":{"window":"Doc","target":{"role":"button","name":"Save","nth":0},"action":"click"}}],"goal":{"window":"Doc"}});
     assert!(Program::parse(&zero.to_string()).is_err());
 }
+
+/// hunt-linux-fable #16, hunt-linux-astra #22: in a window read only in part, a missing node may
+/// exist and a match may have a twin.
+#[test]
+fn a_partial_view_proves_neither_absence_nor_uniqueness() {
+    let ui = Ui {
+        window: Some("Doc".into()),
+        nodes: vec![save(1)],
+        focus: Some(1),
+        partial: true,
+        ..Ui::default()
+    };
+    let eval = |p: serde_json::Value| Predicate::parse(&p.to_string()).unwrap().eval(&ui);
+    assert_eq!(eval(json!({"exists": {"name": "Save"}})), Truth::True);
+    assert_eq!(eval(json!({"exists": {"name": "Failed"}})), Truth::Unknown);
+    assert_eq!(
+        eval(json!({"not": {"exists": {"name": "Failed"}}})),
+        Truth::Unknown
+    );
+    // The focused node was read, so what it is not is known.
+    assert_eq!(eval(json!({"focus": {"name": "Failed"}})), Truth::False);
+
+    let bare = program(json!([click()]));
+    assert_eq!(
+        Session::new(&bare, Mock::new(ui.clone(), vec![])).run().unwrap_err().reason,
+        Reason::Ambiguous
+    );
+}
+
+/// cross-linux-opus A: the typed command line is not output.
+#[test]
+fn output_is_what_the_command_printed() {
+    let ui = Ui {
+        terminal: Some("$ make; echo DONE-1".into()),
+        terminal_output: Some(String::new()),
+        ..Ui::default()
+    };
+    let done = Predicate::parse(r#"{"output": "DONE-1"}"#).unwrap();
+    assert_eq!(done.eval(&ui), Truth::False);
+}

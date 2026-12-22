@@ -45,6 +45,9 @@ pub trait Platform: Backend {
     fn can_open(&mut self, _name: &str) -> bool {
         false
     }
+    /// The user's Stop for the run that starts: a platform whose single effects take long (a long
+    /// text typed key by key) checks it on the way. The default leaves it to the step boundaries.
+    fn set_cancel(&mut self, _cancel: Option<Arc<AtomicBool>>) {}
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -211,6 +214,7 @@ pub fn run_task<P: Platform + ?Sized>(
 ) -> Outcome {
     let start = Instant::now();
     TIMING.with(|c| c.set(Timing::default()));
+    platform.set_cancel(opts.cancel.clone());
     if opts.prewarm {
         prewarm(model, decider);
     }
