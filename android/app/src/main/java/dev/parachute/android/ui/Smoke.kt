@@ -110,15 +110,17 @@ internal object Smoke {
             float bx = (xn - fract(u_bandp)) / 0.20;
             float bandm = mix(1.0, 0.30 + 0.70 * exp(-bx * bx), u_band);
             float lower = mix(0.72, 1.0, smoothstep(0.15, 0.95, pos.y / u_pill.w));
-            float body = max(knot * 0.9, plume * bandm * lower);
-            // Quiet centre: smoke hugs the edges, almost none behind the text.
             float expand = clamp((u_pill.w - u_H) / 30.0, 0.0, 1.0);
-            float floorA = mix(0.16, 0.07, expand);
-            float rimw = mix(1.0, floorA + (1.0 - floorA) * exp(sd / (0.24 * u_H)), u_calm);
+            // A second luminous end behind the control (rows only).
+            float endc = exp(-max(u_pill.z - pos.x, 0.0) / (1.1 * u_H)) * (1.0 - expand);
+            float body = max(knot * 0.9, plume * bandm * lower * (1.0 + 0.5 * endc));
+            // Quiet centre: smoke hugs the edges, almost none behind the text.
+            float floorA = mix(0.24, 0.07, expand);
+            float rimw = mix(1.0, floorA + (1.0 - floorA) * exp(sd / (0.36 * u_H)), u_calm);
             float2 tq = max(max(u_text.xy - pos, pos - u_text.zw), 0.0);
-            float textQuiet = mix(1.0, mix(0.30, 1.0, smoothstep(0.0, 8.0, length(tq))), u_calm);
-            float aIn = u_int * body * rimw * textQuiet * (0.35 + 0.65 * wisp) * u_ain;
-            aIn = max(aIn, u_int * knot * 0.55 * u_ain * (0.6 + 0.4 * wisp));
+            float textQuiet = mix(1.0, mix(0.50, 1.0, smoothstep(0.0, 26.0, length(tq))), u_calm);
+            float aIn = u_int * body * max(rimw, 0.55 * endc * plume) * textQuiet * (0.35 + 0.65 * wisp) * u_ain;
+            aIn = max(aIn, u_int * knot * 0.72 * u_ain * (0.6 + 0.4 * wisp));
             // LIGHT: a thin rim, luminous only where the plume folds.
             float rim = smoothstep(1.1, 0.15, abs(sd + 0.7));
             float crest = 0.22 + 0.78 * smoothstep(0.50, 0.85, d);

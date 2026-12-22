@@ -1,6 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Debug builds only: the adb test receiver. Only senders holding DUMP (adb's shell) reach it. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Debug builds only: the UI test hook sets a test wallpaper to show the pill following Material You. -->
+    <uses-permission android:name="android.permission.SET_WALLPAPER" />
+
     <application>
         <receiver
             android:name=".DebugReceiver"

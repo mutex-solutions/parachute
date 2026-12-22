@@ -426,7 +426,11 @@ internal class PillView(context: Context) : ViewGroup(context) {
         // The body.
         paint.style = Paint.Style.FILL
         paint.shader = null
-        paint.color = Palette.fade(palette.surface, opacity)
+        // Android cannot blur what is behind an overlay, so the taller the pill, the more solid its body: what
+        // is underneath must never read through a question.
+        val solid = ((h - H_DP * dp) / (30 * dp)).coerceIn(0f, 1f)
+        val base = Color.alpha(palette.surface) / 255f
+        paint.color = Palette.withAlpha(palette.surface, (base + (0.985f - base) * solid) * opacity)
         if (drift.forceFallback || android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.TIRAMISU) {
             paint.setShadowLayer(12 * dp, 0f, 4 * dp, Palette.withAlpha(Color.BLACK, (if (palette.dark) 0.28f else 0.16f) * opacity))
         } else {

@@ -30,6 +30,7 @@ import kotlin.math.sin
  *   $B --es state error --es text "The model did not answer."
  *   $B --es state run --es text "Turn on Dark theme"       (a real task, started without the activity)
  *   $B --es state tour                                      (every state in turn, about 30 s)
+ *   $B --es wallpaper ember|lagoon|dusk                     (a test wallpaper, for another Material You palette)
  *   $B --ez fallback true                                   (draw the Android 11/12 effects; reopen the pill)
  */
 object UiDebug {
@@ -45,6 +46,7 @@ object UiDebug {
             TaskRunner.wireUi()
         }
         if (intent.hasExtra("fallback")) Overlay.forceFallback = intent.getBooleanExtra("fallback", false)
+        intent.getStringExtra("wallpaper")?.let { wallpaper(context, it) }
         val text = intent.getStringExtra("text").orEmpty()
         main.removeCallbacksAndMessages(null)
         when (intent.getStringExtra("state")) {
@@ -87,6 +89,20 @@ object UiDebug {
             }
         }
         tick.run()
+    }
+
+    /** Sets a plain test wallpaper ("ember": warm, "lagoon": green-blue), so Material You gives another palette. */
+    private fun wallpaper(context: Context, name: String) {
+        val colors = when (name) {
+            "ember" -> intArrayOf(0xFFFFB36B.toInt(), 0xFFF0623D.toInt(), 0xFF5A1630.toInt())
+            "lagoon" -> intArrayOf(0xFF9BE8C8.toInt(), 0xFF179C8E.toInt(), 0xFF0B2E45.toInt())
+            else -> intArrayOf(0xFFB9A8FF.toInt(), 0xFF5B46E0.toInt(), 0xFF141028.toInt())
+        }
+        val b = android.graphics.Bitmap.createBitmap(1080, 2400, android.graphics.Bitmap.Config.ARGB_8888)
+        val p = android.graphics.Paint()
+        p.shader = android.graphics.LinearGradient(0f, 0f, 700f, 2400f, colors, null, android.graphics.Shader.TileMode.CLAMP)
+        android.graphics.Canvas(b).drawPaint(p)
+        runCatching { android.app.WallpaperManager.getInstance(context).setBitmap(b) }.onFailure { Log.w(TAG, "wallpaper: $it") }
     }
 
     private fun tour() {
