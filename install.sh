@@ -43,6 +43,7 @@ HYPR_DIR=${XDG_CONFIG_HOME:-$HOME/.config}/hypr
 STATE=$STATE_DIR/install.state
 UDEV_RULE=/etc/udev/rules.d/70-parachute-uinput.rules
 MODULES_LOAD=/etc/modules-load.d/parachute.conf
+UINPUT=${PARACHUTE_UINPUT_DEVICE:-/dev/uinput} # another path only in tests
 A11Y_FLAG=--force-renderer-accessibility
 
 YES=0 VERSION=latest FROM_SOURCE=0 UNINSTALL=0 PURGE=0
@@ -148,13 +149,22 @@ distro() {
 # Show what removing our line from a config file changes, ask, then do it.
 remove_include() { # remove_include file pattern
     file=$1 pattern=$2
-    [ -f "$file" ] && grep -q "$pattern" "$file" || return 0
+    [ -f "$file" ] && grep -Eq "$pattern" "$file" || return 0
     new=$(mktemp "$file.parachute.XXXXXX")
-    grep -v "$pattern" "$file" >"$new" || true
+    # Drop our lines, and the blank line the installer put in front of them.
+    awk -v pattern="$pattern" '
+        $0 ~ pattern { held = 0; next }
+        held { print "" }
+        { held = 0 }
+        /^$/ { held = 1; next }
+        { print }
+        END { if (held) print "" }
+    ' "$file" >"$new"
     say "  change to $file:"
-    diff -u "$file" "$new" | sed 's/^/    /' || true
+    diff -u --label "$file" --label "$file (new)" "$file" "$new" | sed 's/^/    /' || true
     if ask "Remove these lines from $file?"; then
         cat "$new" >"$file"
+        rm -f "$file.bak.parachute"
         ok "updated $file"
     else
         note "left $file as it is"
@@ -170,8 +180,8 @@ uninstall() {
             ok "removed $f"
         fi
     done
-    remove_include "$HYPR_DIR/bindings.lua" 'hypr\.parachute\|Parachute voice keys (added by'
-    remove_include "$HYPR_DIR/hyprland.conf" 'hypr/parachute\.conf\|Parachute voice keys (added by'
+    remove_include "$HYPR_DIR/bindings.lua" 'hypr[.]parachute|Parachute voice keys [(]added by'
+    remove_include "$HYPR_DIR/hyprland.conf" 'hypr/parachute[.]conf|Parachute voice keys [(]added by'
     for f in "$HYPR_DIR/parachute.lua" "$HYPR_DIR/parachute.conf"; do
         if [ -e "$f" ] && ! grep -q 'parachute' "$HYPR_DIR/bindings.lua" "$HYPR_DIR/hyprland.conf" 2>/dev/null; then
             rm -f "$f"
@@ -334,8 +344,10 @@ ok "installed $BIN_DIR/parachute ($shown)"
 # ---------------------------------------------------------------- settings
 
 step 'Settings'
-mkdir -p "$CONFIG_DIR"
-chmod 700 "$CONFIG_DIR"
+if [ ! -d "$CONFIG_DIR" ]; then
+    mkdir -p "$CONFIG_DIR"
+    chmod 700 "$CONFIG_DIR"
+fi
 ENV_FILE=$CONFIG_DIR/env
 if [ -e "$ENV_FILE" ]; then
     ok "kept your $ENV_FILE"
@@ -475,16 +487,16 @@ done
 # ------------------------------------------------------------------ uinput
 
 uinput_group() { # the group that may write /dev/uinput, if it is not root's
-    [ -e /dev/uinput ] || return 1
+    [ -e "$UINPUT" ] || return 1
     # shellcheck disable=SC2012,SC2046 # one known file; split ls's fields into $1..
-    set -- $(ls -ln /dev/uinput)
+    set -- $(ls -ln "$UINPUT")
     case "$1" in ?????w*) ;; *) return 1 ;; esac
     [ "$4" != 0 ] || return 1
     awk -F: -v gid="$4" '$3 == gid { print $1; found = 1 } END { exit !found }' /etc/group
 }
 
 step 'Keyboard (/dev/uinput)'
-if [ -w /dev/uinput ]; then
+if [ -w "$UINPUT" ]; then
     ok 'you can write /dev/uinput: Parachute can type keys'
 elif is_gnome && ! is_hyprland; then
     ok 'on GNOME, keys go through its remote desktop service: /dev/uinput is not needed'
@@ -553,7 +565,7 @@ add_bindings() { # add_bindings ours user_file include_line reload_hint
         printf '\n%s\n%s\n' "$4" "$include"
     } >"$new"
     say "  To turn the keys on, one line is added to the end of $user_file:"
-    diff -u "$user_file" "$new" | sed 's/^/    /' || true
+    diff -u --label "$user_file" --label "$user_file (new)" "$user_file" "$new" | sed 's/^/    /' || true
     if ask "Make this change to $user_file?"; then
         cp -p "$user_file" "$user_file.bak.parachute"
         cat "$new" >"$user_file"
@@ -571,7 +583,7 @@ if [ "$DO_BINDINGS" = 0 ]; then
     note 'skipped (--no-bindings); docs/omarchy.md has the lines to add yourself'
 elif [ -f "$HYPR_DIR/bindings.lua" ] && is_omarchy; then
     say "  Omarchy: $KEYS."
-    if have hyprctl && hyprctl binds 2>/dev/null | grep -A6 'modmask: 72$' | grep -q 'key: P$'; then
+    if [ ! -e "$HYPR_DIR/parachute.lua" ] && have hyprctl && hyprctl binds 2>/dev/null | grep -A6 'modmask: 72$' | grep -q 'key: P$'; then
         warn "SUPER + ALT + P is already bound here; edit $HYPR_DIR/parachute.lua to pick another key"
     fi
     add_bindings "$HYPR_DIR/parachute.lua" "$HYPR_DIR/bindings.lua" 'pcall(require, "hypr.parachute")' \
@@ -613,4 +625,4 @@ say "  1. Put your model key in $ENV_FILE"
 say '  2. parachute doctor     check the setup again'
 say '  3. parachute demo       watch it act on this desktop, with no model'
 say '  4. parachute run "Open the Files app and go to the Downloads folder."'
-say "Remove it again with: install.sh --uninstall   (or: curl -fsSL $REPO/raw/main/install.sh | sh -s -- --uninstall)"
+say "Remove it again with: curl -fsSL https://raw.githubusercontent.com/${REPO#https://github.com/}/main/install.sh | sh -s -- --uninstall"

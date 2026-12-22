@@ -59,7 +59,8 @@ pass "changed download refused"
 
 # 5. Omarchy (Lua) bindings: our own file plus one line in bindings.lua; a second run adds nothing.
 mkdir -p "$WORK/omarchy/default/hypr" "$WORK/home/.config/hypr"
-printf -- '-- my keys\no.bind("SUPER + X", "x", "true")' > "$WORK/home/.config/hypr/bindings.lua"
+printf -- '-- my keys\n\no.bind("SUPER + X", "x", "true")\n\n' > "$WORK/home/.config/hypr/bindings.lua"
+cp "$WORK/home/.config/hypr/bindings.lua" "$WORK/bindings.before"
 omarchy() { run env OMARCHY_PATH="$WORK/omarchy" sh "$ROOT/install.sh" --yes --no-packages --no-uinput; }
 omarchy > "$WORK/log4" 2>&1 || { cat "$WORK/log4"; fail "omarchy install failed"; }
 omarchy > "$WORK/log5" 2>&1 || { cat "$WORK/log5"; fail "second omarchy install failed"; }
@@ -77,6 +78,8 @@ run env OMARCHY_PATH="$WORK/omarchy" sh "$ROOT/install.sh" --uninstall --yes > "
 [ ! -e "$WORK/home/.config/hypr/parachute.lua" ] || fail "parachute.lua left behind"
 grep -q 'parachute' "$L" && fail "bindings.lua still mentions parachute"
 grep -q '^o.bind("SUPER + X", "x", "true")$' "$L" || fail "uninstall damaged the user's binding"
+cmp -s "$WORK/bindings.before" "$L" || { diff "$WORK/bindings.before" "$L"; fail "bindings.lua is not byte-for-byte what it was"; }
+[ ! -e "$L.bak.parachute" ] || fail "the backup file was left behind"
 [ -f "$ENV" ] || fail "uninstall removed the settings without --purge"
 pass "uninstall"
 
@@ -97,4 +100,18 @@ run setsid -w sh "$ROOT/install.sh" --no-packages --no-uinput < /dev/null > "$WO
 [ "$(cat "$C")" = 'bind = SUPER, X, exec, true' ] || fail "a config file was changed without asking"
 grep -q 'there is no terminal to ask on' "$WORK/log9" || fail "no note about the skipped question"
 pass "no change without consent"
+# 9. The /dev/uinput setup, with a stand-in for sudo that only writes down what it is asked to run.
+mkdir "$WORK/fakebin"
+printf '#!/bin/sh\necho "$*" >> "%s"\n' "$WORK/sudo.log" > "$WORK/fakebin/sudo"
+chmod +x "$WORK/fakebin/sudo"
+run env PATH="$WORK/fakebin:$PATH" PARACHUTE_UINPUT_DEVICE="$WORK/no-such-device" \
+  sh "$ROOT/install.sh" --yes --no-packages --no-bindings > "$WORK/log10" 2>&1 || { cat "$WORK/log10"; fail "uinput install failed"; }
+for want in 'modprobe uinput' '/etc/modules-load.d/parachute.conf' '/etc/udev/rules.d/70-parachute-uinput.rules' \
+  'udevadm control --reload-rules' 'usermod -aG input'; do
+  grep -q -- "$want" "$WORK/sudo.log" || { cat "$WORK/sudo.log"; fail "the uinput setup did not run: $want"; }
+done
+grep -q 'log out and in again' "$WORK/log10" || fail "no hint to log in again"
+grep -q '^udev_rule=1$' "$WORK/home/.local/state/parachute/install.state" || fail "the udev rule was not remembered for uninstall"
+run env PATH="$WORK/fakebin:$PATH" sh "$ROOT/install.sh" --no-packages --no-bindings < /dev/null > "$WORK/log11" 2>&1 || true
+pass "uinput setup asks for the right root commands"
 echo "test-install: all passed"
