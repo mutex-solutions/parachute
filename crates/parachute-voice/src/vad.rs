@@ -40,6 +40,9 @@ pub struct VadConfig {
     pub noise_escape_db: f32,
     pub noise_steady_db: f32,
     pub max_utterance_s: f32,
+    /// Audio kept from before the voice that opened the utterance, so the first
+    /// sound of the first word is in the recording.
+    pub pre_roll_ms: u32,
 }
 
 impl Default for VadConfig {
@@ -54,6 +57,7 @@ impl Default for VadConfig {
             noise_escape_db: 10.0,
             noise_steady_db: 6.0,
             max_utterance_s: 20.0,
+            pre_roll_ms: 300,
         }
     }
 }
@@ -124,6 +128,35 @@ impl Vad {
         self.active
     }
 
+    /// How long the open utterance has been silent, in milliseconds (0 when closed
+    /// or while voice is heard).
+    pub fn silent_ms(&self) -> u32 {
+        if !self.active {
+            return 0;
+        }
+        (self.silent * 1000 / u64::from(self.cfg.rate.max(1))) as u32
+    }
+
+    /// Samples fed so far.
+    pub fn total(&self) -> u64 {
+        self.total
+    }
+
+    /// Close the open utterance now, as the caller decided it ended. Returns its
+    /// audio; `None` when no utterance is open.
+    pub fn close(&mut self) -> Option<Vec<i16>> {
+        if !self.active {
+            return None;
+        }
+        self.active = false;
+        self.voiced = 0;
+        self.silent = 0;
+        self.steady = 0;
+        self.peak_db = -120.0;
+        self.pre.clear();
+        Some(std::mem::take(&mut self.buf))
+    }
+
     fn window(&self) -> usize {
         (self.cfg.rate * WINDOW_MS / 1000).max(1) as usize
     }
@@ -157,7 +190,8 @@ impl Vad {
         }
         if !self.active {
             self.pre.push_back(w.to_vec());
-            while self.pre.len() > 10 {
+            let keep = (self.cfg.pre_roll_ms.div_ceil(WINDOW_MS) as usize).max(1);
+            while self.pre.len() > keep {
                 self.pre.pop_front();
             }
             self.voiced = if voiced { self.voiced + n } else { 0 };

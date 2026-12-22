@@ -16,15 +16,18 @@ pub mod control;
 #[cfg(feature = "device")]
 pub mod device;
 pub mod early;
+pub mod echo;
 pub mod hear;
 mod http;
 pub mod pcm;
 pub mod resample;
+pub mod semantic;
 pub mod speaker;
 pub mod stt;
 #[cfg(test)]
 mod testserver;
 pub mod tts;
+pub mod turn;
 pub mod utterance;
 pub mod vad;
 
