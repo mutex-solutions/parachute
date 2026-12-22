@@ -638,20 +638,8 @@ pub fn run_task<P: Platform + ?Sized>(
             ));
         }
         if result.is_err() {
-            // The keys of a `type` step that the log shows as delivered cannot be taken back.
-            let delivered = actions
-                .iter()
-                .filter(|a| a.starts_with("type (") && a.contains(") ok"))
-                .count();
-            let steps = program.as_ref().map_or(&live.ran[..], |p| p.steps());
-            typed_before_failure = steps
-                .iter()
-                .filter_map(|s| match s {
-                    crate::Step::Type { text, .. } => Some(text.clone()),
-                    _ => None,
-                })
-                .take(delivered)
-                .collect();
+            // The keys of a delivered `type` step cannot be taken back: remember them.
+            typed_before_failure = std::mem::take(&mut live.typed);
         }
         let result_text = match &result {
             Ok(_) => "ok: steps ran and the goal held".to_string(),

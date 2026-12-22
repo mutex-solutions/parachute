@@ -50,6 +50,8 @@ pub struct Live {
     /// Texts the segment before this one typed (the keys were delivered) before it failed.
     /// Typing one of them again is stopped once: see [`Live::retyped`].
     pub no_retype: Vec<String>,
+    /// Texts whose keys this segment delivered with `type` steps, in order.
+    pub typed: Vec<String>,
     /// A step was stopped because it typed such a text again.
     pub retype_blocked: bool,
     /// The reply's note was passed on as a `plan N:` line.
@@ -77,6 +79,7 @@ impl Live {
             gate_verdict: None,
             no_retype: Vec::new(),
             retype_blocked: false,
+            typed: Vec::new(),
             note_said: false,
             turn: 0,
         }
@@ -216,6 +219,7 @@ impl Live {
         let timed = Timed {
             inner: &mut guarded,
             first: &mut self.first_effect,
+            typed: &mut self.typed,
         };
         let mut session = Session::part(&part, timed, offset, goal_last);
         let r = match session.run() {
@@ -232,6 +236,7 @@ impl Live {
 struct Timed<'a, B: Backend + ?Sized> {
     inner: &'a mut B,
     first: &'a mut Option<Instant>,
+    typed: &'a mut Vec<String>,
 }
 
 impl<B: Backend + ?Sized> Backend for Timed<'_, B> {
@@ -248,9 +253,14 @@ impl<B: Backend + ?Sized> Backend for Timed<'_, B> {
         self.inner.advance(until)
     }
     fn dispatch(&mut self, effect: Effect) -> Result<(), DispatchError> {
+        let typed = match &effect {
+            Effect::Type { text, .. } => Some(text.clone()),
+            _ => None,
+        };
         let r = self.inner.dispatch(effect);
         if r.is_ok() {
             self.first.get_or_insert_with(Instant::now);
+            self.typed.extend(typed);
         }
         r
     }
