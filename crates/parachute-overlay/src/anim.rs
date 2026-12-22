@@ -99,6 +99,8 @@ impl Anim {
 
     fn preset(&self, m: &Model) -> Preset {
         match m.phase {
+            // Words on the opening pill get the quiet zone every other text has.
+            Phase::Opening if !self.content.title.is_empty() => drift::HEARD,
             Phase::Opening => drift::OPEN,
             Phase::Listening => drift::listen(self.l, self.ls),
             Phase::Heard => drift::HEARD,

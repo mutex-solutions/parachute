@@ -449,7 +449,7 @@ impl Model {
                 if *ok || stopped || unapproved {
                     self.result_ok = *ok;
                     self.result = if stopped {
-                        "Stopped".into()
+                        "Stopped. I won’t do anything more.".into()
                     } else if plan_refused {
                         "Plan cancelled, so nothing was done.".into()
                     } else if unapproved {
@@ -786,7 +786,7 @@ mod tests {
             1.2,
         );
         assert_eq!(m.phase, Phase::Done);
-        assert_eq!(m.result, "Stopped");
+        assert_eq!(m.result, "Stopped. I won’t do anything more.");
         // Now the same control closes.
         assert_eq!(m.click(Control::End, 2.0), vec![Out::Reply(UiReply::Dismissed)]);
         assert_eq!(m.phase, Phase::Dismissing);

@@ -441,7 +441,7 @@ internal class PillView(context: Context) : ViewGroup(context) {
                 val (body, no, yes) = when {
                     named != null -> Triple(about, "Don’t ${named.lowercase()}", named.replaceFirstChar { it.uppercase() })
                     tapped != null -> Triple(about, "Don’t tap", "Tap it")
-                    mayPress != null -> Triple("Parachute is about to $mayPress. That may send your message.", "Don’t send", "Send")
+                    mayPress != null -> Triple("This may send your message. Check the text and who it goes to on the screen first.", "Don’t send", "Send")
                     what.startsWith("press ") -> Triple("Press ${what.removePrefix("press ")}", "Don’t press", "Press")
                     verb != null -> Triple("Parachute is about to ${what.replaceFirstChar { it.lowercase() }}".let { if (it.last() in ".!?…") it else "$it." }, "Don’t $verb", verb.replaceFirstChar { it.uppercase() })
                     else -> Triple(what.replaceFirstChar { it.uppercase() }, "Don’t do it", "Do it")
@@ -686,8 +686,8 @@ internal class PillView(context: Context) : ViewGroup(context) {
         if (prev != null) {
             val t = (now - swapAt).toFloat()
             val out = 1f - (t / (if (reduce) 150f else 70f)).coerceIn(0f, 1f)
-            // The new words start only when the old ones are gone, so two lines never show one over the other.
-            val since = t - (if (reduce) 150f else 70f)
+            // The new words start in the frame in which the old ones are nearly gone: no empty pill between them.
+            val since = t - (if (reduce) 150f else 45f)
             val into = if (since < 0f) 0f else (0.25f + 0.75f * since / 130f).coerceIn(0f, 1f)
             // The control is not part of the swap when both sides have the same one: Stop never fades or moves.
             val shared = prev.control == s.control

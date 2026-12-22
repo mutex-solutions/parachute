@@ -1,6 +1,6 @@
 //! Layout maths: what the pill says in each phase and where every part sits.
 //! Pure; text is measured through [`Measure`], so tests need no fonts.
-use crate::state::{CLICK_GUARD, Control, Model, Phase};
+use crate::state::{Aura, CLICK_GUARD, Control, Model, Phase};
 
 /// Collapsed pill height, logical pixels.
 pub const H: f32 = 40.0;
@@ -86,6 +86,8 @@ pub struct Content {
     pub meta: String,
     /// The meta text gives way when the request would not fit beside it.
     pub meta_yields: bool,
+    /// The request is left out, not scrolled, when it does not fit beside the headline.
+    pub detail_yields: bool,
     pub end: End,
     /// Expanded phases: the text under the header, and whether it sits in a well.
     pub body: String,
@@ -187,7 +189,14 @@ fn action_line(what: &str) -> String {
         return cmd.to_string();
     }
     if let Some(rest) = what.strip_prefix("click ") {
-        return format!("Parachute will click {}", curly(rest));
+        let line = format!("Parachute will click {}", curly(rest));
+        // The button alone does not say who it reaches: say where to look before a yes.
+        return match quoted(what).map(str::to_lowercase).as_deref() {
+            Some("call" | "send" | "reply" | "post" | "pay" | "transfer") => {
+                format!("{line}. Check on the screen who it goes to.")
+            }
+            _ => line,
+        };
     }
     first_upper(&curly(what))
 }
@@ -212,7 +221,9 @@ fn quoted(what: &str) -> Option<&str> {
 }
 
 /// Verbs a step starts with, and their "-ing" form.
-const VERBS: [(&str, &str); 60] = [
+const VERBS: [(&str, &str); 62] = [
+    ("calculate", "Calculating"),
+    ("compute", "Computing"),
     ("open", "Opening"),
     ("click", "Clicking"),
     ("type", "Typing"),
@@ -297,6 +308,9 @@ pub fn doing(step: &str) -> String {
     match VERBS.iter().find(|(v, _)| first.eq_ignore_ascii_case(v)) {
         Some((_, ing)) if rest.is_empty() => (*ing).to_string(),
         Some((_, ing)) => format!("{ing} {}", first_clause(rest)),
+        None if step.chars().count() > HEADLINE_CHARS && !rest.is_empty() => {
+            format!("{first} {}", first_clause(rest))
+        }
         None => step.to_string(),
     }
 }
@@ -320,7 +334,7 @@ fn first_clause(rest: &str) -> &str {
     if !long(rest) {
         return rest;
     }
-    let clause = &rest[..cut(rest, &[" and ", ", then ", " then ", ", ", "; "], 4)];
+    let clause = &rest[..cut(rest, &[" and ", " while ", ", then ", " then ", ", ", "; "], 4)];
     if clause.chars().count() <= HEADLINE_CHARS {
         return clause;
     }
@@ -397,6 +411,7 @@ impl Content {
             detail: String::new(),
             meta: String::new(),
             meta_yields: false,
+            detail_yields: false,
             end: End::Close,
             body: String::new(),
             body_in_well: false,
@@ -462,8 +477,10 @@ impl Content {
                             && quiet > 8.0)
                     {
                         // What it is doing this moment (a model call, a wait, a step) leads.
-                        // The planner's own words are long and say no more than "Thinking".
+                        // Once it has acted the edge glows, and the glow never stands beside
+                        // "Thinking": between two steps it is planning.
                         let status = match m.status.as_str() {
+                            "Thinking" | "Planning the next step" if m.aura() != Aura::Off => "Planning",
                             "Planning the next step" => "Thinking",
                             other => other,
                         };
@@ -499,6 +516,11 @@ impl Content {
                     };
                     // The request matters more than a step number or a short wait.
                     c.meta_yields = quiet < LONG_WAIT;
+                    // Beside the name of a real action a request that does not fit is left out; it
+                    // comes back while the pill thinks, plans or checks.
+                    c.detail_yields = !["Thinking", "Planning", "Checking", "Still "]
+                        .iter()
+                        .any(|g| c.title.starts_with(g));
                     c.keycap = "Esc".into();
                 }
             }
@@ -606,7 +628,11 @@ impl Content {
     /// The headline is set in the heavier weight: what it does now, what it asks, and the title
     /// over the text of a card.
     pub fn bold_title(&self) -> bool {
-        self.card || matches!(self.phase, Phase::Working | Phase::Approval | Phase::PlanCheck)
+        self.card
+            || matches!(
+                self.phase,
+                Phase::Working | Phase::Approval | Phase::PlanCheck | Phase::Done | Phase::Error
+            )
     }
 
     /// How many lines the body may take.
@@ -762,8 +788,10 @@ pub fn layout(c: &Content, m: &mut dyn Measure) -> Layout {
         l.key_w + KEY_GAP
     };
     if c.meta_yields && l.detail_w > 0.0 {
-        let room = busy_width(&c.fit, m) - TEXT_X - (12.0 + l.meta_w + key_block + end_w + 6.0);
-        if l.title_w + l.detail_w > room + 1.0 {
+        let room = busy_width(&c.fit, m) - TEXT_X - (key_block + end_w + 6.0);
+        let need = l.title_w + l.detail_w - 1.0;
+        // Without the request the meta text has room again.
+        if need > room - 12.0 - l.meta_w && !(c.detail_yields && need > room) {
             l.meta_w = 0.0;
         }
     }
@@ -788,7 +816,7 @@ pub fn layout(c: &Content, m: &mut dyn Measure) -> Layout {
         }
     } else if l.detail_w <= 0.0 || l.title_w + l.detail_w <= l.text_w + 1.0 {
         Row::Fits
-    } else if l.text_w - l.title_w >= DETAIL_WINDOW {
+    } else if !c.detail_yields && l.text_w - l.title_w >= DETAIL_WINDOW {
         Row::Detail {
             over: l.title_w + l.detail_w - l.text_w,
         }
@@ -989,16 +1017,12 @@ pub(crate) mod tests {
         let l = layout(&c, &mut Mono);
         assert_eq!(l.w, MAX_BUSY_W);
         assert!(l.text_w < l.title_w + l.detail_w);
-        // The step number gives its room to the request.
-        assert_eq!(l.meta_w, 0.0);
-        assert!(matches!(l.row, Row::Detail { .. }), "{:?}", l.row);
-        // A long wait keeps its clock; beside it and a long headline there is no room to read a
-        // scrolling request: it is left out.
-        let l = layout(&Content::of(&m, 75.0), &mut Mono);
+        // Beside the name of an action the request is left out, never cut; the step stays.
         assert!(l.meta_w > 0.0);
         assert_eq!(l.row, Row::TitleOnly);
+        // While it checks, the long request is back and scrolls.
         let mut short = m.clone();
-        short.step_title = "open Files".into();
+        short.checking = true;
         let l2 = layout(&Content::of(&short, 2.0), &mut Mono);
         assert!(
             matches!(l2.row, Row::Detail { over } if over > 0.0),
@@ -1083,9 +1107,22 @@ pub(crate) mod tests {
         );
         for t in [0.5, 2.5, 5.0] {
             let c = Content::of(&m, t);
-            assert_eq!(c.title, "Thinking…");
+            // The edge glows once it acts, and the glow never stands beside "Thinking".
+            assert_eq!((c.title.as_str(), m.aura()), ("Planning…", Aura::Work));
             assert_eq!(layout(&c, &mut Mono).row, Row::Fits, "at {t} s");
         }
+    }
+
+    #[test]
+    fn a_long_step_is_one_short_headline() {
+        assert_eq!(
+            doing("Calculate 12 multiplied by 12"),
+            "Calculating 12 multiplied by 12"
+        );
+        assert_eq!(
+            doing("Verifying the arithmetic independently while leaving the calculator open"),
+            "Verifying the arithmetic independently"
+        );
     }
 
     #[test]

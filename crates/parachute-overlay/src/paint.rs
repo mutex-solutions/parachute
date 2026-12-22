@@ -643,7 +643,7 @@ impl Painter {
             let m = fonts.mask(&c.meta, META_SIZE * s, false, None, 1);
             let x = right - l.meta_right * s - m.w as f32;
             if x > left + TEXT_X * s {
-                blit(px, &m, x, cy - m.h as f32 / 2.0, on, 0.76 * a, f32::MAX, 0.0);
+                blit(px, &m, x, cy - m.h as f32 / 2.0, on, 0.90 * a, f32::MAX, 0.0);
             }
         }
 
@@ -805,7 +805,7 @@ impl Painter {
                     (left + right) / 2.0 - m.w as f32 / 2.0,
                     y - m.h as f32 / 2.0,
                     on,
-                    0.76 * a,
+                    0.90 * a,
                     f32::MAX,
                     0.0,
                 );
