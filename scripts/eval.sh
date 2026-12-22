@@ -32,13 +32,15 @@ die() { echo "eval: $*" >&2; exit 2; }
 # ---- task registry -------------------------------------------------------------------------
 IDS=(); declare -A APP TEXT SETUP CHECK
 # task ID APP "what the user says" 'setup snippet' 'check snippet (exit 0 = pass)'
+# A setup that ends with `needs "reason"` skips the task: it is not counted.
+needs() { echo "skipped: $*"; exit 77; }
 task() { IDS+=("$1"); APP[$1]=$2; TEXT[$1]=$3; SETUP[$1]=$4; CHECK[$1]=$5; }
 
 report() {
   [ $# -gt 0 ] || die "report needs at least one result dir"
   cat "${@/%//results.tsv}" 2>/dev/null | awk -F'\t' '
     { key=$1"\t"$2"\t"$3; if(!(key in seen)){seen[key]=1; order[++n]=key}
-      col[$4]=1; cell[key,$4]=$5 (($5=="pass")?"":" ("$7")") ; if($5=="pass")pass[$4]++; tot[$4]++ }
+      col[$4]=1; cell[key,$4]=$5 (($5=="pass")?"":" ("$7")") ; if($5=="pass")pass[$4]++; if($5!="skip")tot[$4]++ }
     END { m=asorti(col,cs); printf "| platform | task | app |"; for(i=1;i<=m;i++)printf " %s |",cs[i]; print "";
       printf "|---|---|---|"; for(i=1;i<=m;i++)printf "---|"; print "";
       for(j=1;j<=n;j++){split(order[j],k,"\t"); printf "| %s | %s | %s |",k[1],k[2],k[3];
@@ -142,6 +144,11 @@ for id in "${IDS[@]}"; do
   [ -z "$only" ] || [[ ",$only," == *",$id,"* ]] || continue
   before_task
   ( eval "${SETUP[$id]}" ) >"$out/$id.setup.log" 2>&1
+  if [ $? = 77 ]; then   # the setup says this machine cannot run the task (see `needs` in the task files)
+    after_task
+    printf '%s\t%s\t%s\t%s\tskip\t-\t%s\t-\t0\n' "$platform" "$id" "${APP[$id]}" "$label" "$(tail -n 1 "$out/$id.setup.log")" | tee -a "$out/results.tsv"
+    continue
+  fi
   [ "${EVAL_RECORD:-0}" = 1 ] && rec_start
   t0=$(date +%s)
   run_agent "${TEXT[$id]}" >"$out/$id.json" 2>"$out/$id.log"

@@ -13,6 +13,10 @@ task a-timeout Settings "Open Settings and set the screen timeout to 5 minutes."
   'sh_ settings put system screen_off_timeout 60000; sh_ am force-stop com.android.settings' \
   '[ "$(sh_ settings get system screen_off_timeout)" = 300000 ]'
 
+task a-airplane Settings "Turn on airplane mode." \
+  'sh_ cmd connectivity airplane-mode disable; sh_ am force-stop com.android.settings' \
+  'v=$(sh_ settings get global airplane_mode_on); sh_ cmd connectivity airplane-mode disable; sleep 3; [ "$v" = 1 ]'
+
 # -- Clock --
 clock_reset='sh_ pm clear com.google.android.deskclock >/dev/null; sh_ pm grant com.google.android.deskclock android.permission.POST_NOTIFICATIONS'
 task a-alarm Clock "Set an alarm for 7:45 AM." \
@@ -44,9 +48,12 @@ task a-contact-del Contacts "Delete the contact Oscar Evalton." \
   "$contacts_reset; add_contact 'Oscar Evalton' 5550103; add_contact 'Paula Other' 5550102" \
   '! contacts | grep -q "Oscar Evalton" && contacts | grep -q "Paula Other"'
 
-# -- Calendar (a local calendar, so no Google account is needed) --
+# -- Calendar --
+# Google Calendar opens a sign-in page when the phone has no Google account, so the task is
+# skipped there (the lab emulators have none). The local calendar gives it a place to save to.
 task a-event Calendar "Create a calendar event called Dentist for tomorrow at 3 PM." \
-  'sh_ pm clear com.android.providers.calendar >/dev/null; sh_ am force-stop com.google.android.calendar
+  'sh_ dumpsys account | grep -q "Accounts: 0" && needs "a Google account on the phone (Calendar asks to sign in)"
+   sh_ pm clear com.android.providers.calendar >/dev/null; sh_ am force-stop com.google.android.calendar
    sh_ "content insert --uri \"content://com.android.calendar/calendars?caller_is_syncadapter=true&account_name=Phone&account_type=LOCAL\" --bind account_name:s:Phone --bind account_type:s:LOCAL --bind name:s:Phone --bind calendar_displayName:s:Phone --bind calendar_access_level:i:700 --bind ownerAccount:s:Phone --bind visible:i:1 --bind sync_events:i:1 --bind calendar_color:i:-16776961"' \
   'sh_ content query --uri content://com.android.calendar/events --projection title:dtstart:deleted | grep -i "title=Dentist" | grep -q "deleted=0"'
 

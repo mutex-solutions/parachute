@@ -282,6 +282,13 @@ impl<T: Transport> AndroidPlatform<T> {
         let stale = |m: &str| (DispatchError::Stale, m.to_string());
         let mut settle = "action";
         let enter = matches!(effect, Effect::Key { chord, .. } if matches!(chord.trim().to_ascii_lowercase().as_str(), "enter" | "return"));
+        let long_click = matches!(
+            effect,
+            Effect::Act {
+                action: Action::LongClick,
+                ..
+            }
+        );
         let done = match effect {
             Effect::Act { window, id, action } => {
                 if !self.screen.ui.in_window(window) {
@@ -357,6 +364,13 @@ impl<T: Transport> AndroidPlatform<T> {
             return Err((
                 DispatchError::Denied,
                 "Enter changed nothing on screen: this field has no keyboard action. Click the form's own button (Search, Go, Send, OK) instead".into(),
+            ));
+        }
+        if long_click && how.starts_with("no_change") {
+            // Lists built on the selection library ignore a long press that a service injects.
+            return Err((
+                DispatchError::Denied,
+                "the long press changed nothing on screen: this list ignores it. Select the item another way: a menu command (More options, then Select all, then click the items you do not want), or open the item and use its own menu".into(),
             ));
         }
         Ok(if how.is_empty() {
