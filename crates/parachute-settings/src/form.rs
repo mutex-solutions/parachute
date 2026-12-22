@@ -290,7 +290,7 @@ pub fn pages() -> Vec<Page> {
             "selftest",
             "Self-test",
             "selftest",
-            "Checks every part without calling any AI. Same as parachute demo and parachute doctor.",
+            "Checks four parts without calling any AI: a terminal, an app window, the keyboard and the voice. Same as parachute demo; Run doctor checks the setup.",
             vec![group("", "", &[], Some(Extra::SelfTest))],
         ),
         page(

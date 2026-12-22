@@ -199,7 +199,8 @@ pub fn phase_at(t: f64) -> (Phase, f64) {
     if t < 4.0 {
         (Phase::Listening, 0.0)
     } else if t < 8.0 {
-        let edge = ((t - 4.0) / 0.5).min((8.0 - t) / 0.5).clamp(0.0, 1.0);
+        // Sweeps in over 700 ms, leaves in half a second.
+        let edge = ((t - 4.0) / 0.7).min((8.0 - t) / 0.5).clamp(0.0, 1.0);
         let breath = 0.85 + 0.15 * ((t - 4.0) * 2.4).sin();
         (Phase::Working, edge * breath)
     } else {
@@ -217,37 +218,50 @@ fn preview_time(area: &gtk::DrawingArea, ctx: &Ctx) -> f64 {
         .map_or(1.0, |c| c.frame_time() as f64 / 1_000_000.0)
 }
 
-/// The glow around the screen while Parachute works, drawn inside the preview: a soft band
-/// of the theme's smoke colours along the four edges.
-fn screen_glow(cr: &cairo::Context, w: f64, h: f64, ctx: &Ctx, strength: f64) {
+/// The glow around the screen while Parachute works, drawn inside the preview: one soft
+/// rim that follows the edge round the corners. Its colours run along a slanted gradient
+/// that drifts with `t`, and it reaches further in where the gradient is strong.
+fn screen_glow(cr: &cairo::Context, w: f64, h: f64, ctx: &Ctx, strength: f64, t: f64) {
+    use std::f64::consts::FRAC_PI_2;
     if strength <= 0.0 {
         return;
     }
     let theme = ctx.theme.borrow();
     let colours = smoke_colours(&theme);
-    let band = 26.0;
-    let alpha = strength * if theme.dark { 0.8 } else { 0.7 };
-    // (colour, from x, from y, to x, to y): top, right, bottom, left.
-    let edges = [
-        (colours[0], 0.0, 0.0, 0.0, band),
-        (colours[1], w, 0.0, w - band, 0.0),
-        (colours[2], 0.0, h, 0.0, h - band),
-        (colours[3], 0.0, 0.0, band, 0.0),
-    ];
-    for (colour, x0, y0, x1, y1) in edges {
-        let (r, g, b) = rgb(colour);
-        let grad = cairo::LinearGradient::new(x0, y0, x1, y1);
-        grad.add_color_stop_rgba(0.0, r, g, b, alpha);
-        grad.add_color_stop_rgba(0.35, r, g, b, alpha * 0.35);
-        grad.add_color_stop_rgba(1.0, r, g, b, 0.0);
-        let _ = cr.set_source(&grad);
-        let _ = cr.paint();
+    let peak = strength * if theme.dark { 0.5 } else { 0.42 };
+    // The colours, twice, along a line longer than the preview; the line slides slowly.
+    let span = w + h;
+    let shift = (t * 0.06).rem_euclid(1.0) * span;
+    let grad = |alpha: f64| {
+        let g = cairo::LinearGradient::new(-shift, 0.0, 2.0 * span - shift, span * 0.5);
+        for i in 0..=8 {
+            let (r, gr, b) = rgb(colours[i % 4]);
+            // Every other stop is fainter: the rim's reach varies along each side.
+            let a = if i % 2 == 0 { alpha } else { alpha * 0.55 };
+            g.add_color_stop_rgba(i as f64 / 8.0, r, gr, b, a);
+        }
+        g
+    };
+    let rings = 16;
+    for i in 0..rings {
+        let k = f64::from(i) / f64::from(rings);
+        let inset = 1.0 + f64::from(i) * 1.7;
+        let r = (7.0 - inset * 0.2).max(2.0);
+        cr.new_path();
+        cr.arc(w - inset - r, inset + r, r, -FRAC_PI_2, 0.0);
+        cr.arc(w - inset - r, h - inset - r, r, 0.0, FRAC_PI_2);
+        cr.arc(inset + r, h - inset - r, r, FRAC_PI_2, 2.0 * FRAC_PI_2);
+        cr.arc(inset + r, inset + r, r, 2.0 * FRAC_PI_2, 3.0 * FRAC_PI_2);
+        cr.close_path();
+        let _ = cr.set_source(&grad(peak * (1.0 - k) * (1.0 - k)));
+        cr.set_line_width(2.4);
+        let _ = cr.stroke();
     }
 }
 
 /// The pill as it looks on screen: a dark surface with the theme's smoke trailing from the
 /// canopy, the canopy with its mic-live dot, the word, and the Close button.
-fn pill(cr: &cairo::Context, w: f64, h: f64, ctx: &Ctx, phase: Phase) {
+fn pill(cr: &cairo::Context, w: f64, h: f64, ctx: &Ctx, phase: Phase, t: f64) {
     use std::f64::consts::{FRAC_PI_2, TAU};
     let theme = ctx.theme.borrow();
     let square = ctx.cfg.borrow().effective("look.shape").0 == "theme";
@@ -278,10 +292,13 @@ fn pill(cr: &cairo::Context, w: f64, h: f64, ctx: &Ctx, phase: Phase) {
     // stays plain.
     let colours = smoke_colours(&theme);
     let glow = if theme.dark { 1.0 } else { 0.6 };
+    // One fold of it travels along the tail, slowly, and tapers away from the canopy.
+    let travel = 0.5 + 0.5 * (t * 0.7).sin();
+    let fold_x = h * 0.9 + travel * 80.0;
+    let fold_y = h * (0.5 + 0.55 * (t * 0.45).cos());
     let spots = [
         (colours[0], 0.0, h * 0.5, 80.0, 0.9 * glow),
-        (colours[1], h * 1.1, -h * 0.3, 62.0, 0.55 * glow),
-        (colours[2], h * 1.9, h * 1.3, 58.0, 0.5 * glow),
+        (colours[1], fold_x, fold_y, 46.0, (0.6 - 0.3 * travel) * glow),
         (colours[3], h * 0.4, h * 1.2, 40.0, 0.35 * glow),
     ];
     for (colour, x, y, radius, alpha) in spots {
@@ -345,8 +362,36 @@ fn pill(cr: &cairo::Context, w: f64, h: f64, ctx: &Ctx, phase: Phase) {
         cr.line_to(x + 17.5, y - 8.5);
         let _ = cr.stroke();
     }
-    // Close.
     let (bx, by) = (w - h / 2.0 - 2.0, h / 2.0);
+    if phase == Phase::Working {
+        // While it works the end control is Stop (a red square in a circle), with the Esc
+        // key cap beside it.
+        let (rr, rg, rb) = rgb(theme.red);
+        cr.new_path();
+        cr.arc(bx, by, 14.0, 0.0, TAU);
+        cr.set_source_rgba(rr, rg, rb, 0.22);
+        let _ = cr.fill();
+        cr.rectangle(bx - 4.5, by - 4.5, 9.0, 9.0);
+        cr.set_source_rgb(rr, rg, rb);
+        let _ = cr.fill();
+        let (kw, kh) = (30.0, 18.0);
+        let (kx, ky) = (bx - 14.0 - 8.0 - kw, by - kh / 2.0);
+        cr.rectangle(kx + 0.5, ky + 0.5, kw - 1.0, kh - 1.0);
+        cr.set_source_rgba(ir, ig, ib, 0.4);
+        cr.set_line_width(1.0);
+        let _ = cr.stroke();
+        cr.select_font_face(
+            theme.font.as_deref().unwrap_or("sans-serif"),
+            cairo::FontSlant::Normal,
+            cairo::FontWeight::Normal,
+        );
+        cr.set_font_size(10.5);
+        cr.set_source_rgba(ir, ig, ib, 0.85);
+        cr.move_to(kx + 5.5, by + 3.8);
+        let _ = cr.show_text("Esc");
+        return;
+    }
+    // Close.
     cr.new_path();
     cr.arc(bx, by, 11.0, 0.0, TAU);
     cr.set_source_rgba(ir, ig, ib, 0.14);
@@ -410,15 +455,15 @@ pub fn preview(ctx: &Rc<Ctx>) -> gtk::Widget {
     let weak = Rc::downgrade(ctx);
     glow.set_draw_func(move |a, cr, w, h| {
         if let Some(ctx) = weak.upgrade() {
-            let (_, strength) = phase_at(preview_time(a, &ctx));
-            screen_glow(cr, f64::from(w), f64::from(h), &ctx, strength);
+            let t = preview_time(a, &ctx);
+            screen_glow(cr, f64::from(w), f64::from(h), &ctx, phase_at(t).1, t);
         }
     });
     let weak = Rc::downgrade(ctx);
     area.set_draw_func(move |a, cr, w, h| {
         if let Some(ctx) = weak.upgrade() {
-            let (phase, _) = phase_at(preview_time(a, &ctx));
-            pill(cr, f64::from(w), f64::from(h), &ctx, phase);
+            let t = preview_time(a, &ctx);
+            pill(cr, f64::from(w), f64::from(h), &ctx, phase_at(t).0, t);
         }
     });
     overlay.add_overlay(&glow);
@@ -437,7 +482,7 @@ mod tests {
         assert_eq!(phase, Phase::Working);
         assert!(glow > 0.6 && glow <= 1.0);
         // The glow starts and ends at nothing.
-        assert!(phase_at(4.01).1 < 0.05 && phase_at(7.99).1 < 0.05);
+        assert!(phase_at(4.01).1 < 0.05 && phase_at(7.99).1 < 0.05 && phase_at(4.7).1 > 0.8);
         assert_eq!(phase_at(9.0), (Phase::Done, 0.0));
         assert_eq!(phase_at(11.0).0, Phase::Listening);
     }

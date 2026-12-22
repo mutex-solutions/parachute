@@ -36,7 +36,7 @@ const ROWS: &[(&str, &str, Action)] = &[
 ];
 
 /// What the Talk row says while the assistant is open (the same action toggles it).
-const CLOSE_LABEL: &str = "Close the assistant";
+const CLOSE_LABEL: &str = "Close assistant";
 
 const DOCS_URL: &str = "https://github.com/mutex-solutions/parachute#readme";
 

@@ -147,7 +147,7 @@ const SHORTCUTS: &[Shortcut] = &[
     },
     Shortcut {
         title: "Stop",
-        when: "from anywhere · plain Esc works while it runs",
+        when: "stops the work, the assistant stays open · while it works plain Esc stops too",
         key: Some("keys.stop"),
         fixed: "",
     },
