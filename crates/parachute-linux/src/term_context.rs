@@ -555,10 +555,17 @@ mod tests {
             .join(format!("comm-test-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         fs::copy("/bin/sleep", dir.join("foot")).unwrap();
-        let mut child = std::process::Command::new(dir.join("foot"))
-            .arg("30")
-            .spawn()
-            .unwrap();
+        // Another test that forks right now can still hold the fresh copy open for writing.
+        let mut tries = 0;
+        let mut child = loop {
+            match std::process::Command::new(dir.join("foot")).arg("30").spawn() {
+                Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && tries < 100 => {
+                    tries += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                started => break started.unwrap(),
+            }
+        };
         let mut w = terminal_window(1, child.id());
         w.class = "notes".into();
         w.title = "notes".into();
