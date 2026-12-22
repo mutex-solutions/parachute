@@ -320,10 +320,14 @@ class MainActivity : Activity(), TaskRunner.Listener {
         }
     }
 
-    /** The last runs (files/runs.jsonl, written by TaskRunner) as cards: result and request; a tap runs it again. */
+    /** The last three different requests (files/runs.jsonl, written by TaskRunner) as rows: request, then time and result; a tap runs it again. */
     private fun showRecent() {
         recent.removeAllViews()
-        val runs = runCatching { java.io.File(filesDir, "runs.jsonl").readLines().takeLast(3).reversed().map { JSONObject(it) } }.getOrDefault(emptyList())
+        // One row per request (its newest run), so asking the same thing three times does not fill the list with one line.
+        val runs = runCatching {
+            java.io.File(filesDir, "runs.jsonl").readLines().takeLast(30).reversed().map { JSONObject(it) }
+                .distinctBy { it.optString("task").lowercase().filter { c -> c.isLetterOrDigit() } }.take(3)
+        }.getOrDefault(emptyList())
         if (runs.isEmpty()) return
         recent.addView(Kit.label(this, "Recent"), Kit.lp(top = dp(this, 20), start = dp(this, 16), bottom = dp(this, 8)))
         recent.addView(Kit.group(this) {
