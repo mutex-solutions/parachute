@@ -45,8 +45,8 @@ impl<T: Transport + ?Sized> Transport for Box<T> {
     }
 }
 
-/// How long an `open` whose settle wait saw nothing move waits for the app to come to the front.
-const OPEN_WAIT: Duration = Duration::from_millis(2500);
+/// How long an `open` that ended on the old app's screen waits for the new app to come to the front.
+const OPEN_WAIT: Duration = Duration::from_millis(if cfg!(test) { 0 } else { 2500 });
 
 /// One line per effect, for the action log.
 #[derive(Debug, Clone, serde::Serialize)]
@@ -335,21 +335,35 @@ impl<T: Transport> AndroidPlatform<T> {
             Ok(v) => v["how"].as_str().unwrap_or("").to_string(),
             Err(_) => String::new(),
         };
-        // An intent can take a moment to bring its app up: the screen is still the old app's and
-        // nothing has moved yet, so the settle wait sees "no change" and the step would end on
-        // the screen it started from. `open` promises the planner the app in front, so wait for it.
-        if settle != "action" && how == "no_change" {
+        // An intent can take a moment to bring its app up. Until then the screen is still the
+        // old app's, and the settle wait may end on it ("no change", or "quiet" after the
+        // launcher's own animation). `open` promises the planner the app in front, so when the
+        // app in front must change (another app was asked for, or a link was opened from the
+        // home screen) and has not, wait for it.
+        let must_change = match effect {
+            Effect::Open(t) if is_uri(t) => {
+                how == "no_change" || app_before.as_deref().is_some_and(|a| a.contains("launcher"))
+            }
+            Effect::Open(t) | Effect::Switch(t) => self.find_app(t).ok() != app_before,
+            _ => false,
+        };
+        if must_change {
             let start = Instant::now();
-            while start.elapsed() < OPEN_WAIT {
-                std::thread::sleep(Duration::from_millis(80));
+            loop {
                 self.refresh();
                 if self.screen.ui.app != app_before {
-                    how = format!("app in front after {} ms", start.elapsed().as_millis());
-                    if let Ok(v) = self.transport.call("settle", json!({"kind": settle})) {
-                        how = format!("{how}, {}", v["how"].as_str().unwrap_or(""));
+                    if start.elapsed() > Duration::from_millis(50) {
+                        how = format!("app in front after {} ms", start.elapsed().as_millis());
+                        if let Ok(v) = self.transport.call("settle", json!({"kind": settle})) {
+                            how = format!("{how}, {}", v["how"].as_str().unwrap_or(""));
+                        }
                     }
                     break;
                 }
+                if start.elapsed() >= OPEN_WAIT {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(80));
             }
         }
         Ok(if how.is_empty() {
