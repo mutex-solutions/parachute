@@ -127,7 +127,11 @@ class MainActivity : Activity(), TaskRunner.Listener {
             setHintTextColor(Kit.alpha(Kit.col(context, R.color.on_surface_variant), 0.7f))
             imeOptions = EditorInfo.IME_ACTION_GO
             setRawInputType(android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES)
-            setOnEditorActionListener { _, action, _ -> if (action == EditorInfo.IME_ACTION_GO) { runTyped(); true } else false }
+            // The keyboard's Go, and Enter on a hardware keyboard, both run the task.
+            setOnEditorActionListener { _, action, event ->
+                val enter = event?.keyCode == android.view.KeyEvent.KEYCODE_ENTER
+                if (action == EditorInfo.IME_ACTION_GO || enter) { if (event == null || event.action == android.view.KeyEvent.ACTION_DOWN) runTyped(); true } else false
+            }
         }
         val send = ImageView(this).apply {
             setImageResource(R.drawable.ic_send)
