@@ -2,6 +2,25 @@
 
 One JSON document describes a finite task. The host validates the entire document, approves the goal and permitted effects, then runs locally until the goal passes or execution pauses. There is no model callback on the success path. A valid program is not permission to execute it. This crate implements the interpreter and a deterministic mock, not an authorization policy, model client or desktop driver.
 
+How the agent loop uses this language (prompt, segments, streaming, done-checks) is described in [docs/how-it-works.md](../../docs/how-it-works.md).
+
+## What the agent added to v1
+
+The sections below describe the first contract. The interpreter in `src/language.rs`, `src/model.rs` and `src/runtime.rs` has since grown these additions, which real apps needed. Where a sentence below disagrees with this list, this list and the code are right.
+
+| Addition | Meaning | Code |
+|---|---|---|
+| `{"type":{"window":W,"text":"..."}}` | Type text with the keyboard into the focused control. The text is redacted in failure reports. | `language.rs` `Step::Type` |
+| `{"switch":"Chromium"}` | Bring an open window or app to the front. | `Step::Switch` |
+| `{"shell":"ls"}` | Run a command line in the agent's own terminal session (Linux). | `Step::Shell` |
+| `{"output":"text"}` predicate | The agent terminal's recent output contains the text. Unknown when the platform has no terminal. | `Predicate::Output` |
+| `name_contains` in `Q` | Case-insensitive substring of the name, for waiting on content not seen yet. `Q` needs `role`, `name` or `name_contains`. | `Query`, `model.rs` `Node::matches` |
+| `…` suffix | A `name` or `value` ending in `…` or `...` after at least 8 characters matches by prefix, because the view cuts long names. | `model.rs` `same_text` |
+| Window = title or app | `window` in steps and predicates matches the foreground title or the app id, ignoring ASCII case. | `model.rs` `Ui::in_window` |
+| Streamed parts | The agent validates and runs one top-level step at a time (`Step::parse_one`, `Session::part`), then the goal. Each part is its own session, so the 120 s clock, the 4,096-attempt budget and the patch budget are per part. | `runtime.rs`, `agent/segment.rs` |
+
+The agent loop does not use the repair protocol (`probe`, `find`, `Patch`) yet: after a failure it shows the model the failure report and a fresh view, and asks for a new program.
+
 ## Wire language
 
 ```json
