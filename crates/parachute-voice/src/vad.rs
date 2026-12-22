@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
 // Ported to Rust from freefall 67d3757, src/freefall/audio/vad.py (EnergyVAD),
 // Copyright (c) 2026 Freefall contributors. Changed: decisions are made on fixed
-// 30 ms windows whatever chunk size the caller feeds; events carry sample offsets.
+// 30 ms windows whatever chunk size the caller feeds; events carry sample offsets;
+// the noise floor starts from the first window instead of a fixed -60 dBFS; the
+// caller can read the running silence and close the utterance itself.
 // See NOTICE at the repository root.
 
 //! Energy voice-activity detection with an adaptive noise floor and a hangover.
@@ -40,6 +42,9 @@ pub struct VadConfig {
     pub noise_escape_db: f32,
     pub noise_steady_db: f32,
     pub max_utterance_s: f32,
+    /// Audio kept from before the voice that opened the utterance, so the first
+    /// sound of the first word is in the recording.
+    pub pre_roll_ms: u32,
 }
 
 impl Default for VadConfig {
@@ -54,6 +59,7 @@ impl Default for VadConfig {
             noise_escape_db: 10.0,
             noise_steady_db: 6.0,
             max_utterance_s: 20.0,
+            pre_roll_ms: 300,
         }
     }
 }
@@ -124,6 +130,35 @@ impl Vad {
         self.active
     }
 
+    /// How long the open utterance has been silent, in milliseconds (0 when closed
+    /// or while voice is heard).
+    pub fn silent_ms(&self) -> u32 {
+        if !self.active {
+            return 0;
+        }
+        (self.silent * 1000 / u64::from(self.cfg.rate.max(1))) as u32
+    }
+
+    /// Samples fed so far.
+    pub fn total(&self) -> u64 {
+        self.total
+    }
+
+    /// Close the open utterance now, as the caller decided it ended. Returns its
+    /// audio; `None` when no utterance is open.
+    pub fn close(&mut self) -> Option<Vec<i16>> {
+        if !self.active {
+            return None;
+        }
+        self.active = false;
+        self.voiced = 0;
+        self.silent = 0;
+        self.steady = 0;
+        self.peak_db = -120.0;
+        self.pre.clear();
+        Some(std::mem::take(&mut self.buf))
+    }
+
     fn window(&self) -> usize {
         (self.cfg.rate * WINDOW_MS / 1000).max(1) as usize
     }
@@ -151,13 +186,20 @@ impl Vad {
         let n = w.len() as u64;
         self.total += n;
         let db = rms_dbfs(w);
+        if self.total == n {
+            // The room as it is when listening starts. A fixed start would take a
+            // second to learn a noisy room, and until then take its noise for voice.
+            // Capped at the voice level, in case the first window is already speech.
+            self.noise_db = db.clamp(-70.0, self.cfg.min_db);
+        }
         let voiced = db > self.cfg.min_db.max(self.noise_db + self.cfg.margin_db);
         if !voiced && !self.active {
             self.noise_db = 0.95 * self.noise_db + 0.05 * db;
         }
         if !self.active {
             self.pre.push_back(w.to_vec());
-            while self.pre.len() > 10 {
+            let keep = (self.cfg.pre_roll_ms.div_ceil(WINDOW_MS) as usize).max(1);
+            while self.pre.len() > keep {
                 self.pre.pop_front();
             }
             self.voiced = if voiced { self.voiced + n } else { 0 };
@@ -305,15 +347,49 @@ pub(crate) mod tests {
 
     #[test]
     fn steady_fan_after_speech_ends_by_noise_escape() {
-        let mut audio = speech(900);
+        let mut audio = tone(300, 0.0);
+        audio.extend(speech(900));
         audio.extend(tone(3000, 0.03)); // about -33 dBFS: voiced, 20 dB under the peak
         let events = run(&mut Vad::new(VadConfig::default()), &audio, 480);
         let Some(VadEvent::End { reason, at, .. }) = events.last() else {
             panic!("{events:?}")
         };
         assert_eq!(*reason, EndReason::SteadyNoise);
-        let after = (*at as i64 - 16 * 900) / 16;
+        let after = (*at as i64 - 16 * 1200) / 16;
         assert!(after < 1000, "{after}");
+    }
+
+    #[test]
+    fn a_noisy_room_is_learned_from_the_first_window() {
+        // Noise right at the voice level, there from the start: -45 dBFS, wobbling.
+        let noise = |ms: u32, seed: u32| -> Vec<i16> {
+            let mut x = seed;
+            (0..16 * ms as usize)
+                .map(|i| {
+                    x = x.wrapping_mul(1664525).wrapping_add(1013904223);
+                    let wobble = 1.0 + 0.3 * ((i / 480) as f32 * 1.7).sin();
+                    ((x >> 16) as i16 as f32 / 32768.0 * 0.0097 * wobble * 32767.0) as i16
+                })
+                .collect()
+        };
+        let mut audio = noise(500, 1);
+        let mix = |a: Vec<i16>, b: Vec<i16>| -> Vec<i16> {
+            a.iter().zip(&b).map(|(x, y)| x.saturating_add(*y)).collect()
+        };
+        audio.extend(mix(speech(960), noise(960, 2)));
+        audio.extend(noise(1500, 3));
+        let events = run(&mut Vad::new(VadConfig::default()), &audio, 480);
+        assert_eq!(events.len(), 2, "{events:?}");
+        let VadEvent::Start { at } = events[0] else {
+            panic!()
+        };
+        assert!(at >= 16 * 500, "the noise alone opened it at {at}");
+        let VadEvent::End { at, reason, .. } = events[1] else {
+            panic!()
+        };
+        assert_eq!(reason, EndReason::Silence);
+        let after = (at as i64 - 16 * 1460) / 16;
+        assert!((480..=560).contains(&after), "ended {after} ms after speech");
     }
 
     #[test]

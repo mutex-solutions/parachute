@@ -1,17 +1,26 @@
-//! One `parachute listen` at a time, controlled from a key binding.
+//! One `parachute listen` at a time, controlled from key bindings and the pill.
 //!
 //! The first instance owns a Unix socket in `$XDG_RUNTIME_DIR`. A second
-//! invocation connects instead and sends one line: `toggle` (stop the recording
-//! if one is running) or `stop` (the release of a push-to-talk key). The owner
-//! answers with one line: `stopped`, `busy` (it is working on a task) or `idle`.
+//! invocation connects instead and sends one line; the owner answers with one line.
 //! The same shape as Omarchy's dictation adapters (`start|stop|toggle`).
+//!
+//! | Message | While listening | While it asks about a plan | While working |
+//! |---|---|---|---|
+//! | `toggle` (the key again) | ends the recording; with nothing said the assistant closes: `stopped` | rejects and closes: `dismissed` | stops the work and closes: `dismissed` |
+//! | `stop` (Esc, or the release of a held key) | as `toggle`: `stopped` | rejects: `rejected` | stops the work, stays open: `cancelled` |
+//! | `cancel` | `idle` | rejects: `rejected` | stops the work: `cancelled` |
+//! | `dismiss` (the close button) | closes: `dismissed` | closes: `dismissed` | stops and closes: `dismissed` |
+//! | `approve` / `reject` (the pill's Yes / No) | `idle` | `approved` / `rejected` | `idle` |
+//! | `status` | `listening <level>` | `confirming <level>` | `working <level>` |
+//!
+//! `<level>` is the microphone level in dBFS, for a level meter.
 
 use anyhow::{Context, Result};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, Ordering};
 use std::time::Duration;
 
 /// What the owner is doing.
@@ -21,6 +30,59 @@ pub enum Phase {
     Listening = 0,
     Working = 1,
     Idle = 2,
+    /// Waiting for the user's yes or no to a plan.
+    Confirming = 3,
+}
+
+/// The user's answer to a plan, given through the socket.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Answer {
+    Approve,
+    Reject,
+}
+
+/// The flags the socket sets and the session reads.
+#[derive(Clone, Default)]
+pub struct Signals {
+    /// End the current recording now.
+    pub stop: Arc<AtomicBool>,
+    /// Stop the work in progress (the agent loop's cancel flag).
+    pub cancel: Arc<AtomicBool>,
+    /// Close the assistant.
+    pub dismiss: Arc<AtomicBool>,
+    /// 0: none, 1: approve, 2: reject.
+    answer: Arc<AtomicU8>,
+    /// Microphone level in tenths of dBFS.
+    pub level: Arc<AtomicI32>,
+    phase: Arc<AtomicU8>,
+}
+
+impl Signals {
+    pub fn phase(&self) -> Phase {
+        match self.phase.load(Ordering::SeqCst) {
+            0 => Phase::Listening,
+            1 => Phase::Working,
+            3 => Phase::Confirming,
+            _ => Phase::Idle,
+        }
+    }
+
+    /// The answer given through the socket since the last call, if any.
+    pub fn take_answer(&self) -> Option<Answer> {
+        match self.answer.swap(0, Ordering::SeqCst) {
+            1 => Some(Answer::Approve),
+            2 => Some(Answer::Reject),
+            _ => None,
+        }
+    }
+
+    pub fn dismissed(&self) -> bool {
+        self.dismiss.load(Ordering::SeqCst)
+    }
+
+    pub fn cancelled(&self) -> bool {
+        self.cancel.load(Ordering::SeqCst)
+    }
 }
 
 /// The socket path: `$XDG_RUNTIME_DIR/parachute-listen.sock`, or
@@ -33,12 +95,12 @@ pub fn socket_path() -> Result<PathBuf> {
     Ok(PathBuf::from(home).join(".local/state/parachute/listen.sock"))
 }
 
-/// The owner side: holds the socket and the flags the listener loop reads.
+/// The owner side: holds the socket and the flags the session reads.
 pub struct Control {
     path: PathBuf,
     /// Set when a client asks to stop the current recording.
     pub stop: Arc<AtomicBool>,
-    phase: Arc<AtomicU8>,
+    pub signals: Signals,
 }
 
 /// Result of [`claim`].
@@ -79,9 +141,12 @@ pub fn claim(path: &Path, msg: &str) -> Result<Claim> {
         }
         Err(e) => return Err(e).with_context(|| format!("cannot bind {}", path.display())),
     };
-    let stop = Arc::new(AtomicBool::new(false));
-    let phase = Arc::new(AtomicU8::new(Phase::Idle as u8));
-    let (stop2, phase2) = (stop.clone(), phase.clone());
+    let signals = Signals {
+        phase: Arc::new(AtomicU8::new(Phase::Idle as u8)),
+        level: Arc::new(AtomicI32::new(-1200)),
+        ..Signals::default()
+    };
+    let sig = signals.clone();
     std::thread::spawn(move || {
         for conn in listener.incoming() {
             let Ok(mut conn) = conn else { continue };
@@ -90,37 +155,76 @@ pub fn claim(path: &Path, msg: &str) -> Result<Claim> {
             if BufReader::new(&conn).read_line(&mut line).is_err() {
                 continue;
             }
-            let reply = answer(line.trim(), &stop2, &phase2);
+            let reply = answer(line.trim(), &sig);
             let _ = writeln!(conn, "{reply}");
         }
     });
     Ok(Claim::Owner(Control {
         path: path.to_path_buf(),
-        stop,
-        phase,
+        stop: signals.stop.clone(),
+        signals,
     }))
 }
 
-fn answer(msg: &str, stop: &AtomicBool, phase: &AtomicU8) -> &'static str {
-    let p = phase.load(Ordering::SeqCst);
-    match msg {
-        "toggle" | "stop" if p == Phase::Listening as u8 => {
-            stop.store(true, Ordering::SeqCst);
+fn answer(msg: &str, s: &Signals) -> String {
+    let set = |f: &AtomicBool| f.store(true, Ordering::SeqCst);
+    let reply = match (s.phase(), msg) {
+        (Phase::Listening, "toggle" | "stop") => {
+            set(&s.stop);
             "stopped"
         }
-        "toggle" | "stop" | "status" if p == Phase::Working as u8 => "busy",
-        "status" if p == Phase::Listening as u8 => "listening",
+        (Phase::Listening, "dismiss") => {
+            set(&s.dismiss);
+            set(&s.stop);
+            "dismissed"
+        }
+        (Phase::Working, "stop" | "cancel") => {
+            set(&s.cancel);
+            "cancelled"
+        }
+        (Phase::Working, "toggle" | "dismiss") => {
+            set(&s.cancel);
+            set(&s.dismiss);
+            "dismissed"
+        }
+        (Phase::Confirming, "approve") => {
+            s.answer.store(1, Ordering::SeqCst);
+            "approved"
+        }
+        (Phase::Confirming, "reject" | "stop" | "cancel") => {
+            s.answer.store(2, Ordering::SeqCst);
+            "rejected"
+        }
+        (Phase::Confirming, "toggle" | "dismiss") => {
+            s.answer.store(2, Ordering::SeqCst);
+            set(&s.dismiss);
+            "dismissed"
+        }
+        (phase, "status") => {
+            let name = match phase {
+                Phase::Listening => "listening",
+                Phase::Working => "working",
+                Phase::Confirming => "confirming",
+                Phase::Idle => "idle",
+            };
+            return format!("{name} {}", s.level.load(Ordering::Relaxed) / 10);
+        }
         _ => "idle",
-    }
+    };
+    reply.to_string()
 }
 
 impl Control {
-    /// Enter a phase; entering `Listening` clears any old stop request.
+    /// Enter a phase; entering `Listening` clears any old stop request, entering
+    /// `Working` an old cancel, entering `Confirming` an old answer.
     pub fn set(&self, p: Phase) {
-        if p == Phase::Listening {
-            self.stop.store(false, Ordering::SeqCst);
+        match p {
+            Phase::Listening => self.stop.store(false, Ordering::SeqCst),
+            Phase::Working => self.signals.cancel.store(false, Ordering::SeqCst),
+            Phase::Confirming => self.signals.answer.store(0, Ordering::SeqCst),
+            Phase::Idle => {}
         }
-        self.phase.store(p as u8, Ordering::SeqCst);
+        self.signals.phase.store(p as u8, Ordering::SeqCst);
     }
 }
 
@@ -156,10 +260,26 @@ mod tests {
             Claim::Owner(_) => panic!("second claim must not own"),
         }
         assert!(owner.stop.load(Ordering::SeqCst));
+        // While working, stop cancels the work and the assistant stays.
         owner.set(Phase::Working);
-        assert_eq!(send(&p, "stop").unwrap().as_deref(), Some("busy"));
+        assert_eq!(send(&p, "status").unwrap().as_deref(), Some("working -120"));
+        assert_eq!(send(&p, "stop").unwrap().as_deref(), Some("cancelled"));
+        assert!(owner.signals.cancelled() && !owner.signals.dismissed());
+        // The key again closes it.
+        assert_eq!(send(&p, "toggle").unwrap().as_deref(), Some("dismissed"));
+        assert!(owner.signals.dismissed());
+        // A plan is answered through the socket.
+        owner.set(Phase::Confirming);
+        assert_eq!(send(&p, "approve").unwrap().as_deref(), Some("approved"));
+        assert_eq!(owner.signals.take_answer(), Some(Answer::Approve));
+        assert_eq!(owner.signals.take_answer(), None);
+        assert_eq!(send(&p, "stop").unwrap().as_deref(), Some("rejected"));
+        assert_eq!(owner.signals.take_answer(), Some(Answer::Reject));
         owner.set(Phase::Listening);
+        assert_eq!(send(&p, "approve").unwrap().as_deref(), Some("idle"));
         assert!(!owner.stop.load(Ordering::SeqCst));
+        owner.set(Phase::Working);
+        assert!(!owner.signals.cancelled());
         drop(owner);
         assert!(!p.exists());
         assert_eq!(send(&p, "stop").unwrap(), None);

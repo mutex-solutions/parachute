@@ -91,6 +91,8 @@ pub struct EarlyTranscriber {
     silent: u64,
     valid: bool,
     task: Option<Receiver<Result<String>>>,
+    /// The transcript of the valid run, once it has arrived.
+    done: Option<String>,
     running: bool,
     rest: Vec<i16>,
 }
@@ -111,6 +113,7 @@ impl EarlyTranscriber {
             silent: 0,
             valid: false,
             task: None,
+            done: None,
             running: false,
             rest: Vec::new(),
         }
@@ -173,6 +176,7 @@ impl EarlyTranscriber {
         }
         // A superseded run: drop it, whether done or not (its thread ends on its own).
         self.task = None;
+        self.done = None;
         self.running = false;
     }
 
@@ -184,15 +188,45 @@ impl EarlyTranscriber {
             let _ = tx.send(stt.transcribe(&pcm, rate));
         });
         self.task = Some(rx);
+        self.done = None;
         self.running = true;
         self.valid = true;
         self.stats.started += 1;
     }
 
+    /// True while a transcript that still covers everything said is being made.
+    pub fn pending(&self) -> bool {
+        self.valid && self.running && self.done.is_none() && self.task.is_some()
+    }
+
+    /// The early transcript, if it has arrived and nothing was said after it. The
+    /// transcript stays available to [`take`](Self::take). Used to judge a pause
+    /// while it lasts (see [`crate::turn`]).
+    pub fn peek(&mut self) -> Option<&str> {
+        if !self.valid {
+            return None;
+        }
+        if self.done.is_none()
+            && let Some(task) = &self.task
+            && let Ok(result) = task.try_recv()
+        {
+            match result {
+                Ok(text) => self.done = Some(text),
+                // A failed run: let a new one start at the next pause.
+                Err(_) => {
+                    self.valid = false;
+                    self.task = None;
+                    self.running = false;
+                }
+            }
+        }
+        self.done.as_deref()
+    }
+
     /// When the recording ends: the early transcript if it covers everything that
     /// was said, else `None` and the caller transcribes the whole recording.
     pub fn take(&mut self, timeout: Duration) -> Option<String> {
-        let (task, valid) = (self.task.take(), self.valid);
+        let (task, valid, done) = (self.task.take(), self.valid, self.done.take());
         self.valid = false;
         self.running = false;
         let task = task?;
@@ -200,7 +234,10 @@ impl EarlyTranscriber {
             return None;
         }
         let t0 = Instant::now();
-        let text = task.recv_timeout(timeout).ok()?.ok()?;
+        let text = match done {
+            Some(t) => t,
+            None => task.recv_timeout(timeout).ok()?.ok()?,
+        };
         if text.trim().is_empty() {
             return None;
         }

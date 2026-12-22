@@ -1,6 +1,6 @@
 # Parachute
 
-An open screen agent for Linux and Android. You give it a task in plain words, and it does the task in your apps.
+An open-source alternative to OpenAI Skydive for Linux and Android. You give it a task in plain words, by voice or text, and it does the task in your apps.
 
 Parachute reads apps through their accessibility tree, not screenshots. A model writes a short program (click this, type that, wait until this holds). Parachute runs it locally and checks every step against a fresh read of the screen. It asks you before anything risky, such as Buy, Pay, Send, Call, Delete or a shell command that changes the system.
 
@@ -17,6 +17,22 @@ Status: early. Omarchy (Hyprland) is the first-class desktop. GNOME works too. A
 | `parachute` | The `parachute` command. |
 
 How the pieces work together, from a spoken task to the done-check, is in [docs/how-it-works.md](docs/how-it-works.md).
+
+## Parachute and OpenAI Skydive
+
+OpenAI Skydive is a voice agent for the Mac that is part of a ChatGPT plan. Parachute does the same kind of work on the platforms Skydive does not cover.
+
+| | Parachute | OpenAI Skydive |
+|---|---|---|
+| Platforms | Linux (Omarchy/Hyprland first, GNOME) and Android | macOS |
+| On the phone | Runs on the phone itself, no computer needed | — |
+| Models | Any Anthropic Messages or OpenAI-compatible endpoint, including local ones | OpenAI's, with a ChatGPT plan |
+| How it sees apps | The accessibility tree, read fresh before every step | Screen recording |
+| Before risky steps | Asks you first (Buy, Pay, Send, Call, Delete, system-changing shell commands) | — |
+| After the task | An independent check that the task is really done | — |
+| Source | Open, Apache-2.0 | Closed |
+
+Parachute is not affiliated with OpenAI. Skydive is OpenAI's product; the comparison describes public behaviour at the time of writing.
 
 ## Install
 
@@ -182,7 +198,13 @@ export SPEECH_BASE_URL=http://127.0.0.1:8000   # an OpenAI-compatible speech ser
 export ELEVENLABS_API_KEY=...                  # ElevenLabs Scribe and Flash
 parachute listen --once                        # speak; it stops when you stop talking
 parachute listen --audio command.wav           # the same, from a WAV file
+parachute listen                               # stays open: talk again after each task, say "stop" to stop
 ```
+
+It waits longer when your words are unfinished ("open the calculator and compute ...") and
+answers sooner after a whole sentence; `PARACHUTE_TURN=patient|normal|fast` tunes it. Begin a
+request with "plan first" (or set `PARACHUTE_PLAN_CHECK=on`) and it says what it will do and
+waits for your yes. Both are described in [docs/voice-turns.md](docs/voice-turns.md).
 
 Building with voice needs the ALSA headers (`alsa-lib`; `libasound2-dev` on Debian and Ubuntu).
 Key bindings for Omarchy and plain Hyprland, and every setting, are in [docs/omarchy.md](docs/omarchy.md).

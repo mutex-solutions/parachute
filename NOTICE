@@ -133,6 +133,21 @@ secret, is written to the runner's temporary folder, reaches Gradle through
 environment variables, and is deleted after the build.
 
 -------------------------------------------------------------------------------
+Omarchy (omarchy-voice) — https://github.com/basecamp/omarchy, commit e82480ce1
+Copyright (c) David Heinemeier Hansson. MIT License.
+Ideas only, no code copied: crates/parachute-voice/src/semantic.rs (a request whose last
+word cannot end a sentence is unfinished) and the continuation of a request in
+crates/parachute-voice/src/session.rs follow the approach of
+default/voice/omarchy_voice/engine.py (_looks_like_incomplete_clause, the stitch window).
+The word lists and the code are our own.
+
+-------------------------------------------------------------------------------
+opensky — https://github.com/saadkamal/opensky, commit 910c29d
+Copyright (c) 2026 Saad Kamal and Opensky contributors. MIT License.
+Ideas only, no code copied: ending a turn sooner when the early transcript is a whole
+command (crates/parachute-voice/src/turn.rs) follows app/speech.js and app/complete.js.
+
+-------------------------------------------------------------------------------
 MIT License text (applies to the portions above, with the copyright lines
 given for each project):
 
