@@ -67,8 +67,10 @@ removes it.
 - It never takes the keyboard (`keyboard_interactivity = none`).
 - The agent does not see it: layer surfaces are not windows, so
   `parachute tree` and `parachute windows` never list it.
-- Cost on a Ryzen 9 7945HX, one core: about 6 % while listening, 9–12 % while
-  working with the glow on, 0 % once an idle pill has settled.
+- Cost on a Ryzen 9 7945HX, one core: about 7 % while listening, 6–9 % while
+  working with the glow on, 7–8 % with a question up, 0 % once an idle pill has
+  settled. The three seconds in which a card opens peak at 11–14 %. Morphs are
+  drawn 60 times a second, settled smoke 12 to 30 times.
   `cargo run --release -p parachute-overlay --example bench` times a frame.
 
 ## Look
