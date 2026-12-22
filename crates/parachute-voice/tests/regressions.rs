@@ -1038,10 +1038,16 @@ fn speaker_open_failed() {
 #[test]
 fn config_mismatch() {
     let mut c = parachute_config::Config::load_from(parachute_config::Paths::in_dir(tmp("config"))).unwrap();
-    c.set("turn.silence_ms", "12000").unwrap();
+    // The config and the voice side agree on the range: what one refuses, the other never sees,
+    // and the largest value the config takes is one the voice side accepts.
+    assert!(
+        c.set("turn.silence_ms", "12000").is_err(),
+        "Config::set accepted 12000"
+    );
+    c.set("turn.silence_ms", "10000").unwrap();
     let vars = c.env_pairs();
     let r = TurnConfig::from_lookup(&|k| vars.iter().find(|(key, _)| key == k).map(|(_, v)| v.clone()));
-    assert!(r.is_ok(), "Config::set accepted 12000; TurnConfig returned {r:?}")
+    assert!(r.is_ok(), "Config::set accepted 10000; TurnConfig returned {r:?}")
 }
 #[test]
 fn explicit_auto() {
