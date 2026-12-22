@@ -96,6 +96,7 @@ class MainActivity : Activity(), TaskRunner.Listener {
         }
         root.addView(lastRun, Kit.lp(top = dp(this, 12)))
         root.isFocusableInTouchMode = true
+        root.defaultFocusHighlightEnabled = false
         Kit.enter(root)
         Speaker.warm(this)
         if (Build.VERSION.SDK_INT >= 33 && !granted(Manifest.permission.POST_NOTIFICATIONS) && savedInstanceState == null && store.welcomed) {

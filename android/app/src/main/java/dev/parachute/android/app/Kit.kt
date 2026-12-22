@@ -254,12 +254,11 @@ object Kit {
             for ((id, name) in options) {
                 val v = text(c, name, 14f, medium = true).apply {
                     gravity = Gravity.CENTER
-                    minHeight = dp(c, 40)
                     isSingleLine = true
                     setOnClickListener { paint(id); onSelect(id) }
                 }
                 cells.add(id to v)
-                addView(v, lp(0, WRAP, 1f))
+                addView(v, lp(0, dp(c, 40), 1f))
             }
             paint(selected)
         }
@@ -300,6 +299,8 @@ object Kit {
         val scroll = ScrollView(a).apply {
             isFillViewport = true
             isVerticalScrollBarEnabled = false
+            // Without this, a keyboard or D-pad user sees the whole page tinted: the system's focus highlight on the scroller.
+            defaultFocusHighlightEnabled = false
             addView(column)
         }
         scroll.setOnApplyWindowInsetsListener { v, insets ->
