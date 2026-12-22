@@ -220,9 +220,13 @@ class AssistantService : Service(), TaskRunner.Listener {
         }
     }
 
+    /** Listens again after [delayMs]. [keepQuiet]: what the pill shows (a result) stays until [quietUntil]. */
     private fun listenLater(delayMs: Long, keepQuiet: Boolean = false) {
-        val left = if (keepQuiet) (quietUntil - SystemClock.uptimeMillis()).coerceAtLeast(0) else 0
-        main.postDelayed({ if (live === this && !voice.listening && !busy()) listen(left) }, delayMs)
+        main.postDelayed({
+            if (live === this && !voice.listening && !busy()) {
+                listen(if (keepQuiet) (quietUntil - SystemClock.uptimeMillis()).coerceAtLeast(0) else 0)
+            }
+        }, delayMs)
     }
 
     private fun onHeard(text: String, timing: VoiceTiming) {
@@ -266,8 +270,8 @@ class AssistantService : Service(), TaskRunner.Listener {
         // The task ended. The overlay shows the result; listen for the next request under it (and for barge-in
         // while the result is spoken), and take the pill back to Listening after a moment.
         if (SettingsStore(this).load().keepListening) {
-            listenLater(RESULT_BEFORE_LISTEN_MS)
             quietUntil = SystemClock.uptimeMillis() + RESULT_SHOWN_MS
+            listenLater(RESULT_BEFORE_LISTEN_MS, keepQuiet = true)
             main.postDelayed({ publishListening() }, RESULT_SHOWN_MS + 50)
         } else {
             main.postDelayed({ if (!voice.listening && !TaskRunner.running) UiBus.publish(UiState.Idle) }, RESULT_SHOWN_MS)
