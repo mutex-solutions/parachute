@@ -487,6 +487,8 @@ mod tests {
             } else {
                 replies[0]
             };
+            // Really taken: the loop times the call itself.
+            std::thread::sleep(std::time::Duration::from_millis(7));
             Ok(Reply {
                 text: text.into(),
                 ms: 7,
@@ -525,7 +527,9 @@ mod tests {
         // The app is handed "Done.", not the planner's note for its segment.
         assert_eq!(out["user_text"], "Done.", "{out}");
         assert_eq!(out["spoken_text"], "Done.", "{out}");
-        assert_eq!(out["outcome"]["model_calls_ms"], json!([7]));
+        let model_ms = out["outcome"]["model_calls_ms"].as_array();
+        assert_eq!(model_ms.map(Vec::len), Some(1), "{out}");
+        assert!(model_ms.is_some_and(|m| m[0].as_u64() >= Some(7)), "{out}");
         assert_eq!(
             out["outcome"]["turns"][0]["actions"].as_array().map(Vec::len),
             Some(1)

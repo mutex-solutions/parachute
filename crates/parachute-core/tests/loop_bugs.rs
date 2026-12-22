@@ -1282,12 +1282,13 @@ fn a_switch_position_is_shown_under_its_name() {
 fn a_twin_of_a_node_that_is_not_shown_says_its_number() {
     // Row A sits in a branch that is too long for the budget; B and C fit.
     let long = "x".repeat(110);
-    let mut nodes: Vec<(&str, &str, u16)> = Vec::new();
-    nodes.push(("group", &long, 0));
-    nodes.push(("group", &long, 1));
-    nodes.push(("button", "More", 2));
-    nodes.push(("button", "More", 0));
-    nodes.push(("button", "More", 0));
+    let nodes = [
+        ("group", long.as_str(), 0),
+        ("group", &long, 1),
+        ("button", "More", 2),
+        ("button", "More", 0),
+        ("button", "More", 0),
+    ];
     let ui = screen(&nodes);
     let text = view::render(&ui, 4);
     let twins: Vec<&str> = text.lines().filter(|l| l.contains("button \"More\"")).collect();
