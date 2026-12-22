@@ -11,8 +11,17 @@
                 <action android:name="dev.parachute.android.debug.RUN" />
                 <action android:name="dev.parachute.android.debug.LISTEN" />
                 <action android:name="dev.parachute.android.debug.STOP" />
+            </intent-filter>
+        </receiver>
+        <!-- The app shell's test hooks (AppDebugReceiver.kt): the pill's actions, a plan, opening a screen. -->
+        <receiver
+            android:name=".AppDebugReceiver"
+            android:exported="true"
+            android:permission="android.permission.DUMP">
+            <intent-filter>
                 <action android:name="dev.parachute.android.debug.ACT" />
                 <action android:name="dev.parachute.android.debug.PLAN" />
+                <action android:name="dev.parachute.android.debug.SCREEN" />
             </intent-filter>
         </receiver>
     </application>

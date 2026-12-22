@@ -21,7 +21,6 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
-import android.widget.Switch
 import android.widget.TextView
 import dev.parachute.android.AppSettings
 import dev.parachute.android.R
@@ -122,12 +121,11 @@ object Kit {
         minHeight = dp(c, 52)
         setPadding(dp(c, 24), 0, dp(c, 24), 0)
         background = pressable(c, bg, 26, fg)
-        if (icon != null) {
-            val d = c.getDrawable(icon)?.mutate()
-            d?.setTint(fg)
-            d?.setBounds(0, 0, dp(c, 20), dp(c, 20))
-            setCompoundDrawablesRelative(d, null, null, null)
-            compoundDrawablePadding = dp(c, 8)
+        if (icon != null) c.getDrawable(icon)?.mutate()?.let { d ->
+            // The icon sits in the text, so icon and label are centred together.
+            d.setTint(fg)
+            d.setBounds(0, 0, dp(c, 20), dp(c, 20))
+            text = android.text.SpannableString("\u00A0\u2002$s").apply { setSpan(android.text.style.ImageSpan(d, android.text.style.ImageSpan.ALIGN_CENTER), 0, 1, 0) }
         }
         isClickable = true
         isFocusable = true
@@ -158,6 +156,7 @@ object Kit {
             setHintTextColor(alpha(col(c, R.color.on_surface_variant), 0.6f))
             inputType = if (secret) InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
             else InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            typeface = Typeface.DEFAULT // A password field would otherwise show its hint in monospace.
             background = round(col(c, R.color.surface_high), dp(c, 14).toFloat())
             setPadding(dp(c, 16), dp(c, 14), dp(c, 16), dp(c, 14))
         }
@@ -168,13 +167,7 @@ object Kit {
 
     /** Title, an optional line under it, and a switch. The whole row toggles. */
     fun switchRow(c: Context, titleText: String, sub: String?, checked: Boolean, onChange: (Boolean) -> Unit): LinearLayout {
-        val sw = Switch(c).apply {
-            isChecked = checked
-            thumbTintList = ColorStateList(arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()), intArrayOf(col(c, R.color.on_primary), col(c, R.color.on_surface_variant)))
-            trackTintList = ColorStateList(arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()), intArrayOf(col(c, R.color.primary), col(c, R.color.surface_high)))
-            if (Build.VERSION.SDK_INT >= 29) { trackTintBlendMode = android.graphics.BlendMode.SRC_IN }
-            setOnCheckedChangeListener { _, on -> onChange(on) }
-        }
+        val sw = Toggle(c).apply { isChecked = checked; this.onChange = onChange }
         return row(c) {
             minimumHeight = dp(c, 56)
             addView(column(c) {
@@ -182,7 +175,7 @@ object Kit {
                 if (sub != null) addView(body(c, sub), lp(top = dp(c, 2)))
             }, lp(0, WRAP, 1f, end = dp(c, 12)))
             addView(sw)
-            setOnClickListener { sw.toggle() }
+            setOnClickListener { sw.performClick() }
         }
     }
 
@@ -259,7 +252,6 @@ object Kit {
         val scroll = ScrollView(a).apply {
             isFillViewport = true
             isVerticalScrollBarEnabled = false
-            clipToPadding = false
             addView(column)
         }
         scroll.setOnApplyWindowInsetsListener { v, insets ->

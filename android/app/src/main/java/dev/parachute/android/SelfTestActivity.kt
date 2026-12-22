@@ -180,7 +180,8 @@ class SelfTestActivity : Activity() {
         return when {
             frames == 0 -> Mark.FAIL to "The microphone gave no audio. Another app may be using it."
             peak == 0 -> Mark.WARN to "Opened, but the signal is pure silence (normal on an emulator without a microphone)."
-            else -> Mark.PASS to "Opened; loudest sample ${peak * 100 / 32768}% of full scale."
+            peak < 40 -> Mark.PASS to "Opened; the room is very quiet (peak $peak of 32768)."
+            else -> Mark.PASS to "Opened and hears sound (peak ${peak * 100 / 32768}% of full scale)."
         }
     }
 

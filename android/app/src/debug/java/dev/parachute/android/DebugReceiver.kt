@@ -5,8 +5,6 @@ import android.content.Context
 import android.content.Intent
 import android.util.Log
 import dev.parachute.android.assist.AssistantService
-import dev.parachute.android.ui.UiAction
-import dev.parachute.android.ui.UiBus
 import java.io.File
 
 /**
@@ -17,8 +15,6 @@ import java.io.File
  *       --es api anthropic --es base_url http://10.0.0.5:8317 --es key "$KEY" --es model some-model
  *   ... -a dev.parachute.android.debug.RUN --es task "Turn on Dark theme"
  *   ... -a dev.parachute.android.debug.LISTEN --es wav speech.wav     (a file in the app's files/ folder)
- *   ... -a dev.parachute.android.debug.ACT --es action Dismiss     (what the pill's buttons do)
- *   ... -a dev.parachute.android.debug.PLAN --es summary "..."     (show a plan, log the answer)
  *   ... -a dev.parachute.android.debug.STOP
  *
  * RUN goes through the activity and LISTEN through the assistant session, so they take exactly the path a typed
@@ -55,22 +51,8 @@ class DebugReceiver : BroadcastReceiver() {
                 if (wav != null && !wav.canRead()) Log.w(TAG, "no such file in files/: ${wav.name}")
                 else {
                     AssistantService.testAudio = wav
-                    if (AssistantService.isOpen) UiBus.act(UiAction.TapToTalk)
+                    AssistantService.live?.listenNow()
                 }
-            }
-            // What the pill's buttons do: TapToTalk, Stop, Dismiss, OpenSettings, PlanYes, PlanNo.
-            "$PREFIX.ACT" -> when (intent.getStringExtra("action")) {
-                "TapToTalk" -> UiBus.act(UiAction.TapToTalk)
-                "Stop" -> UiBus.act(UiAction.Stop)
-                "Dismiss" -> UiBus.act(UiAction.Dismiss)
-                "OpenSettings" -> UiBus.act(UiAction.OpenSettings)
-                "PlanYes" -> UiBus.act(UiAction.PlanAnswer(true))
-                "PlanNo" -> UiBus.act(UiAction.PlanAnswer(false))
-            }
-            // Shows a plan as plan-check mode would, and logs the answer (the core's side is not wired yet).
-            "$PREFIX.PLAN" -> kotlin.concurrent.thread {
-                val yes = dev.parachute.android.assist.PlanCheck.askBlocking(intent.getStringExtra("summary") ?: "Open Settings and turn on Dark theme.")
-                Log.i(TAG, "plan answered: $yes")
             }
             "$PREFIX.STOP" -> TaskRunner.stop()
         }

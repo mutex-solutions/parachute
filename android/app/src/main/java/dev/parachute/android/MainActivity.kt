@@ -109,7 +109,7 @@ class MainActivity : Activity(), TaskRunner.Listener {
             clipToOutline = true
             addView(aurora, FrameLayout.LayoutParams(Kit.MATCH, Kit.MATCH))
             // A veil keeps the text readable over the brightest smoke.
-            addView(View(context).apply { setBackgroundColor(Kit.alpha(Kit.col(context, R.color.surface), 0.42f)) }, FrameLayout.LayoutParams(Kit.MATCH, Kit.MATCH))
+            addView(View(context).apply { setBackgroundColor(Kit.alpha(Kit.col(context, R.color.surface), 0.22f)) }, FrameLayout.LayoutParams(Kit.MATCH, Kit.MATCH))
             addView(mark, FrameLayout.LayoutParams(Kit.WRAP, Kit.WRAP, Gravity.TOP or Gravity.START).apply { setMargins(dp(context, 24), dp(context, 22), 0, 0) })
             addView(Kit.column(context) {
                 gravity = Gravity.CENTER_HORIZONTAL

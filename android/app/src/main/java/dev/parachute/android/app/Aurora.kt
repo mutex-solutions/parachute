@@ -17,10 +17,7 @@ import kotlin.math.sin
  * Redraws at about 30 frames a second and only while attached and visible.
  */
 class Aurora(context: Context) : View(context) {
-    private val colors = intArrayOf(
-        context.getColor(R.color.smoke_a), context.getColor(R.color.smoke_b),
-        context.getColor(R.color.smoke_c), context.getColor(R.color.smoke_d),
-    )
+    private val colors = smoke(context)
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val still = Kit.reduceMotion(context)
     private var phase = 7.0
@@ -55,7 +52,7 @@ class Aurora(context: Context) : View(context) {
         for (i in 0..3) {
             val cx = w * (0.5f + 0.42f * sin(phase * wx[i] + ax[i]).toFloat())
             val cy = h * (0.5f + 0.38f * sin(phase * wy[i] + ay[i]).toFloat())
-            val a = (intensity * (0.55f + 0.35f * shown)).coerceIn(0f, 1f)
+            val a = (intensity * (0.62f + 0.35f * shown)).coerceIn(0f, 1f)
             paint.shader = RadialGradient(
                 cx, cy, radius,
                 intArrayOf(Kit.alpha(colors[i], a), Kit.alpha(colors[i], a * 0.45f), Kit.alpha(colors[i], 0f)),
@@ -64,6 +61,29 @@ class Aurora(context: Context) : View(context) {
             canvas.drawRect(0f, 0f, w, h, paint)
         }
         if (!still && isShown) postInvalidateDelayed(33)
+    }
+
+    companion object {
+        /**
+         * The four smoke colours: the phone's Material You accents (res colours smoke_a..d), made to read as smoke.
+         * Grey or single-hue wallpapers give dull, near-equal accents, so (tokens.md §1.2, the dedupe rule) a colour
+         * whose hue is within 28° of an earlier one is turned by ±40°/80°, and weak colours get more saturation.
+         */
+        fun smoke(context: Context): IntArray {
+            val night = context.resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK == android.content.res.Configuration.UI_MODE_NIGHT_YES
+            val ids = intArrayOf(R.color.smoke_a, R.color.smoke_b, R.color.smoke_c, R.color.smoke_d)
+            val turns = floatArrayOf(0f, 40f, -40f, 80f)
+            val hues = ArrayList<Float>()
+            return IntArray(4) { i ->
+                val hsv = FloatArray(3)
+                android.graphics.Color.colorToHSV(context.getColor(ids[i]), hsv)
+                if (i > 0 && hues.any { d -> Math.abs(((hsv[0] - d + 540f) % 360f) - 180f) < 28f }) hsv[0] = (hues[0] + turns[i] + 360f) % 360f
+                hues.add(hsv[0])
+                hsv[1] = hsv[1].coerceAtLeast(if (night) 0.55f else 0.62f)
+                hsv[2] = if (night) hsv[2].coerceAtLeast(0.92f) else hsv[2].coerceIn(0.70f, 0.90f)
+                android.graphics.Color.HSVToColor(hsv)
+            }
+        }
     }
 
     override fun onVisibilityAggregated(isVisible: Boolean) {

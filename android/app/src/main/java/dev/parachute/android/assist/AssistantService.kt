@@ -54,6 +54,7 @@ class AssistantService : Service(), TaskRunner.Listener {
     /** The last time the user did something; listening stops (the pill stays) after [IDLE_AFTER_MS] without it. */
     private var lastActivityAt = 0L
     private var opened = false
+    private var prewarmedAt = -PREWARM_EVERY_MS
 
     private val actions = UiBus.ActionListener { onAction(it) }
 
@@ -138,7 +139,12 @@ class AssistantService : Service(), TaskRunner.Listener {
         partial = ""
         level = 0f
         quietUntil = if (quietMs > 0) SystemClock.uptimeMillis() + quietMs else 0
-        TaskRunner.prewarm(this)
+        // Open the model connections while the user speaks, but not on every silent restart of the microphone.
+        val now = SystemClock.uptimeMillis()
+        if (now - prewarmedAt > PREWARM_EVERY_MS) {
+            prewarmedAt = now
+            TaskRunner.prewarm(this)
+        }
         voice.start(SettingsStore(this).load(), audio)
     }
 
@@ -147,6 +153,9 @@ class AssistantService : Service(), TaskRunner.Listener {
 
     /** Opens the microphone for the spoken answer to a plan ([PlanCheck]). Safe from any thread. */
     fun listenForAnswer() = main.post { if (live === this && !voice.listening) listen() }
+
+    /** Test hook (debug receiver): drop the current listen and listen again now, with [testAudio] if set. */
+    fun listenNow() = main.post { if (live === this && !busy()) { voice.cancel(); listen() } }
 
     private fun quiet() = SystemClock.uptimeMillis() < quietUntil
 
@@ -323,6 +332,8 @@ class AssistantService : Service(), TaskRunner.Listener {
         private const val RESULT_SHOWN_MS = 6_000L
         private const val RESULT_BEFORE_LISTEN_MS = 400L
         private const val ERROR_SHOWN_MS = 4_000L
+
+        private const val PREWARM_EVERY_MS = 50_000L
 
         /** Without a word for this long, the microphone closes; the pill stays and a tap listens again. */
         private const val IDLE_AFTER_MS = 45_000L

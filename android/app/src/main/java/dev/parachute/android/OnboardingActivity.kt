@@ -47,7 +47,7 @@ class OnboardingActivity : Activity() {
         super.onCreate(savedInstanceState)
         store = SettingsStore(this)
         api = store.load().api
-        step = savedInstanceState?.getInt("step") ?: firstOpen()
+        step = savedInstanceState?.getInt("step") ?: intent.getIntExtra("step", -1).takeIf { it in 0..LAST } ?: firstOpen()
         window.setDecorFitsSystemWindows(false)
         page = Kit.column(this) { setPadding(dp(context, 28), dp(context, 8), dp(context, 28), dp(context, 16)) }
         dots = Kit.row(this) { gravity = Gravity.CENTER }
@@ -119,11 +119,11 @@ class OnboardingActivity : Activity() {
         background = Kit.round(Kit.col(context, R.color.surface), size.toFloat())
         clipToOutline = true
         addView(Aurora(context).apply { intensity = 0.95f; speed = 0.35f }, FrameLayout.LayoutParams(Kit.MATCH, Kit.MATCH))
-        addView(Kit.badge(context, if (ok) R.drawable.ic_check else icon, 76, R.color.bg, if (ok) R.color.ok else R.color.on_surface), FrameLayout.LayoutParams(dp(context, 76), dp(context, 76), Gravity.CENTER))
+        addView(Kit.badge(context, icon, 76, R.color.bg, R.color.on_surface), FrameLayout.LayoutParams(dp(context, 76), dp(context, 76), Gravity.CENTER))
         layoutParams = Kit.lp(size, size, top = dp(context, 20), bottom = dp(context, 28), gravity = Gravity.CENTER_HORIZONTAL)
     }
 
-    private fun chip(text: String, ok: Boolean) = Kit.text(this, text, 13f, if (ok) R.color.ok else R.color.on_surface_variant, medium = true).apply {
+    private fun chip(text: String, ok: Boolean) = Kit.text(this, (if (ok) "✓  " else "") + text, 13f, if (ok) R.color.ok else R.color.on_surface_variant, medium = true).apply {
         background = Kit.round(Kit.alpha(Kit.col(context, if (ok) R.color.ok else R.color.on_surface), 0.12f), dp(context, 16).toFloat())
         setPadding(dp(context, 12), dp(context, 6), dp(context, 12), dp(context, 6))
         layoutParams = Kit.lp(Kit.WRAP, Kit.WRAP, top = dp(context, 16))

@@ -79,7 +79,7 @@ class SettingsActivity : Activity() {
             addView(Kit.navRow(context, R.drawable.ic_check_circle, "Self-test", "Check everything without any AI.") { startActivity(Intent(context, SelfTestActivity::class.java)) })
             addView(Kit.navRow(context, R.drawable.ic_parachute, "Welcome steps", "Go through the setup again.") { startActivity(Intent(context, OnboardingActivity::class.java)) })
         }
-        root.addView(Kit.body(this, "Parachute ${runCatching { Core.nativeVersion() }.getOrDefault("")} · open source, MIT OR Apache-2.0").apply { gravity = android.view.Gravity.CENTER }, Kit.lp(top = dp(this, 20)))
+        root.addView(Kit.body(this, "Parachute ${runCatching { Core.nativeVersion().substringAfterLast(' ') }.getOrDefault("")} · open source, MIT OR Apache-2.0").apply { gravity = android.view.Gravity.CENTER }, Kit.lp(top = dp(this, 20)))
         Kit.enter(root)
     }
 
