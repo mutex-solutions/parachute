@@ -88,7 +88,24 @@ Changes apply the next time a `parachute` command starts. An assistant that is a
 open keeps its values until you close and open it. Key bindings are the exception: after a
 change in `[keys]`, run `parachute setup bindings`.
 
-The Settings window (`parachute settings`) edits the same two files.
+The Settings window (`parachute settings`) edits the same two files. Its first page, "Set up
+Parachute", has the keys most people need: the model, voice in, voice out and the TypeSafe
+Jev key. `parachute setup check` tries them: one tiny request to each service that is set
+up, and a line per section saying that it works or what to fix.
+
+### Speech without any setting
+
+When no speech server and no ElevenLabs key is set, Parachute uses what is on the computer:
+
+- **Voice in:** the dictation tool chosen in Omarchy (Setup > Defaults > Dictation), else
+  another installed one: `voxtype`, `hex`, `superwhisper`. Parachute records the request
+  itself and hands the tool a WAV file. Voxtype and Hex run on the computer. Superwhisper
+  uses the model chosen in its own settings, which may be in the cloud, and lists requests
+  in its history.
+- **Voice out:** `piper` (with a voice in `~/.local/share/piper` or `piper-voices`), else
+  `espeak-ng`, else `spd-say`. With none of them, answers are shown and not spoken.
+
+`voice.stt_command` and `voice.tts_command` name another tool or any command of yours.
 
 ## Every key
 
@@ -101,7 +118,7 @@ The model that plans the work, and where it is served.
 | Key | Type | Default | Environment | Meaning | Example |
 |---|---|---|---|---|---|
 | `model.provider` | "auto" \| "openai" \| "anthropic" | `auto` | `PARACHUTE_API` | Which API the endpoint speaks. `openai` covers every OpenAI-compatible server (OpenRouter, Ollama, llama.cpp, vLLM, LiteLLM). `auto` goes by the endpoint and the key, and asks you to choose when they do not say whose key it is. | `provider = "openai"` |
-| `model.base_url` | string | (unset) | `PARACHUTE_BASE_URL` | Base URL of the model server. Empty: the provider's own (api.openai.com or api.anthropic.com). | `base_url = "http://localhost:11434/v1"` |
+| `model.base_url` | string | (unset) | `PARACHUTE_BASE_URL` | Address of the model server. Empty: https://api.anthropic.com or https://api.openai.com/v1, by API style. | `base_url = "http://localhost:11434/v1"` |
 | `model.name` | string | (unset) | `PARACHUTE_MODEL` | Model id as the endpoint knows it. Empty: the provider default. | `name = "gpt-6.1-terra"` |
 | `model.max_turns` | integer 1..100 | `12` | `PARACHUTE_MAX_TURNS` | How many times the model may plan before Parachute gives up on a task. | `max_turns = 12` |
 | `model.stream` | boolean | `true` | `PARACHUTE_STREAM` | Run each step as soon as the model has written it, instead of waiting for the whole reply. | `stream = true` |
@@ -133,14 +150,16 @@ Speech to text, text to speech and the microphone.
 
 | Key | Type | Default | Environment | Meaning | Example |
 |---|---|---|---|---|---|
-| `voice.stt` | "auto" \| "local" \| "elevenlabs" | `auto` | `PARACHUTE_STT` | `local`: an OpenAI-compatible speech server at `voice.speech_base_url`. `auto`: local when that URL is set, else ElevenLabs when its key is set. | `stt = "local"` |
+| `voice.stt` | "auto" \| "local" \| "elevenlabs" \| "command" | `auto` | `PARACHUTE_STT` | `local`: an OpenAI-compatible speech server at `voice.speech_base_url`. `command`: a dictation tool on this computer (`voice.stt_command`). `auto`: local when that URL is set, else ElevenLabs when its key is set, else the dictation tool. | `stt = "local"` |
+| `voice.stt_command` | string | (unset) | `PARACHUTE_STT_COMMAND` | A dictation tool by name (`superwhisper`, `voxtype`, `hex`), or a command that takes a WAV file (`{file}`) and prints the words. Empty: the tool Omarchy uses. | `stt_command = "voxtype"` |
 | `voice.stt_model` | string | (unset) | `PARACHUTE_STT_MODEL` | Empty: `whisper-1` (local) or `scribe_v2` (ElevenLabs). | `stt_model = "istupakov/parakeet-tdt-0.6b-v3-onnx"` |
 | `voice.stt_language` | string | (unset) | `PARACHUTE_STT_LANGUAGE` | Language code of your speech. Empty: detect. | `stt_language = "en"` |
 | `voice.stt_early` | "auto" \| "on" \| "off" | `auto` | `PARACHUTE_STT_EARLY` | Start transcribing in the pause at the end of a request. `auto`: only for a speech server on this computer or LAN. | `stt_early = "auto"` |
-| `voice.tts` | "auto" \| "local" \| "elevenlabs" \| "off" | `auto` | `PARACHUTE_TTS` | Who speaks the answers. `off`: silent. `auto`: like speech to text. | `tts = "off"` |
+| `voice.tts` | "auto" \| "local" \| "elevenlabs" \| "command" \| "off" | `auto` | `PARACHUTE_TTS` | Who speaks the answers. `command`: a program on this computer (`voice.tts_command`). `off`: silent. `auto`: like speech to text. | `tts = "off"` |
+| `voice.tts_command` | string | (unset) | `PARACHUTE_TTS_COMMAND` | `spd-say`, or a command that gets the text on stdin and writes WAV or raw PCM to stdout. Empty: a voice found on this computer. | `tts_command = "espeak-ng --stdin --stdout"` |
 | `voice.tts_model` | string | (unset) | `PARACHUTE_TTS_MODEL` | Empty: `tts-1` (local) or `eleven_flash_v2_5` (ElevenLabs). | `tts_model = "speaches-ai/Kokoro-82M-v1.0-ONNX"` |
 | `voice.tts_voice` | string | (unset) | `PARACHUTE_TTS_VOICE` | Empty: `alloy` (local) or a premade ElevenLabs voice. | `tts_voice = "af_heart"` |
-| `voice.tts_rate` | integer 8000..96000 | `24000` | `PARACHUTE_TTS_RATE` | Sample rate of the local server's raw PCM, in Hz. | `tts_rate = 24000` |
+| `voice.tts_rate` | integer 8000..96000 | `24000` | `PARACHUTE_TTS_RATE` | Sample rate of raw PCM from the local server or the speaking command, in Hz. | `tts_rate = 24000` |
 | `voice.speech_base_url` | string | (unset) | `SPEECH_BASE_URL` | Base URL of the local OpenAI-compatible speech server (speaches, for example). | `speech_base_url = "http://localhost:8000/v1"` |
 | `voice.mic` | string | (unset) | `PARACHUTE_MIC` | A microphone name or part of one (see `parachute listen --list-mics`). Empty: the default input. | `mic = "MV7"` |
 
@@ -202,7 +221,7 @@ API keys. Stored in secrets.toml (mode 0600), never in config.toml.
 | `secrets.api_key` | string | (unset) | `PARACHUTE_API_KEY` | The key for the model endpoint. | `api_key = "sk-..."` |
 | `secrets.speech_api_key` | string | (unset) | `SPEECH_API_KEY` | The key for the local speech server, when it wants one. | `speech_api_key = "sk-..."` |
 | `secrets.elevenlabs_api_key` | string | (unset) | `ELEVENLABS_API_KEY` | For ElevenLabs speech to text and text to speech. | `elevenlabs_api_key = "sk_..."` |
-| `secrets.typesafe_api_key` | string | (unset) | `TYPESAFE_API_KEY` | For the Jev done-checker. | `typesafe_api_key = "ts_..."` |
+| `secrets.typesafe_api_key` | string | (unset) | `TYPESAFE_API_KEY` | TypeSafe Jev double-checks that a task is really done before Parachute says so. Optional, recommended. | `typesafe_api_key = "ts_..."` |
 
 <!-- generated:end -->
 

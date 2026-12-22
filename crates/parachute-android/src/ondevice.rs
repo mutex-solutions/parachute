@@ -466,6 +466,23 @@ pub fn test_model(request: &Value) -> Value {
     }
 }
 
+/// `{"op":"test_jev","key":"..."}`: one tiny question to TypeSafe Jev, for "Save and test".
+pub fn test_jev(request: &Value) -> Value {
+    let key = request["key"].as_str().unwrap_or("").trim();
+    if key.is_empty() {
+        return json!({"ok": false, "error": "no Jev key"});
+    }
+    let mut jev = Jev {
+        key: key.into(),
+        model: "jev-latest".into(),
+    };
+    let start = std::time::Instant::now();
+    match jev.is_done("Say hello", "The screen shows: hello") {
+        Ok(_) => json!({"ok": true, "ms": u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX)}),
+        Err(e) => json!({"ok": false, "error": format!("{e:#}")}),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -732,6 +749,13 @@ mod tests {
             "http://",
         ] {
             assert!(check_url(url).is_err(), "{url}");
+        }
+    }
+
+    #[test]
+    fn a_jev_test_needs_a_key() {
+        for request in [json!({}), json!({"key": "  "})] {
+            assert_eq!(test_jev(&request)["ok"], json!(false));
         }
     }
 }

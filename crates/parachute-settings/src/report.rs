@@ -104,11 +104,13 @@ pub fn progress(line: &str) -> Option<Progress> {
 }
 
 /// The page of this window where a check can be put right, and the button's text.
-pub fn page_for(id: &str) -> Option<(&'static str, &'static str)> {
+pub fn page_for(id: &str, detail: &str) -> Option<(&'static str, &'static str)> {
     match id {
-        "model" | "model endpoint" => Some(("model", "Open Model")),
-        "voice" | "speech server" | "elevenlabs" => Some(("voice", "Open Voice")),
-        "typesafe" => Some(("checker", "Open Checker")),
+        // The switch is on the Checker page, the key on Setup.
+        "typesafe" if detail.starts_with("Switched off") => Some(("checker", "Open Checker")),
+        "model" | "model endpoint" | "voice" | "speech server" | "elevenlabs" | "typesafe" => {
+            Some(("setup", "Open Setup"))
+        }
         _ => None,
     }
 }
@@ -196,8 +198,8 @@ mod tests {
             "1 of 2 passed · 1 to look at · 1 not set up · 4.1 s"
         );
         assert!(passed(&checks));
-        assert_eq!(page_for("speech server"), Some(("voice", "Open Voice")));
-        assert_eq!(page_for("tmux"), None);
+        assert_eq!(page_for("speech server", ""), Some(("setup", "Open Setup")));
+        assert_eq!(page_for("tmux", ""), None);
     }
 
     #[test]
