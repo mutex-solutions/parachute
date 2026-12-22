@@ -94,11 +94,23 @@ object Overlay : UiBus.StateListener, OverlayHooks, Aura.Host {
         main.post { if (up != shade) { shade = up; applyLock() } }
     }
 
+    /** True while a task runs under the open shade: then only Stop shows and takes touches, no card, glow or marks. */
+    private val stopOnly: Boolean
+        get() = !locked && shade && UiBus.current.let { it is UiState.Working || it is UiState.Approval }
+    private var wasStopOnly = false
+
     private fun applyLock() {
         if (hiddenForShot) return
+        val only = stopOnly
         setShown(!away)
         hiddenForShot = false
-        touches.forEach { setTouchable(it, !away) }
+        pill?.bare = only
+        if (only) { marks?.alpha = 0f; aura?.setAlpha(0f) }
+        val stop = pill?.stopBounds()?.apply { offset(0, drop) }
+        touches.forEach { setTouchable(it, !away && (!only || (stop != null && Rect.intersects(it.home, stop)))) }
+        // Back from under the shade, an answer button is live only after a moment, like a card that just appeared.
+        if (wasStopOnly && !only) pill?.rearm()
+        wasStopOnly = only
     }
 
     /** Debug builds: draw the Android 11/12 effects on any phone. Takes effect the next time the pill opens. */
@@ -350,7 +362,8 @@ object Overlay : UiBus.StateListener, OverlayHooks, Aura.Host {
                 pill?.ghost = false
                 pill?.stopAway = false
                 unwindow(spare); spare = null
-                touches.forEach { setTouchable(it, !away) }
+                touches.forEach { setTouchable(it, true) }
+                if (locked || shade) applyLock()
             }
         }
     }
@@ -380,7 +393,7 @@ object Overlay : UiBus.StateListener, OverlayHooks, Aura.Host {
             delay(50)
             return block()
         } finally {
-            withContext(NonCancellable + Dispatchers.Main.immediate) { setShown(!away); hiddenForShot = false }
+            withContext(NonCancellable + Dispatchers.Main.immediate) { setShown(true); hiddenForShot = false; if (locked || shade) applyLock() }
         }
     }
 

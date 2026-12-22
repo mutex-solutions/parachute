@@ -116,8 +116,17 @@ internal class PillView(context: Context) : ViewGroup(context) {
     /** Stop is not drawn here for a moment: the agent taps right under it and a spare Stop shows elsewhere. */
     var stopAway = false
         set(v) { if (field != v) { field = v; invalidate() } }
-    private val vis: Float get() = opacity * (if (ghost) 0.25f else 1f)
-    private val visInk: Float get() = if (ghost) 0f else opacity
+    /**
+     * Only Stop is drawn: the notification shade is open while a task runs, and nothing of the pill but the way out
+     * may lie over the quick-settings tiles.
+     */
+    var bare = false
+        set(v) { if (field != v) { field = v; invalidate() } }
+    /** Answer buttons take no taps for [SETTLE_MS] from here (set when the card comes back from under the shade). */
+    private var guardFrom = 0L
+    fun rearm() { guardFrom = SystemClock.uptimeMillis() }
+    private val vis: Float get() = if (bare) 0f else opacity * (if (ghost) 0.25f else 1f)
+    private val visInk: Float get() = if (ghost || bare) 0f else opacity
     private var hiding = false
     private var hideAt = 0L
     private var onGone: (() -> Unit)? = null
@@ -285,7 +294,7 @@ internal class PillView(context: Context) : ViewGroup(context) {
 
     /** False for the answer buttons of a question that has only just appeared: a tap meant for the app below must not answer it. */
     fun accepts(hit: Hit): Boolean =
-        (hit.id != ID_YES && hit.id != ID_NO) || scene?.kind != Kind.APPROVAL || SystemClock.uptimeMillis() - approvalShownAt >= SETTLE_MS
+        (hit.id != ID_YES && hit.id != ID_NO) || scene?.kind != Kind.APPROVAL || SystemClock.uptimeMillis() - max(approvalShownAt, guardFrom) >= SETTLE_MS
 
     /** The pill in words, for screen readers. */
     fun describe(): String {
