@@ -40,6 +40,7 @@ class HelpActivity : Activity() {
         root.addView(Kit.textButton(this, "Documentation and source code") {
             runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(DOCS))) }
         }, Kit.lp(top = dp(this, 4)))
+        root.addView(Kit.textButton(this, "Open-source licences") { startActivity(Intent(this, LicensesActivity::class.java)) }, Kit.lp(top = dp(this, 4)))
         Kit.enter(root)
     }
 
