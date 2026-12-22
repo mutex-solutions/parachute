@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.view.View
+import android.widget.TextView
 import dev.parachute.android.R
 import dev.parachute.android.voice.Capture
 import dev.parachute.android.voice.MicSource
@@ -14,39 +15,33 @@ import kotlin.math.log10
 import kotlin.math.sqrt
 
 /**
- * A live microphone level meter for Settings: tap it and it listens for eight seconds, showing the level as a bar
+ * A live microphone level meter for Settings: it listens for up to eight seconds, then says whether it heard you, showing the level as a bar
  * (the same -52..-16 dB scale that drives the pill's smoke, tokens.md §4.7). Nothing is recorded or sent.
  */
-class MicMeter(context: Context) : View(context) {
+class MicMeter private constructor(context: Context, private val onChange: (note: String, running: Boolean) -> Unit) : View(context) {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val d = resources.displayMetrics.density
-    private val track = context.getColor(R.color.surface_high)
+    // Strong enough to be seen at rest: an empty meter still has to look like a meter.
+    private val track = Kit.alpha(context.getColor(R.color.on_surface_variant), 0.5f)
     private val ok = context.getColor(R.color.ok)
     private val warn = context.getColor(R.color.warn)
-    private val ink = context.getColor(R.color.on_surface_variant)
     @Volatile private var running = false
     @Volatile private var level = 0f
     private var shown = 0f
-    private var note = "Tap to test the microphone"
-
-    init {
-        isClickable = true
-        contentDescription = "Microphone level. Tap to test."
-        setOnClickListener { start() }
-    }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) =
-        setMeasuredDimension(MeasureSpec.getSize(widthMeasureSpec), (44 * d).toInt())
+        setMeasuredDimension(MeasureSpec.getSize(widthMeasureSpec), (10 * d).toInt())
 
-    private fun start() {
-        if (running) return
+    /** Starts the test, or ends a running one early. */
+    private fun toggle() {
+        if (running) { running = false; return }
         if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            note = "Allow the microphone first (welcome steps)"
-            invalidate()
+            dev.parachute.android.PermissionActivity.show(context, dev.parachute.android.PermissionActivity.MICROPHONE)
             return
         }
         running = true
-        note = "Listening… say something"
+        say("Say something…")
+        var loudest = 0f
         thread(name = "parachute-meter") {
             try {
                 MicSource().use { mic ->
@@ -59,16 +54,24 @@ class MicMeter(context: Context) : View(context) {
                         for (i in 0 until n) { val v = frame[i] / 32768.0; sum += v * v }
                         val db = 20 * log10(sqrt(sum / n) + 1e-7)
                         level = ((db + 52) / 36).toFloat().coerceIn(0f, 1f)
+                        loudest = maxOf(loudest, level)
                     }
                 }
-                note = "Tap to test again"
+                val heard = loudest > 0.25f
+                running = false
+                post { say(if (heard) "Works · Parachute hears you" else "Heard nothing. Speak louder and test again.") }
             } catch (e: Exception) {
-                note = "The microphone is busy or unavailable"
+                running = false
+                post { say("Another app is using the microphone. Close it and test again.") }
             }
             running = false
             level = 0f
-            postInvalidate()
         }
+        invalidate()
+    }
+
+    private fun say(text: String) {
+        onChange(text, running)
         invalidate()
     }
 
@@ -90,9 +93,27 @@ class MicMeter(context: Context) : View(context) {
             val x = i * (seg + gap)
             canvas.drawRoundRect(x, 0f, x + seg, barH, 2 * d, 2 * d, paint)
         }
-        paint.color = ink
-        paint.textSize = 14 * resources.displayMetrics.scaledDensity
-        canvas.drawText(note, 0f, barH + 22 * d, paint)
         if (running || shown > 0.01f) postInvalidateOnAnimation()
+    }
+
+    companion object {
+        /** The test as a row of a group: what it is, a button, and the meter while it listens. */
+        fun row(c: Context): View = Kit.column(c) {
+            setBackgroundColor(Kit.col(c, R.color.surface))
+            lateinit var button: TextView
+            lateinit var note: TextView
+            lateinit var meter: MicMeter
+            meter = MicMeter(c) { text, running ->
+                note.text = text
+                button.text = if (running) "Stop" else "Test"
+                meter.visibility = if (running) View.VISIBLE else View.GONE
+            }.apply { visibility = View.GONE }
+            button = Kit.smallButton(c, "Test", primary = false) { meter.toggle() }
+            val line = Kit.line(c, R.drawable.ic_l_mic, "Microphone test", "Check that Parachute can hear you", button)
+            note = line.findViewWithTag("sub")
+            note.accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+            addView(line)
+            addView(meter, Kit.lp(start = Kit.dp(c, 60), end = Kit.dp(c, 16), bottom = Kit.dp(c, 16)))
+        }
     }
 }

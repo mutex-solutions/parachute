@@ -84,16 +84,16 @@ class AgentService : Service() {
             runCatching { manager(s).notify(RUNNING_ID, running(s, line)) }
         }
 
-        /** Ends the service and leaves the result as a normal notification. */
-        fun finish(context: Context, result: String) {
+        /** Ends the service and leaves the result as a normal notification: [title] says how it ended. */
+        fun finish(context: Context, title: String, result: String) {
             live?.end()
             // The open session's notification already shows the result (one notification, not a log of them).
             if (dev.parachute.android.assist.AssistantService.isOpen) return
             runCatching {
                 manager(context).notify(
                     RESULT_ID,
-                    Notification.Builder(context, CHANNEL).setSmallIcon(R.drawable.ic_parachute)
-                        .setContentTitle("Parachute").setContentText(result).setStyle(Notification.BigTextStyle().bigText(result))
+                    Notification.Builder(context, CHANNEL).setSmallIcon(R.drawable.ic_parachute_small).setColor(context.getColor(R.color.primary))
+                        .setContentTitle(title).setContentText(result).setStyle(Notification.BigTextStyle().bigText(result))
                         .setContentIntent(open(context)).setAutoCancel(true).build(),
                 )
             }
@@ -112,8 +112,9 @@ class AgentService : Service() {
             val stop = PendingIntent.getService(
                 c, 1, Intent(c, AgentService::class.java).setAction(ACTION_STOP), PendingIntent.FLAG_IMMUTABLE,
             )
-            return Notification.Builder(c, CHANNEL).setSmallIcon(R.drawable.ic_parachute)
-                .setContentTitle("Parachute is working").setContentText(line.take(120))
+            return Notification.Builder(c, CHANNEL).setSmallIcon(R.drawable.ic_parachute_small).setColor(c.getColor(R.color.primary))
+                .apply { if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE) }
+                .setContentTitle("Working").setContentText(line.take(120))
                 .setOngoing(true).setOnlyAlertOnce(true).setContentIntent(open(c))
                 .addAction(Notification.Action.Builder(null, "Stop", stop).build())
                 .build()
