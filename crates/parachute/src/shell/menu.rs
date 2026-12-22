@@ -137,6 +137,38 @@ fn first_known(tries: &[&[&str]]) -> Result<()> {
     Ok(())
 }
 
+/// Does this build have the on-screen assistant (`parachute assistant`)?
+fn assistant_known() -> bool {
+    me().args(["assistant", "status"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.code() != Some(2))
+}
+
+/// Wait up to three seconds for the assistant to answer on its socket.
+fn came_up() -> bool {
+    for _ in 0..12 {
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        if super::state::ask_pill().is_some() {
+            // It can come up and leave at once when its listening session fails.
+            std::thread::sleep(std::time::Duration::from_millis(1200));
+            return super::state::ask_pill().is_some();
+        }
+    }
+    false
+}
+
+/// A desktop notification (and a line on stderr, for a terminal).
+fn tell(title: &str, body: &str) {
+    eprintln!("parachute: {title}. {body}");
+    let _ = Command::new("notify-send")
+        .args(["--app-name", "Parachute", title, body])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
 /// A terminal that floats over the desktop and shows `command`.
 fn in_terminal(command: &str) -> Result<()> {
     let hold = format!("{command}; echo; echo 'Press Enter to close.'; read _");
@@ -159,7 +191,17 @@ fn in_terminal(command: &str) -> Result<()> {
 /// Do one action.
 pub fn act(action: Action) -> Result<()> {
     match action {
-        Action::Talk => first_known(&[&["assistant", "toggle"], &["listen", "--once"]]),
+        Action::Talk => {
+            let was_open = super::state::ask_pill().is_some();
+            first_known(&[&["assistant", "toggle"], &["listen", "--once"]])?;
+            if !was_open && assistant_known() && !came_up() {
+                tell(
+                    "The assistant did not start",
+                    "Most often no voice is set up. Open Settings → Voice, or run `parachute doctor`.",
+                );
+            }
+            Ok(())
+        }
         Action::Stop => first_known(&[&["stop"], &["listen", "--stop"]]),
         Action::Quit => {
             first_known(&[&["assistant", "close"], &["listen", "--stop"]])?;
