@@ -84,6 +84,8 @@ pub struct Content {
     pub detail: String,
     /// Right-aligned small print (step number, elapsed).
     pub meta: String,
+    /// The meta text gives way when the request would not fit beside it.
+    pub meta_yields: bool,
     pub end: End,
     /// Expanded phases: the text under the header, and whether it sits in a well.
     pub body: String,
@@ -115,6 +117,8 @@ const ONE_LINE: usize = 58;
 const STILL_LISTENING: f64 = 1.8;
 /// A wait this long shows its seconds.
 const WAIT_SHOWN: f64 = 2.0;
+/// A wait this long is shown even when the request has to scroll for it.
+const LONG_WAIT: f64 = 10.0;
 /// An opening pill stays a bare mark this long before it says "Starting…".
 const OPENING_QUIET: f64 = 0.7;
 
@@ -392,6 +396,7 @@ impl Content {
             title: String::new(),
             detail: String::new(),
             meta: String::new(),
+            meta_yields: false,
             end: End::Close,
             body: String::new(),
             body_in_well: false,
@@ -452,9 +457,17 @@ impl Content {
                             "Checking the result"
                         }
                         .into()
-                    } else if !m.status.is_empty() && !(m.status == "Thinking" && quiet > 8.0) {
+                    } else if !m.status.is_empty()
+                        && !(matches!(m.status.as_str(), "Thinking" | "Planning the next step")
+                            && quiet > 8.0)
+                    {
                         // What it is doing this moment (a model call, a wait, a step) leads.
-                        shorten(&format!("{}…", first_upper(&m.status)), 44)
+                        // The planner's own words are long and say no more than "Thinking".
+                        let status = match m.status.as_str() {
+                            "Planning the next step" => "Thinking",
+                            other => other,
+                        };
+                        shorten(&format!("{}…", first_upper(status)), 44)
                     } else if m.step_title.is_empty() && m.actions > 0 {
                         // It acts before it named a step: the edge glows, so do not say "Thinking".
                         "Working…".into()
@@ -484,6 +497,8 @@ impl Content {
                     } else {
                         String::new()
                     };
+                    // The request matters more than a step number or a short wait.
+                    c.meta_yields = quiet < LONG_WAIT;
                     c.keycap = "Esc".into();
                 }
             }
@@ -543,7 +558,13 @@ impl Content {
             }
             Phase::Error => {
                 c.glyph = Glyph::Bang;
+                // The headline says that it did not work: the text says why.
                 let text = first_upper(&m.error);
+                let text = match text.strip_prefix("I can't do that. ") {
+                    Some(why) if !why.trim().is_empty() => first_upper(why.trim()),
+                    _ => text,
+                }
+                .replace('\'', "’");
                 if text.chars().count() > ONE_LINE {
                     c.title = "That did not work".into();
                     c.body = shorten(&text, 400);
@@ -740,7 +761,13 @@ pub fn layout(c: &Content, m: &mut dyn Measure) -> Layout {
     } else {
         l.key_w + KEY_GAP
     };
-    let meta_block = if c.meta.is_empty() { 0.0 } else { 12.0 + l.meta_w };
+    if c.meta_yields && l.detail_w > 0.0 {
+        let room = busy_width(&c.fit, m) - TEXT_X - (12.0 + l.meta_w + key_block + end_w + 6.0);
+        if l.title_w + l.detail_w > room + 1.0 {
+            l.meta_w = 0.0;
+        }
+    }
+    let meta_block = if l.meta_w > 0.0 { 12.0 + l.meta_w } else { 0.0 };
     l.meta_right = end_w + 6.0 + key_block;
     let right = meta_block + key_block + end_w + 6.0;
     l.w = match c.phase {
@@ -945,6 +972,7 @@ pub(crate) mod tests {
         let c = Content::of(&m, 0.5);
         assert_eq!(c.title, "Opening the Files application window now");
         assert_eq!(c.meta, "Step 3");
+        assert!(c.meta_yields && !Content::of(&m, 12.0).meta_yields);
         assert_eq!(Content::of(&m, 3.2).meta, "3 s");
         // What the agent is doing this moment leads, until the next step or the check.
         let mut waiting = m.clone();
@@ -961,7 +989,13 @@ pub(crate) mod tests {
         let l = layout(&c, &mut Mono);
         assert_eq!(l.w, MAX_BUSY_W);
         assert!(l.text_w < l.title_w + l.detail_w);
-        // Beside a long headline there is no room to read a scrolling request: it is left out.
+        // The step number gives its room to the request.
+        assert_eq!(l.meta_w, 0.0);
+        assert!(matches!(l.row, Row::Detail { .. }), "{:?}", l.row);
+        // A long wait keeps its clock; beside it and a long headline there is no room to read a
+        // scrolling request: it is left out.
+        let l = layout(&Content::of(&m, 75.0), &mut Mono);
+        assert!(l.meta_w > 0.0);
         assert_eq!(l.row, Row::TitleOnly);
         let mut short = m.clone();
         short.step_title = "open Files".into();
@@ -1032,6 +1066,40 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_normal_request_fits_beside_what_the_planner_does() {
+        let task = "Open the calculator and work out 12 times 12.";
+        let mut m = model(&[
+            UiEvent::Working { task: task.into() },
+            UiEvent::Step {
+                index: 1,
+                title: "Open calculator".into(),
+            },
+        ]);
+        m.apply(
+            &UiEvent::Doing {
+                text: "Planning the next step".into(),
+            },
+            0.0,
+        );
+        for t in [0.5, 2.5, 5.0] {
+            let c = Content::of(&m, t);
+            assert_eq!(c.title, "Thinking…");
+            assert_eq!(layout(&c, &mut Mono).row, Row::Fits, "at {t} s");
+        }
+    }
+
+    #[test]
+    fn an_error_card_says_once_that_it_did_not_work() {
+        let why = "The calculator does not show its display to other apps, so I can't check it.";
+        let m = model(&[UiEvent::Error {
+            message: format!("I can't do that. {why}"),
+        }]);
+        let c = Content::of(&m, 0.5);
+        assert_eq!(c.title, "That did not work");
+        assert_eq!(c.body, why.replace('\'', "’"));
+    }
+
+    #[test]
     fn a_row_that_is_too_long_scrolls_there_and_back() {
         assert_eq!(marquee(0.0, 5.0), 0.0);
         let over = 96.0;
@@ -1051,11 +1119,7 @@ pub(crate) mod tests {
             },
         ]);
         let l = layout(&Content::of(&m, 1.0), &mut Mono);
-        assert!(
-            matches!(l.row, Row::Title { over } if over > 100.0),
-            "{:?}",
-            l.row
-        );
+        assert!(matches!(l.row, Row::Title { over } if over > 40.0), "{:?}", l.row);
     }
 
     #[test]

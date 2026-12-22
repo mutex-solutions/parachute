@@ -582,7 +582,7 @@ impl Painter {
 
         // The row: title, detail, meta.
         let end_block = if c.end == End::None { 0.0 } else { 36.0 };
-        let meta_block = if c.meta.is_empty() { 0.0 } else { 12.0 + l.meta_w };
+        let meta_block = if l.meta_w > 0.0 { 12.0 + l.meta_w } else { 0.0 };
         let key_block = if c.keycap.is_empty() {
             0.0
         } else {
@@ -639,7 +639,7 @@ impl Painter {
                 }
             }
         }
-        if !c.meta.is_empty() {
+        if l.meta_w > 0.0 {
             let m = fonts.mask(&c.meta, META_SIZE * s, false, None, 1);
             let x = right - l.meta_right * s - m.w as f32;
             if x > left + TEXT_X * s {

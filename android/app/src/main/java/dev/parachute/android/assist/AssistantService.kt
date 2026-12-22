@@ -276,7 +276,7 @@ class AssistantService : Service(), TaskRunner.Listener {
             nothingHeard -> if (!quiet()) UiBus.publish(UiState.Idle) else main.postDelayed({ if (!voice.listening && !TaskRunner.running) UiBus.publish(UiState.Idle) }, quietUntil - now)
             else -> {
                 UiBus.publish(UiState.Error(message))
-                main.postDelayed({ if (!voice.listening && !TaskRunner.running && UiBus.current is UiState.Error) UiBus.publish(UiState.Idle) }, ERROR_SHOWN_MS)
+                main.postDelayed({ if (!voice.listening && !TaskRunner.running && UiBus.current is UiState.Error) UiBus.publish(UiState.Idle) }, errorShownMs(message))
             }
         }
     }
@@ -361,7 +361,7 @@ class AssistantService : Service(), TaskRunner.Listener {
             val why = TaskRunner.lines().lastOrNull() ?: "Could not start."
             UiBus.publish(UiState.Error(why))
             // A problem the user has to fix (no key, no connection) stays until they tap or close the pill.
-            if (!dev.parachute.android.app.Problems.isLine(why)) main.postDelayed({ if (UiBus.current is UiState.Error && !TaskRunner.running) UiBus.publish(UiState.Idle) }, ERROR_SHOWN_MS)
+            if (!dev.parachute.android.app.Problems.isLine(why)) main.postDelayed({ if (UiBus.current is UiState.Error && !TaskRunner.running) UiBus.publish(UiState.Idle) }, errorShownMs(why))
         }
     }
 
@@ -466,7 +466,10 @@ class AssistantService : Service(), TaskRunner.Listener {
         /** A result stays on the pill this long before it goes back to Listening. */
         private const val RESULT_SHOWN_MS = 6_000L
         private const val RESULT_BEFORE_LISTEN_MS = 400L
-        private const val ERROR_SHOWN_MS = 4_000L
+
+        /** An error stays long enough to be read: 4 s and 40 ms for each character, at most 10 s (as on the desktop). */
+        private fun errorShownMs(text: String): Long = (4_000L + 40L * text.length).coerceAtMost(10_000L)
+
         /** An unfinished sentence is joined with what follows at most this many times. */
         private const val MAX_JOINS = 2
 
