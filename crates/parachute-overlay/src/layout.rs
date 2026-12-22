@@ -234,6 +234,15 @@ fn clock(secs: f64) -> String {
     format!("{}:{:02}", s / 60, s % 60)
 }
 
+/// A wait's length: whole seconds under a minute ("3 s"), then minutes and seconds.
+fn wait_clock(secs: f64) -> String {
+    if secs < 60.0 {
+        format!("{} s", secs.max(0.0) as u64)
+    } else {
+        clock(secs)
+    }
+}
+
 fn first_upper(s: &str) -> String {
     let mut c = s.chars();
     match c.next() {
@@ -322,6 +331,9 @@ impl Content {
                             "Checking the result"
                         }
                         .into()
+                    } else if !m.status.is_empty() && !(m.status == "Thinking" && quiet > 8.0) {
+                        // What it is doing this moment (a model call, a wait, a step) leads.
+                        shorten(&format!("{}…", first_upper(&m.status)), 44)
                     } else if m.step_title.is_empty() {
                         if quiet > 8.0 {
                             "Still thinking…"
@@ -342,10 +354,11 @@ impl Content {
                     } else {
                         String::new()
                     };
-                    // No clock, unless a step stalls.
-                    if quiet > 10.0 {
+                    // Live progress: any wait of over a second counts up, so the pill never
+                    // stands still while the model thinks or an app loads.
+                    if quiet >= 1.0 {
                         let sep = if c.meta.is_empty() { "" } else { " · " };
-                        c.meta = format!("{}{sep}{}", c.meta, clock(quiet));
+                        c.meta = format!("{}{sep}{}", c.meta, wait_clock(quiet));
                     }
                     c.keycap = "Esc".into();
                 }
@@ -695,11 +708,13 @@ pub(crate) mod tests {
         let m = model(&[UiEvent::Working {
             task: "open files".into(),
         }]);
-        let c = Content::of(&m, 2.0);
-        // The headline says what it is doing; the task comes second; no clock.
+        let c = Content::of(&m, 0.5);
+        // The headline says what it is doing; the task comes second; no clock in the first second.
         assert_eq!(c.title, "Thinking…");
         assert_eq!(c.detail, "Open files");
         assert_eq!(c.meta, "");
+        // A wait of over a second counts up.
+        assert_eq!(Content::of(&m, 2.0).meta, "2 s");
         assert_eq!((c.end, c.keycap.as_str()), (End::Stop, "Esc"));
         assert_eq!(Content::of(&m, 9.0).title, "Still thinking…");
         // One width for the whole task, so Stop stays where it is.
@@ -714,9 +729,19 @@ pub(crate) mod tests {
                 title: "open the Files application window now".into(),
             },
         ]);
-        let c = Content::of(&m, 2.0);
+        let c = Content::of(&m, 0.5);
         assert_eq!(c.title, "Opening the Files application window now");
         assert_eq!(c.meta, "step 3");
+        assert_eq!(Content::of(&m, 3.2).meta, "step 3 · 3 s");
+        // What the agent is doing this moment leads, until the next step or the check.
+        let mut waiting = m.clone();
+        waiting.apply(
+            &UiEvent::Status {
+                text: "Waiting for Pictures".into(),
+            },
+            0.0,
+        );
+        assert_eq!(Content::of(&waiting, 0.5).title, "Waiting for Pictures…");
         // A stalled step shows for how long.
         assert_eq!(Content::of(&m, 75.0).meta, "step 3 · 1:14");
         let l = layout(&c, &mut Mono);

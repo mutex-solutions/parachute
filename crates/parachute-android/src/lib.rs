@@ -467,6 +467,19 @@ impl<T: Transport> parachute_core::agent::Platform for AndroidPlatform<T> {
             .collect()
     }
 
+    fn can_open(&mut self, name: &str) -> bool {
+        // Exactly one installed app with this label or package; nothing is guessed.
+        let t = name.trim().to_lowercase();
+        !self.dry_run
+            && !t.is_empty()
+            && self
+                .apps
+                .iter()
+                .filter(|(p, l)| p.to_lowercase() == t || l.to_lowercase() == t)
+                .count()
+                == 1
+    }
+
     fn notes(&mut self) -> String {
         let apps: Vec<String> = self
             .apps

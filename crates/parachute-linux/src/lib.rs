@@ -5,6 +5,7 @@ pub mod hypr;
 pub mod hypr_lua;
 pub mod input;
 pub mod launch;
+pub mod launch_wait;
 pub mod mutter;
 pub mod term_context;
 pub mod terminal;
@@ -422,9 +423,18 @@ impl LinuxBackend {
                 }
                 self.type_text(text).map_err(fail)
             }
-            Effect::Open(target) => launch::open(target)
-                .map(|id| format!("launched {id}"))
-                .map_err(|e| (DispatchError::Denied, format!("{e:#}"))),
+            Effect::Open(target) => {
+                let before = launch_wait::Before::now();
+                let id = launch::open(target).map_err(|e| (DispatchError::Denied, format!("{e:#}")))?;
+                // The step ends when the app's window is in front, so the next step (or the next
+                // look at the screen) meets the app, not the desktop it was started from.
+                Ok(
+                    match before.wait(self.events.as_ref(), launch_wait::LAUNCH_WAIT) {
+                        Some(note) => format!("launched {id}; {note}"),
+                        None => format!("launched {id}"),
+                    },
+                )
+            }
             Effect::Switch(target) => switch_to(target)
                 .map(|w| format!("switched to {w}"))
                 .map_err(|e| (DispatchError::Denied, format!("{e:#}"))),
@@ -620,6 +630,25 @@ impl parachute_core::agent::Platform for LinuxBackend {
 
     fn watch_files(&mut self, files: Vec<String>) {
         LinuxBackend::watch_files(self, files)
+    }
+
+    fn can_open(&mut self, name: &str) -> bool {
+        // Only where `open` can wait for the window (Hyprland), and only an app with no
+        // window yet: whether to reuse an open window is the planner's call.
+        if self.dry_run || !hypr::detected() {
+            return false;
+        }
+        let Some(id) = launch::find_exact(name) else {
+            return false;
+        };
+        let (id, name) = (id.to_lowercase(), name.to_lowercase());
+        !hypr::clients().iter().any(|w| {
+            let (class, title) = (w.class.to_lowercase(), w.title.to_lowercase());
+            class == id
+                || class.contains(&name)
+                || id.contains(&class) && !class.is_empty()
+                || title.contains(&name)
+        })
     }
 
     fn drain_log(&mut self) -> Vec<String> {

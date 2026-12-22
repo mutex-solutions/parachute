@@ -119,6 +119,9 @@ object TaskRunner {
         val t = line.trim()
         when {
             t.startsWith("segment ") -> { lastPlan = t.substringAfter(": ", t).replace(Regex("\\s*\\(\\d+ ms model[^)]*\\)$"), ""); return }
+            // Live lines: what the core is doing this moment (a model call, a step, a wait), before it is done.
+            t.startsWith("status: ") -> step = t.removePrefix("status: ").trim()
+            t.startsWith("plan ") -> return
             t.startsWith("-> ") -> if (t.contains("FAILED")) step = "Trying another way" else return
             t.startsWith("check") -> step = "Checking the result"
             line.startsWith("  ") && t.contains(" ok") -> { stepsDone += 1; phrase(t.substringBefore(" ok"))?.let { step = it } }
