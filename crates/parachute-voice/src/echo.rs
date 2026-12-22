@@ -98,6 +98,18 @@ pub fn strip(heard: &str, said: &str) -> String {
     left.join(" ")
 }
 
+/// The share (0..1) of the words of `heard` that also occur in `said`, in any
+/// order. For a recording made wholly while Parachute spoke: a high share means the
+/// microphone heard the speakers, even when the speech-to-text scrambled the order.
+pub fn shared(heard: &str, said: &str) -> f32 {
+    let (h, s) = (words(heard), words(said));
+    if h.is_empty() {
+        return 0.0;
+    }
+    let hits = h.iter().filter(|w| s.iter().any(|x| same(w, x))).count();
+    hits as f32 / h.len() as f32
+}
+
 /// True when `heard` holds nothing but an echo of `said`.
 pub fn is_echo(heard: &str, said: &str) -> bool {
     !heard.trim().is_empty() && strip(heard, said).is_empty()
@@ -137,6 +149,13 @@ mod tests {
         assert_eq!(strip("yes do it", "I'll open Settings. Okay?"), "yes do it");
         // Nothing was spoken: nothing to strip.
         assert_eq!(strip(" open files ", ""), "open files");
+    }
+
+    #[test]
+    fn scrambled_echo_shares_its_words() {
+        assert!(shared("the folder done is open", "Done. The folder is open.") > 0.9);
+        assert!(shared("open the files app", "Done. The folder is open.") < 0.6);
+        assert_eq!(shared("", "x"), 0.0);
     }
 
     #[test]

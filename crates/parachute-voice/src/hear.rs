@@ -31,6 +31,11 @@ pub const ECHO_TAIL: Duration = Duration::from_millis(600);
 const BARGE_AFTER: Duration = Duration::from_millis(350);
 /// ... and the time between two checks.
 const BARGE_EVERY: Duration = Duration::from_millis(600);
+/// This much voice heard while Parachute was silent proves the user spoke.
+const CLEAR_VOICE_MS: u64 = 300;
+/// A recording made wholly under Parachute's speech is echo when this share of
+/// its words are words Parachute said.
+const ECHO_SHARE: f32 = 0.6;
 /// The audio model looks at this much of the end of the recording.
 const MODEL_WINDOW_S: usize = 8;
 
@@ -51,9 +56,10 @@ pub struct HearOptions {
     /// what the microphone picks up of that speech is removed from the transcript,
     /// and when the user talks over it the speech is cut (barge-in).
     pub voice: Option<Voice>,
-    /// Audio heard just before this call (the start of a request caught by an
-    /// earlier listener); it is fed first.
-    pub carry: Vec<i16>,
+    /// With `voice`: let the user talk over Parachute. Off: whatever is heard
+    /// while Parachute speaks is dropped, for rooms where the microphone hears the
+    /// speakers too well for the word check to work.
+    pub barge_in: bool,
     /// The current microphone level in tenths of dBFS, updated with every chunk,
     /// for a level meter.
     pub level: Option<Arc<AtomicI32>>,
@@ -69,7 +75,7 @@ impl Default for HearOptions {
             no_speech_s: Some(10.0),
             model: None,
             voice: None,
-            carry: Vec::new(),
+            barge_in: true,
             level: None,
         }
     }
@@ -124,8 +130,7 @@ pub struct Heard {
     pub barged: bool,
     /// Something was heard, but all of it was Parachute's own voice.
     pub echo_only: bool,
-    /// Whether an utterance was open when the recording ended (for a listener that
-    /// was stopped in mid-sentence, whose audio the next one should carry on from).
+    /// Whether an utterance was still open when the recording ended.
     pub open: bool,
 }
 
@@ -179,18 +184,16 @@ pub fn hear(
     let mut barged = false;
     let mut over_voice = false;
     let listening_since = Instant::now();
-    let mut carry = Some(opts.carry.clone()).filter(|c| !c.is_empty());
+    // Voice heard while Parachute was silent: it cannot be an echo.
+    let mut clear_voice_ms = 0u64;
     let ended = loop {
         if stop.load(Ordering::SeqCst) {
             break Ended::Stopped;
         }
-        let chunk = match carry.take() {
-            Some(c) => c,
-            None => match source.recv_timeout(Duration::from_millis(20)) {
-                Ok(c) => c,
-                Err(RecvTimeoutError::Timeout) => continue,
-                Err(RecvTimeoutError::Disconnected) => break Ended::SourceClosed,
-            },
+        let chunk = match source.recv_timeout(Duration::from_millis(20)) {
+            Ok(c) => c,
+            Err(RecvTimeoutError::Timeout) => continue,
+            Err(RecvTimeoutError::Disconnected) => break Ended::SourceClosed,
         };
         heard_total += chunk.len();
         if let Some(level) = &opts.level {
@@ -223,7 +226,13 @@ pub fn hear(
         }
         if started && ep.last_voiced() != last_voiced {
             last_voiced = ep.last_voiced();
-            speech_end = Some(Instant::now());
+            let now = Instant::now();
+            speech_end = Some(now);
+            if let Some(voice) = &opts.voice
+                && !voice.spoke_since(now, ECHO_TAIL)
+            {
+                clear_voice_ms += chunk.len() as u64 * 1000 / u64::from(RATE);
+            }
         }
         // Push-to-talk (vad_end off): the key decides; keep listening for more speech.
         if let Some((reason, sense, silence_ms)) = turn_end
@@ -288,6 +297,7 @@ pub fn hear(
             }
             let now = Instant::now();
             if speaking
+                && opts.barge_in
                 && !barged
                 && barge_job.is_none()
                 && ep.is_active()
@@ -321,7 +331,13 @@ pub fn hear(
             let since = speech_start.unwrap_or(listening_since);
             let said = voice.said_since(since, ECHO_TAIL);
             if (over_voice || !said.is_empty()) && !text.is_empty() {
-                let mine = echo::strip(&text, &said);
+                let mut mine = echo::strip(&text, &said);
+                // All of it was heard while Parachute spoke: scrambled echo, or (with
+                // barge-in off) not to be trusted at all.
+                let inside = clear_voice_ms < CLEAR_VOICE_MS && !barged;
+                if inside && (!opts.barge_in || echo::shared(&text, &said) >= ECHO_SHARE) {
+                    mine.clear();
+                }
                 echo_only = mine.is_empty();
                 text = mine;
             }
@@ -378,8 +394,6 @@ pub fn pace(samples: Vec<i16>, realtime: bool) -> Receiver<Vec<i16>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::speaker::{NullOut, Speaker};
-    use crate::tts::{Sink, Tts};
     use crate::vad::tests::{speech, tone};
 
     struct Fixed(&'static str, bool);

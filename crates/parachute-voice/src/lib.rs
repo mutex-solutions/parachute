@@ -22,6 +22,7 @@ mod http;
 pub mod pcm;
 pub mod resample;
 pub mod semantic;
+pub mod session;
 pub mod speaker;
 pub mod stt;
 #[cfg(test)]
