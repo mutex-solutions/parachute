@@ -9,7 +9,7 @@ cargo test --workspace
 shellcheck -s sh install.sh scripts/*.sh android/build.sh    # when you touched a script
 ```
 
-`parachute doctor` and `parachute demo` check a desktop without a model; run them after changes to the Linux platform. Releases: `docs/releasing.md`.
+`parachute doctor` and `parachute demo` check a desktop without a model; run them after changes to the Linux platform. `scripts/eval.sh` runs 31 everyday tasks with a real model and checks each result independently of the agent; run it before and after changes to the core, a platform layer, the prompt or an app map (`docs/eval.md`). Releases: `docs/releasing.md`.
 
 ## Where things go
 

@@ -93,6 +93,8 @@ parachute demo       # fixed programs that act on your desktop, to prove it work
 3. `keyboard`: opens a terminal window of its own, types a command into it with the virtual keyboard, reads the result, and closes it.
 4. `voice`: says "Parachute is ready." when a speech backend is set up.
 
+To measure real tasks with a model, `scripts/eval.sh` runs 31 everyday tasks on Omarchy and Android and checks each result independently of the agent (a setting, a file, a database row); see [docs/eval.md](docs/eval.md).
+
 It only types into and closes windows it opened itself, and checks that its own window has the focus before every key press. Steps 2 and 3 use Hyprland to know which window is theirs; on other desktops step 2 only reads the active window and step 3 is skipped. `--skip app` (or `terminal`, `keyboard`, `voice`) leaves a step out.
 
 Omarchy 4's own Files and Calculator (Folio, Omacalc) put nothing on the accessibility bus, so Parachute cannot read them; GNOME apps, Chromium with the flag, LibreOffice and most GTK and Qt apps work.

@@ -19,6 +19,7 @@ keys in `config.toml` and never print them.
 
 ## How it works
 
+- [Eval set](docs/eval.md): `scripts/eval.sh`, 31 everyday tasks with checks that do not trust the agent.
 - [How it works](docs/how-it-works.md): the program language, the runtime, the agent loop, done-checkers, policy.
 - [Contributing](CONTRIBUTING.md): where code goes, rules, checks to run.
 

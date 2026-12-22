@@ -678,7 +678,17 @@ pub fn run_task<P: Platform + ?Sized>(
                 }
             }
             Err(_) => {
-                failures_in_a_row += 1;
+                // A segment that acted before it failed changed the screen: the planner has
+                // something new to work from, so it is not a step towards giving up. Only
+                // segments that achieved nothing count; the turn limit bounds the rest.
+                let acted = turns
+                    .last()
+                    .is_some_and(|t| t.actions.iter().any(|a| a.contains(" ok")));
+                if acted {
+                    failures_in_a_row = failures_in_a_row.min(1);
+                } else {
+                    failures_in_a_row += 1;
+                }
                 if failures_in_a_row >= 3 {
                     return finish(
                         End::Failed,

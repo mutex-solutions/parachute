@@ -282,6 +282,7 @@ impl<T: Transport> AndroidPlatform<T> {
         let stale = |m: &str| (DispatchError::Stale, m.to_string());
         let mut settle = "action";
         let enter = matches!(effect, Effect::Key { chord, .. } if matches!(chord.trim().to_ascii_lowercase().as_str(), "enter" | "return"));
+        let typed = matches!(effect, Effect::Type { .. });
         let long_click = matches!(
             effect,
             Effect::Act {
@@ -364,6 +365,13 @@ impl<T: Transport> AndroidPlatform<T> {
             return Err((
                 DispatchError::Denied,
                 "Enter changed nothing on screen: this field has no keyboard action. Click the form's own button (Search, Go, Send, OK) instead".into(),
+            ));
+        }
+        if typed && how.starts_with("no_change") {
+            // The field refused the text (full, or not the one meant): do not go on as if typed.
+            return Err((
+                DispatchError::Denied,
+                "typing changed nothing on screen: the focused field did not take the text. Use set_value on the field you mean".into(),
             ));
         }
         if long_click && how.starts_with("no_change") {
