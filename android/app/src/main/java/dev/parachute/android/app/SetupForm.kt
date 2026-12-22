@@ -369,5 +369,5 @@ class SetupForm(private val a: Activity, private val store: SettingsStore, priva
     })
 
     private companion object { const val NEED_KEY = "Enter your key to see the models" }
-        const val LEAVE_ADDRESS = "Tap another field when the address is complete"
+    private val LEAVE_ADDRESS = "Tap another field when the address is complete"
 }
