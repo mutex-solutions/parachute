@@ -90,7 +90,7 @@ pub enum Out {
 
 /// How long a phase stays up before a calmer one may replace it (seconds).
 const HOLD_HEARD: f64 = 0.9;
-const HOLD_DONE: f64 = 3.5;
+const HOLD_DONE: f64 = 4.0;
 const HOLD_ERROR: f64 = 4.0;
 /// A yes in the first moments after a question appears is a mis-click.
 pub const CLICK_GUARD: f64 = 0.4;
@@ -100,7 +100,7 @@ const DISMISS_TIME: f64 = 0.22;
 /// An opened pill with no event yet becomes the idle pill after this long.
 const OPEN_REST: f64 = 1.5;
 /// A pill nobody opened as an assistant leaves this long after the result.
-const LINGER: f64 = 5.0;
+const LINGER: f64 = 1.0;
 
 #[derive(Debug, Clone)]
 pub struct Model {
@@ -117,6 +117,8 @@ pub struct Model {
     pub checking: bool,
     pub stopping: bool,
     pub work_started: f64,
+    /// When the agent last showed progress (a step, an action, a check).
+    pub progress_at: f64,
     /// Raw microphone level, 0..1.
     pub level: f32,
     pub ask: Option<Ask>,
@@ -150,6 +152,7 @@ impl Model {
             checking: false,
             stopping: false,
             work_started: 0.0,
+            progress_at: 0.0,
             level: 0.0,
             ask: None,
             result: String::new(),
@@ -195,7 +198,8 @@ impl Model {
         self.hold_until = now
             + match phase {
                 Phase::Heard => HOLD_HEARD,
-                Phase::Done => HOLD_DONE,
+                // Long enough to read: 4 s and 40 ms a character, at most 10 s.
+                Phase::Done => (HOLD_DONE + 0.04 * self.result.chars().count() as f64).min(10.0),
                 Phase::Error => HOLD_ERROR,
                 _ => 0.0,
             };
@@ -305,10 +309,12 @@ impl Model {
                 self.checking = false;
                 self.stopping = false;
                 self.work_started = now;
+                self.progress_at = now;
                 self.go(Phase::Working, now);
             }
             UiEvent::Step { index, title } => {
                 self.step_index = *index;
+                self.progress_at = now;
                 self.step_title = title.clone();
                 self.checking = false;
                 if !matches!(self.phase, Phase::Working | Phase::Approval)
@@ -319,6 +325,7 @@ impl Model {
             }
             UiEvent::Action { label, kind, rect } => {
                 self.actions += 1;
+                self.progress_at = now;
                 if let Some(rect) = rect {
                     out.push(Out::Mark {
                         rect: *rect,
@@ -327,7 +334,10 @@ impl Model {
                     });
                 }
             }
-            UiEvent::Checking => self.checking = true,
+            UiEvent::Checking => {
+                self.checking = true;
+                self.progress_at = now;
+            }
             UiEvent::Approval { id, what, timeout_ms } => {
                 self.answer_ask(false, &mut out);
                 let total = (*timeout_ms as f32 / 1000.0).max(1.0);
@@ -405,9 +415,9 @@ impl Model {
         }
         match self.phase {
             Phase::Done | Phase::Error if now >= self.hold_until && self.pending.is_none() => {
-                if !self.persistent && now - self.since > LINGER {
+                if !self.persistent && now > self.hold_until + LINGER {
                     self.enter(Phase::Dismissing, now);
-                } else if self.persistent && now - self.since > LINGER + 3.0 {
+                } else if self.persistent && now > self.hold_until + LINGER {
                     self.enter(Phase::Idle, now);
                 }
             }
@@ -531,6 +541,9 @@ mod tests {
         m.apply(&UiEvent::Listening, 6.1);
         assert_eq!(m.phase, Phase::Done);
         m.tick(9.6, false);
+        assert_eq!(m.phase, Phase::Done);
+        // 4 s and 40 ms for each of the 18 characters.
+        m.tick(10.8, false);
         assert_eq!(m.phase, Phase::Listening);
     }
 
@@ -740,9 +753,9 @@ mod tests {
             },
             1.0,
         );
-        m.tick(8.0, false);
+        m.tick(5.0, false);
         assert_eq!(m.phase, Phase::Done);
-        m.tick(9.5, false);
+        m.tick(6.2, false);
         assert_eq!(m.phase, Phase::Idle);
     }
 

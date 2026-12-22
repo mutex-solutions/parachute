@@ -9,7 +9,10 @@ pub const SURFACE_W: f32 = 616.0;
 pub const SURFACE_H: f32 = 300.0;
 /// Gap between the top of the surface (the bar's lower edge) and the pill.
 pub const TOP_GAP: f32 = 8.0;
-pub const EXPANDED_W: f32 = 440.0;
+/// One width for every busy phase (thinking, working, plan check, approval), so Stop never moves.
+pub const EXPANDED_W: f32 = 480.0;
+/// The idle pill: the mark and Close.
+pub const IDLE_W: f32 = 88.0;
 const MIN_FIT: f32 = 260.0;
 const MAX_FIT: f32 = 560.0;
 /// Left edge of the text: 6 padding + 28 mark + 10 gap.
@@ -17,6 +20,7 @@ pub const TEXT_X: f32 = 44.0;
 pub const TEXT_SIZE: f32 = 13.0;
 pub const META_SIZE: f32 = 11.5;
 pub const BUTTON_H: f32 = 30.0;
+pub const KEY_SIZE: f32 = 10.5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Rect {
@@ -78,6 +82,27 @@ pub struct Content {
     pub hint: String,
     /// Small note under the pill.
     pub below: String,
+    /// A key cap beside the end control ("Esc" while there is work to stop).
+    pub keycap: String,
+    /// A small dot on the mark: the microphone is live.
+    pub live_dot: bool,
+}
+
+/// The verb of a risky action, for buttons that say what they do ("Send" / "Don't send").
+pub fn verb_of(what: &str) -> &'static str {
+    let w = what.to_lowercase();
+    let has = |words: &[&str]| words.iter().any(|x| w.contains(x));
+    if w.starts_with("run ") {
+        "Run"
+    } else if has(&["delete", "remove", "trash", "erase"]) {
+        "Delete"
+    } else if has(&["send", "post", "reply", "submit", "publish"]) {
+        "Send"
+    } else if has(&["buy", "pay", "order", "purchase", "checkout"]) {
+        "Pay"
+    } else {
+        "Allow"
+    }
 }
 
 fn clock(secs: f64) -> String {
@@ -123,56 +148,80 @@ impl Content {
             secondary: String::new(),
             hint: String::new(),
             below: String::new(),
+            keycap: String::new(),
+            live_dot: false,
         };
         match m.phase {
             Phase::Hidden | Phase::Dismissing | Phase::Opening => c.end = End::None,
-            Phase::Listening => c.title = "Listening".into(),
+            Phase::Listening => c.title = "Listening…".into(),
             Phase::Heard => c.title = format!("“{}”", shorten(&m.heard, 56)),
-            Phase::Idle => c.title = "Ready".into(),
+            Phase::Idle => {
+                c.live_dot = m.persistent;
+                if m.persistent && now - m.since < 4.0 {
+                    c.below = "Still listening".into();
+                }
+            }
             Phase::Working => {
                 c.end = End::Stop;
                 if m.stopping {
                     c.title = "Stopping…".into();
                     c.end = End::Close;
                 } else {
-                    c.title = shorten(&first_upper(&m.task), 30);
-                    c.detail = if m.checking {
-                        "checking the result".into()
+                    // The headline is what it is doing now; the task comes second.
+                    let quiet = now - m.progress_at;
+                    c.title = if m.checking {
+                        "Checking the result".into()
                     } else if m.step_title.is_empty() {
-                        "thinking".into()
+                        if quiet > 8.0 {
+                            "Still thinking…"
+                        } else {
+                            "Thinking…"
+                        }
+                        .into()
                     } else {
-                        shorten(&m.step_title, 26)
+                        shorten(&first_upper(&m.step_title), 44)
                     };
-                    let t = clock(m.elapsed(now));
+                    c.detail = shorten(&first_upper(&m.task), 30);
                     c.meta = if m.step_index > 0 {
-                        format!("step {} · {t}", m.step_index)
+                        format!("step {}", m.step_index)
                     } else {
-                        t
+                        String::new()
                     };
-                    if now - m.since < 4.0 {
-                        c.below = "Esc stops".into();
+                    // No clock, unless a step stalls.
+                    if quiet > 10.0 {
+                        let sep = if c.meta.is_empty() { "" } else { " · " };
+                        c.meta = format!("{}{sep}{}", c.meta, clock(quiet));
                     }
+                    c.keycap = "Esc".into();
                 }
             }
             Phase::Approval => {
                 c.glyph = Glyph::Ring;
                 c.end = End::Stop;
-                c.title = "Allow this?".into();
                 c.body_in_well = true;
-                c.primary = "Allow".into();
-                c.secondary = "Don’t allow".into();
+                let verb = m.ask.as_ref().map_or("Allow", |a| verb_of(&a.text));
+                c.title = match verb {
+                    "Run" => "Run this command?",
+                    "Delete" => "Delete this?",
+                    "Send" => "Send this?",
+                    "Pay" => "Pay for this?",
+                    _ => "Allow this?",
+                }
+                .into();
+                c.primary = verb.into();
+                c.secondary = format!("Don’t {}", verb.to_lowercase());
                 if let Some(a) = &m.ask {
                     c.body = shorten(&first_upper(&a.text), 150);
-                    c.hint = format!("No in {} s · hover to pause", a.left.ceil().max(0.0) as u32);
+                    c.hint = "No answer means no.".into();
                 }
             }
             Phase::PlanCheck => {
                 c.title = "Here’s the plan".into();
-                c.primary = "Okay".into();
+                c.primary = "Start".into();
                 c.secondary = "Cancel".into();
                 if let Some(a) = &m.ask {
                     c.body = shorten(&a.text, 210);
-                    c.hint = format!("Starts nothing by itself · {} s", a.left.ceil().max(0.0) as u32);
+                    c.hint = "Nothing starts until you say so.".into();
                 }
             }
             Phase::Error => {
@@ -222,6 +271,8 @@ pub struct Layout {
     pub primary: (f32, f32, f32),
     pub secondary: (f32, f32, f32),
     pub hint_y: f32,
+    /// Key cap: width (0 = none); it sits just left of the end control.
+    pub key_w: f32,
 }
 
 /// Compute the target layout of `c`.
@@ -241,6 +292,7 @@ pub fn layout(c: &Content, m: &mut dyn Measure) -> Layout {
         primary: (0.0, 0.0, 0.0),
         secondary: (0.0, 0.0, 0.0),
         hint_y: 0.0,
+        key_w: 0.0,
     };
     let end_w = if c.end == End::None { 0.0 } else { 8.0 + 28.0 };
     l.title_w = m.width(&c.title, TEXT_SIZE, c.phase == Phase::Working) + 3.0;
@@ -254,14 +306,21 @@ pub fn layout(c: &Content, m: &mut dyn Measure) -> Layout {
     } else {
         m.width(&c.meta, META_SIZE, false)
     };
+    l.key_w = if c.keycap.is_empty() {
+        0.0
+    } else {
+        m.width(&c.keycap, KEY_SIZE, false) + 12.0
+    };
+    let key_block = if c.keycap.is_empty() { 0.0 } else { l.key_w + 4.0 };
     let meta_block = if c.meta.is_empty() { 0.0 } else { 12.0 + l.meta_w };
-    l.meta_right = end_w + 6.0;
-    let right = meta_block + end_w + 6.0;
+    l.meta_right = end_w + 6.0 + key_block;
+    let right = meta_block + key_block + end_w + 6.0;
     l.w = match c.phase {
         Phase::Hidden | Phase::Opening | Phase::Dismissing => H,
-        Phase::Idle => 148.0,
+        Phase::Idle => IDLE_W,
         Phase::Listening => 228.0,
         Phase::PlanCheck | Phase::Approval => EXPANDED_W,
+        Phase::Working if c.end == End::Stop => EXPANDED_W,
         _ => (TEXT_X + l.title_w + l.detail_w + right.max(14.0)).clamp(MIN_FIT, MAX_FIT),
     };
     l.text_w = (l.w - TEXT_X - right.max(14.0)).max(0.0);
@@ -394,10 +453,10 @@ pub(crate) mod tests {
         assert_eq!((l.w, l.h), (40.0, 40.0));
         let m = model(&[UiEvent::Open, UiEvent::Listening]);
         let c = Content::of(&m, 0.0);
-        assert_eq!(c.title, "Listening");
+        assert_eq!(c.title, "Listening…");
         assert_eq!(layout(&c, &mut Mono).w, 228.0);
         let m = model(&[UiEvent::Open, UiEvent::Idle]);
-        assert_eq!(layout(&Content::of(&m, 0.0), &mut Mono).w, 148.0);
+        assert_eq!(layout(&Content::of(&m, 0.0), &mut Mono).w, 88.0);
     }
 
     #[test]
@@ -406,14 +465,15 @@ pub(crate) mod tests {
             task: "open files".into(),
         }]);
         let c = Content::of(&m, 2.0);
-        assert_eq!(c.title, "Open files");
-        assert_eq!(c.detail, "thinking");
-        assert_eq!(c.meta, "0:02");
-        assert_eq!(c.end, End::Stop);
-        assert_eq!(c.below, "Esc stops");
+        // The headline says what it is doing; the task comes second; no clock.
+        assert_eq!(c.title, "Thinking…");
+        assert_eq!(c.detail, "Open files");
+        assert_eq!(c.meta, "");
+        assert_eq!((c.end, c.keycap.as_str()), (End::Stop, "Esc"));
+        assert_eq!(Content::of(&m, 9.0).title, "Still thinking…");
+        // One width for the whole task, so Stop stays where it is.
         let l = layout(&c, &mut Mono);
-        assert!(l.w >= 260.0 && l.w <= 560.0);
-        // A long task hits the cap and the text area shrinks to fit.
+        assert_eq!(l.w, EXPANDED_W);
         let m = model(&[
             UiEvent::Working {
                 task: "Open the Files app and then go to the Documents folder please".into(),
@@ -423,13 +483,25 @@ pub(crate) mod tests {
                 title: "open the Files application window now".into(),
             },
         ]);
-        let c = Content::of(&m, 75.0);
-        assert_eq!(c.meta, "step 3 · 1:15");
-        assert_eq!(c.below, "");
+        let c = Content::of(&m, 2.0);
+        assert_eq!(c.title, "Open the Files application window now");
+        assert_eq!(c.meta, "step 3");
+        // A stalled step shows for how long.
+        assert_eq!(Content::of(&m, 75.0).meta, "step 3 · 1:14");
         let l = layout(&c, &mut Mono);
-        assert_eq!(l.w, 560.0);
+        assert_eq!(l.w, EXPANDED_W);
         assert!(l.text_w < l.title_w + l.detail_w);
-        assert!((TEXT_X + l.text_w + 12.0 + l.meta_w + 8.0 + 28.0 + 6.0 - l.w).abs() < 0.01);
+        let right = 12.0 + l.meta_w + l.key_w + 4.0 + 8.0 + 28.0 + 6.0;
+        assert!((TEXT_X + l.text_w + right - l.w).abs() < 0.01);
+    }
+
+    #[test]
+    fn buttons_say_what_they_do() {
+        assert_eq!(verb_of("run `rm -rf ~/old`"), "Run");
+        assert_eq!(verb_of("press Enter in Slack (may send a message)"), "Send");
+        assert_eq!(verb_of("permanent delete"), "Delete");
+        assert_eq!(verb_of("click \"Buy now\""), "Pay");
+        assert_eq!(verb_of("click \"Next\""), "Allow");
     }
 
     #[test]
@@ -444,10 +516,13 @@ pub(crate) mod tests {
         ]);
         let c = Content::of(&m, 1.0);
         assert_eq!(c.glyph, Glyph::Ring);
-        assert_eq!(c.primary, "Allow");
-        assert!(c.hint.starts_with("No in 20 s"));
+        assert_eq!(
+            (c.primary.as_str(), c.secondary.as_str()),
+            ("Delete", "Don’t delete")
+        );
+        assert_eq!(c.hint, "No answer means no.");
         let l = layout(&c, &mut Mono);
-        assert_eq!(l.w, 440.0);
+        assert_eq!(l.w, EXPANDED_W);
         assert!(l.h > 110.0 && l.h < 170.0, "{}", l.h);
         assert_eq!(l.radius, 22.0);
         let d = Drawn::centred(l.w, l.h, 0.0);

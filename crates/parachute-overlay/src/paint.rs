@@ -446,7 +446,8 @@ impl Painter {
         // The row: title, detail, meta.
         let end_block = if c.end == End::None { 0.0 } else { 36.0 };
         let meta_block = if c.meta.is_empty() { 0.0 } else { 12.0 + l.meta_w };
-        let text_right = right - (meta_block + end_block + 6.0).max(14.0) * s;
+        let key_block = if c.keycap.is_empty() { 0.0 } else { l.key_w + 4.0 };
+        let text_right = right - (meta_block + key_block + end_block + 6.0).max(14.0) * s;
         let mut x = left + TEXT_X * s;
         let room = (text_right - x).max(0.0);
         if !c.title.is_empty() && room > 4.0 {
@@ -479,14 +480,64 @@ impl Painter {
             );
             x += (title.w as f32).min(title_room);
             if let Some(m) = detail {
-                blit(px, &m, x, cy - m.h as f32 / 2.0, on, 0.72 * a, text_right, fade);
+                blit(px, &m, x, cy - m.h as f32 / 2.0, on, 0.86 * a, text_right, fade);
             }
         }
         if !c.meta.is_empty() {
             let m = fonts.mask(&c.meta, META_SIZE * s, false, None, 1);
             let x = right - l.meta_right * s - m.w as f32;
             if x > left + TEXT_X * s {
-                blit(px, &m, x, cy - m.h as f32 / 2.0, on, 0.52 * a, f32::MAX, 0.0);
+                blit(px, &m, x, cy - m.h as f32 / 2.0, on, 0.76 * a, f32::MAX, 0.0);
+            }
+        }
+
+        // The key cap: the key that does what the end control does.
+        if !c.keycap.is_empty() && d.w > 200.0 {
+            let (kw, kh) = (l.key_w * s, 18.0 * s);
+            let kx = right - (end_block + 6.0) * s - kw;
+            let ky = cy - kh / 2.0;
+            if let Some(p) = rounded(kx, ky, kw, kh, 5.0 * s) {
+                px.fill_path(
+                    &p,
+                    &paint(on, 0.08 * a),
+                    FillRule::Winding,
+                    Transform::identity(),
+                    None,
+                );
+                stroke(px, Some(p), on, 0.30 * a, s, Transform::identity());
+            }
+            let m = fonts.mask(&c.keycap, crate::layout::KEY_SIZE * s, false, None, 1);
+            blit(
+                px,
+                &m,
+                kx + (kw - m.w as f32) / 2.0,
+                cy - m.h as f32 / 2.0,
+                on,
+                0.80 * a,
+                f32::MAX,
+                0.0,
+            );
+        }
+        // The microphone is live: a small dot at the mark's lower right.
+        if c.live_dot {
+            let (dx, dy) = (mx + 8.5 * s, my + 8.5 * s);
+            if let Some(p) = PathBuilder::from_circle(dx, dy, 4.5 * s) {
+                px.fill_path(
+                    &p,
+                    &paint(t.surface, a),
+                    FillRule::Winding,
+                    Transform::identity(),
+                    None,
+                );
+            }
+            if let Some(p) = PathBuilder::from_circle(dx, dy, 3.0 * s) {
+                px.fill_path(
+                    &p,
+                    &paint(t.ok, a),
+                    FillRule::Winding,
+                    Transform::identity(),
+                    None,
+                );
             }
         }
 
