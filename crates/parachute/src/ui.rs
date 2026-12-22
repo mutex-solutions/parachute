@@ -62,11 +62,40 @@ pub fn client() -> Option<&'static UiClient> {
         .as_ref()
 }
 
-/// Send one event to the overlay.
+/// Send one event to the overlay. With no overlay on screen the bar item still learns what
+/// goes on, from the state file (`$XDG_RUNTIME_DIR/parachute/state.json`).
 pub fn emit(ev: UiEvent) {
-    if let Some(c) = client() {
-        c.send(&ev);
+    match client() {
+        Some(c) => c.send(&ev),
+        None => {
+            if let Some(status) = bar_status(&ev) {
+                let _ = crate::shell::state::write(&status, Some(std::process::id()));
+            }
+        }
     }
+}
+
+/// What the bar item shows for an event, when no pill is there to ask.
+fn bar_status(ev: &UiEvent) -> Option<crate::shell::state::Status> {
+    use crate::shell::state::{State, Status};
+    let (state, detail) = match ev {
+        UiEvent::Listening | UiEvent::Idle => (State::Listening, String::new()),
+        UiEvent::Heard { text } => (State::Thinking, text.clone()),
+        UiEvent::Working { task } => (State::Thinking, task.clone()),
+        UiEvent::Step { title, .. } => (State::Working, title.clone()),
+        UiEvent::Checking => (State::Working, "Checking the result".into()),
+        UiEvent::Done {
+            ok: true, summary, ..
+        } => (State::Done, summary.clone()),
+        UiEvent::Done { summary, .. } if summary == parachute_core::agent::STOPPED => {
+            (State::Idle, String::new())
+        }
+        UiEvent::Done { summary, .. } => (State::Error, summary.clone()),
+        UiEvent::Error { message } => (State::Error, message.clone()),
+        UiEvent::Dismiss => (State::Idle, String::new()),
+        _ => return None,
+    };
+    Some(Status { state, detail })
 }
 
 /// The run's cancel flag. With an overlay on screen its Stop button and Esc cancel the run;
@@ -277,4 +306,36 @@ pub fn overlay(
         open,
         demo,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shell::state::State;
+
+    #[test]
+    fn the_bar_follows_a_run_without_a_pill() {
+        let state = |ev: UiEvent| bar_status(&ev).map(|s| s.state);
+        assert_eq!(
+            state(UiEvent::Working { task: "t".into() }),
+            Some(State::Thinking)
+        );
+        let step = UiEvent::Step {
+            index: 1,
+            title: "Open Files".into(),
+        };
+        assert_eq!(bar_status(&step).map(|s| s.detail), Some("Open Files".into()));
+        let done = |ok: bool, summary: &str| UiEvent::Done {
+            ok,
+            summary: summary.into(),
+            ms: 1,
+        };
+        assert_eq!(state(done(true, "ok")), Some(State::Done));
+        assert_eq!(state(done(false, "no model")), Some(State::Error));
+        assert_eq!(
+            state(done(false, parachute_core::agent::STOPPED)),
+            Some(State::Idle)
+        );
+        assert_eq!(state(UiEvent::Level { level: 0.5 }), None);
+    }
 }
