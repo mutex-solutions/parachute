@@ -13,32 +13,32 @@ class HelpActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val root = Kit.screen(this, "Help")
-        topic(root, R.drawable.ic_l_assist, "Open it",
+        topic(root, R.drawable.ic_l_assist, "Open Parachute",
             "Hold the power button, or tap the Parachute tile in Quick Settings.",
             "In the app, tap the big button.",
             "The pill at the top stays over your apps until you close it.")
-        topic(root, R.drawable.ic_l_mic, "Talk to it",
+        topic(root, R.drawable.ic_l_mic, "Talk to Parachute",
             "Say what you want: “Turn on dark theme”, “Set an alarm for 7”, “Open Maps and find coffee nearby”.",
             "When it is done, it listens for the next request.",
             "Start talking while it speaks, and it stops to listen.")
-        topic(root, R.drawable.ic_l_stopc, "Stop it",
+        topic(root, R.drawable.ic_l_stopc, "Stop Parachute",
             "Tap Stop on the pill or in the notification.",
             "A glow around the screen means Parachute is working. No glow: the phone is yours.",
             "Tap ✕ on the pill to close Parachute. The microphone is then off.")
         topic(root, R.drawable.ic_l_shield, "What it asks first",
-            "It asks before it sends, pays, deletes or calls. No answer means no.",
-            "To see every plan before it starts, turn on “Show me the plan first” in Settings.")
+            "Parachute asks before risky steps, such as sending, paying, deleting or calling. No answer means no.",
+            "To see the steps of every request first, turn on “Show me the plan first” in Settings.")
         topic(root, R.drawable.ic_l_lock, "Your data",
             "Your request and the text on the screen go straight from this phone to the AI provider you chose. Parachute has no account and no server.",
             "Your keys are stored encrypted on this phone.")
         topic(root, R.drawable.ic_l_alert, "When something is wrong",
-            "It cannot act: Android sometimes turns accessibility off after an update. Home says so; tap that line to fix it.",
+            "It cannot act: Android sometimes turns accessibility off after an update. Home says so; tap the big button to fix it.",
             "The AI does not answer: test your key under Settings, “AI model and key”.",
             "Anything else: run the self-test.")
         root.addView(Kit.group(this) {
             addView(Kit.navRow(context, R.drawable.ic_l_pulse, "Run the self-test", "Checks this phone, without AI") { startActivity(Intent(context, SelfTestActivity::class.java)) })
             addView(Kit.navRow(context, R.drawable.ic_l_docs, "Read the docs", "github.com/mutex-solutions/parachute") { browse(DOCS) })
-            addView(Kit.navRow(context, R.drawable.ic_l_code, "Report a problem", "Opens the project's issue page") { browse(ISSUES) })
+            addView(Kit.navRow(context, R.drawable.ic_l_code, "Report a problem", "Opens the project’s issue page") { browse(ISSUES) })
         }, Kit.lp(top = dp(this, 8)))
         Kit.enter(root)
     }

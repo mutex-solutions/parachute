@@ -15,7 +15,7 @@ import kotlin.concurrent.thread
 
 /**
  * Settings (LAB/design/spec.md §6.3). The first page is a short list; each row opens its own page of this same
- * activity (the "page" extra): AI model and key, Safety, Voice, Listening, Appearance, Ways to open Parachute.
+ * activity (the "page" extra): AI model and key, Safety, Voice, Listening, Appearance, Access and shortcuts.
  * Everything is saved when a page is left (and before a model test). Keys are shown as dots and stored sealed
  * ([SettingsStore]).
  */
@@ -70,25 +70,25 @@ class SettingsActivity : Activity() {
 
     /** Rows of the "Show me the plan first" switch, the same on the first page and under Safety. */
     private fun LinearLayout.planSwitch() =
-        addView(Kit.switchRow(context, "Show me the plan first", "Starts only after you say “start”", s.planCheck, R.drawable.ic_l_list) { s = s.copy(planCheck = it) })
+        addView(Kit.switchRow(context, "Show me the plan first", "Shows the steps and waits for your OK", s.planCheck, R.drawable.ic_l_list) { s = s.copy(planCheck = it) })
 
     private fun top() {
         root = Kit.screen(this, "Settings")
         val speaks = if (s.speak) "speaks replies" else "silent replies"
         section("The AI", first = true) {
-            addView(Kit.navRow(context, R.drawable.ic_l_key, "AI model and key", if (s.ready) "${if (s.baseUrl.isNotBlank()) "Your own address" else if (s.api == "openai") "OpenAI-compatible" else "Anthropic"} · ${s.model}" else "Not set yet · tap to add your key") { open("model") })
-            addView(Kit.navRow(context, R.drawable.ic_l_shield, "Safety", "Asks before it sends, pays, deletes or calls") { open("checker") })
+            addView(Kit.navRow(context, R.drawable.ic_l_key, "AI model and key", if (s.ready) "${if (s.baseUrl.isNotBlank()) "Custom server" else if (s.api == "openai") "OpenAI-compatible" else "Anthropic"} · ${s.model}" else "Not set yet · tap to add your key") { open("model") })
+            addView(Kit.navRow(context, R.drawable.ic_l_shield, "Safety", "Asks before risky steps, like sending or paying") { open("checker") })
             planSwitch()
         }
         section("Talking") {
-            addView(Kit.navRow(context, R.drawable.ic_l_speaker, "Voice", (if (s.elevenKey.isNotEmpty()) "ElevenLabs voice" else "The phone's own voice") + " · " + speaks) { open("voice") })
-            addView(Kit.navRow(context, R.drawable.ic_l_wave, "Listening", "Starts ${seconds(s.endSilenceMs)} after you stop talking") { open("turn") })
+            addView(Kit.navRow(context, R.drawable.ic_l_speaker, "Voice", (if (s.elevenKey.isNotEmpty()) "ElevenLabs voice" else "The phone’s own voice") + " · " + speaks) { open("voice") })
+            addView(Kit.navRow(context, R.drawable.ic_l_wave, "Listening", "Waits ${seconds(s.endSilenceMs)} after you stop talking") { open("turn") })
         }
         section("App") {
             addView(Kit.navRow(context, R.drawable.ic_l_theme, "Appearance", "${themeName(s.theme)} · " + if (s.reduceMotion) "less motion" else "full motion") { open("look") })
-            addView(Kit.navRow(context, R.drawable.ic_l_assist, "Ways to open Parachute", if (AssistService.held(context)) "Power button, tile or app" else "Tile or app · power button not set up") { open("calling") })
+            addView(Kit.navRow(context, R.drawable.ic_l_assist, "Access and shortcuts", if (AssistService.held(context)) "Power button, tile and permissions" else "The power button is not set up") { open("calling") })
             addView(Kit.navRow(context, R.drawable.ic_l_pulse, "Self-test", "Checks this phone, without AI") { startActivity(Intent(context, SelfTestActivity::class.java)) })
-            addView(Kit.navRow(context, R.drawable.ic_l_help, "Help", "What to say, how to open and stop it") { startActivity(Intent(context, HelpActivity::class.java)) })
+            addView(Kit.navRow(context, R.drawable.ic_l_help, "Help", "What to say, how to open and stop Parachute") { startActivity(Intent(context, HelpActivity::class.java)) })
         }
         root.addView(Kit.soft(this, "Parachute ${runCatching { Core.nativeVersion().substringAfterLast(' ') }.getOrDefault("")} · open source, Apache-2.0", 13f).apply { gravity = android.view.Gravity.CENTER }, Kit.lp(top = dp(this, 24)))
     }
@@ -105,7 +105,7 @@ class SettingsActivity : Activity() {
             fields["model"]?.let { m -> if (m.text.isBlank() || m.text.toString() == Problems.defaultModel(was)) m.setText(Problems.defaultModel(it)) }
         })
         fields["model"] = Kit.field(root, "Model", s.model.ifBlank { Problems.defaultModel(s.api) }, "model name", helper = "The name the provider gives the model, for example ${Problems.defaultModel(s.api)}.")
-        fields["baseUrl"] = Kit.field(root, "Address (optional)", s.baseUrl, "the provider's own", helper = "Leave empty unless you use a gateway or a model on your own network (https://…, or http:// at home).")
+        fields["baseUrl"] = Kit.field(root, "Address (optional)", s.baseUrl, "the provider’s own", helper = "Leave empty unless you use a gateway or a model on your own network (https://…, or http:// at home).")
         root.addView(Kit.filledButton(this, "Save and test") { test() }, Kit.lp(Kit.WRAP, Kit.WRAP, top = dp(this, 20)))
         // The result row: green "Works · 0.8 s", or red with the plain reason and what to do.
         val line = Kit.Status(this)
@@ -125,7 +125,7 @@ class SettingsActivity : Activity() {
         section("It always asks you before", first = true) {
             // One card to read, not five rows that look as if they could be tapped.
             addView(Kit.pad(context) {
-                for ((i, what) in listOf("Sending messages and email", "Paying or buying", "Deleting", "Posting in public", "Calling and installing").withIndex()) {
+                for ((i, what) in listOf("Sending messages and email", "Paying or buying", "Deleting", "Posting in public", "Calling", "Installing apps").withIndex()) {
                     addView(Kit.row(context) {
                         addView(Kit.icon(context, R.drawable.ic_check, R.color.primary, 20), Kit.lp(dp(context, 20), dp(context, 20), start = dp(context, 6), end = dp(context, 18)))
                         addView(Kit.text(context, what, 16f), Kit.lp(0, Kit.WRAP, 1f))
@@ -133,15 +133,14 @@ class SettingsActivity : Activity() {
                 }
             })
         }
-        section("Your answer") {
-            addView(Kit.line(context, R.drawable.ic_l_shield, "Only your tap on the pill says yes", "Your voice and the notification can only say no. No answer means no."))
-            addView(Kit.line(context, R.drawable.ic_l_stopc, "Stop at any time", "Tap Stop on the pill or in the notification, or tap the tile."))
-        }
-        section("Before it starts") { planSwitch() }
+        Kit.section(root, "Your answer")
+        root.addView(Kit.fact(this, R.drawable.ic_l_shield, "Risky steps need your tap", "Only the button on the pill says yes. Voice and notifications can only say no. No answer means no."))
+        root.addView(Kit.fact(this, R.drawable.ic_l_stopc, "Stop at any time", "Tap Stop on the pill or in the notification, or tap the tile."))
+        section("Every request") { planSwitch() }
         Kit.section(root, "Checking the result · optional")
-        root.addView(Kit.soft(this, "After each task Parachute checks that it is really done. It works well without these two."), Kit.lp(start = dp(this, 8), end = dp(this, 8)))
+        root.addView(Kit.soft(this, "After each task Parachute checks that it is really done. You can leave both empty."), Kit.lp(start = dp(this, 8), end = dp(this, 8)))
         fields["checkModel"] = Kit.field(root, "Model for the check", s.checkModel, "Same as your AI model", helper = "A faster model can make the check shorter.")
-        fields["jevKey"] = Kit.field(root, "TypeSafe Jev key", s.jevKey, "Not set", secret = true, helper = "With a key, the Jev service checks first.")
+        fields["jevKey"] = Kit.field(root, "TypeSafe Jev key", s.jevKey, "Not set", secret = true, helper = "Jev is an outside checking service. With a key it is asked first, then your model.")
     }
 
     private fun voice() {
@@ -150,12 +149,9 @@ class SettingsActivity : Activity() {
             addView(Kit.switchRow(context, "Speak replies", "Says “On it” and the result out loud", s.speak, R.drawable.ic_l_speaker) { s = s.copy(speak = it) })
         }
         Kit.section(root, "A more natural voice · optional")
-        fields["elevenKey"] = Kit.field(root, "ElevenLabs key", s.elevenKey, "Not set", secret = true, helper = "Without a key Parachute uses this phone's own voice and hearing, for free. With one, it hears and speaks better.")
+        fields["elevenKey"] = Kit.field(root, "ElevenLabs key", s.elevenKey, "Not set", secret = true, helper = "Without a key Parachute uses this phone’s own voice and hearing, for free. With one, it hears and speaks better.")
         section("Microphone") {
-            addView(Kit.pad(context) {
-                addView(Kit.text(context, "Microphone test", 16f))
-                addView(MicMeter(context), Kit.lp(top = dp(context, 12)))
-            })
+            addView(MicMeter.row(context))
         }
     }
 
@@ -165,6 +161,7 @@ class SettingsActivity : Activity() {
         val hint = Kit.text(this, turnTitle(s.endSilenceMs), 16f)
         val more = Kit.soft(this, turnHint(s))
         // The exact silence, 300 to 2000 ms in steps of 50; a preset moves it, moving it makes the value your own.
+        var presets: LinearLayout? = null
         val slider = dev.parachute.android.app.Slider(this).apply {
             max = (2000 - 300) / 50
             progress = (s.endSilenceMs - 300) / 50
@@ -174,6 +171,7 @@ class SettingsActivity : Activity() {
                 override fun onProgressChanged(bar: android.widget.SeekBar?, value: Int, fromUser: Boolean) {
                     if (!fromUser) return
                     s = s.copy(turnMs = 300 + value * 50)
+                    presets?.let { Kit.pick(it, "") }
                     hint.text = turnTitle(s.endSilenceMs); more.text = turnHint(s)
                     stateDescription = seconds(s.endSilenceMs)
                 }
@@ -181,22 +179,27 @@ class SettingsActivity : Activity() {
                 override fun onStopTrackingTouch(bar: android.widget.SeekBar?) = Unit
             })
         }
-        root.addView(Kit.segmented(this, TurnPreset.values().map { it.id to it.label }, s.turn) {
+        presets = Kit.segmented(this, TurnPreset.values().map { it.id to it.label }, if (s.turnMs > 0) "" else s.turn) {
             s = s.copy(turn = it, turnMs = 0)
             slider.progress = (s.endSilenceMs - 300) / 50
             slider.stateDescription = seconds(s.endSilenceMs)
             hint.text = turnTitle(s.endSilenceMs); more.text = turnHint(s)
-        })
+        }
+        root.addView(presets)
         root.addView(Kit.group(this) {
             addView(Kit.pad(context) {
                 addView(hint); addView(more, Kit.lp(top = dp(context, 2)))
                 addView(slider, Kit.lp(Kit.MATCH, dp(context, 48), top = dp(context, 4)))
+                addView(Kit.row(context) {
+                    addView(Kit.soft(context, "Faster", 12f), Kit.lp(0, Kit.WRAP, 1f))
+                    addView(Kit.soft(context, "More patient", 12f))
+                })
             })
-            addView(Kit.switchRow(context, "Wait for unfinished sentences", "After “Open the clock and…” it waits for the rest", s.smartTurn, R.drawable.ic_l_wave) { s = s.copy(smartTurn = it) })
+            addView(Kit.switchRow(context, "Wait for unfinished sentences", "After “Open the clock and…” Parachute waits for the rest", s.smartTurn, R.drawable.ic_l_wave) { s = s.copy(smartTurn = it) })
             addView(Kit.switchRow(context, "Let me interrupt", "Start talking and Parachute stops speaking", s.bargeIn, R.drawable.ic_l_mic) { s = s.copy(bargeIn = it) })
         }, Kit.lp(top = dp(this, 12)))
         section("After a task") {
-            addView(Kit.switchRow(context, "Stay open until I close it", "It listens for your next request, no tap needed. The microphone stays on while the pill is on screen.", s.keepListening, R.drawable.ic_l_mic) { s = s.copy(keepListening = it) })
+            addView(Kit.switchRow(context, "Stay open until I close it", "Parachute listens for your next request, no tap needed. The microphone stays on while the pill is on screen.", s.keepListening, R.drawable.ic_l_mic) { s = s.copy(keepListening = it) })
         }
     }
 
@@ -212,8 +215,8 @@ class SettingsActivity : Activity() {
             })
         }
         root.addView(Kit.group(this) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) addView(Kit.navRow(context, R.drawable.ic_l_theme, "Colours follow your wallpaper", "Tap to change the wallpaper or the colours") { system(Intent(Intent.ACTION_SET_WALLPAPER)) })
-            addView(Kit.switchRow(context, "Reduce motion", "Calms the moving colours in the app, on the pill and around the screen", s.reduceMotion, R.drawable.ic_l_pulse) { s = s.copy(reduceMotion = it) })
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) addView(Kit.navRow(context, R.drawable.ic_l_theme, "Colors follow your wallpaper", "Tap to change the wallpaper or the colors") { system(Intent(Intent.ACTION_SET_WALLPAPER)) })
+            addView(Kit.switchRow(context, "Reduce motion", "Calms the moving colors in the app, on the pill and around the screen", s.reduceMotion, R.drawable.ic_l_pulse) { s = s.copy(reduceMotion = it) })
         }, Kit.lp(top = dp(this, 12)))
     }
 
@@ -221,21 +224,21 @@ class SettingsActivity : Activity() {
     private fun system(vararg options: Intent) { options.firstOrNull { i -> runCatching { startActivity(i) }.isSuccess } }
 
     private fun calling() {
-        root = Kit.screen(this, "Ways to open Parachute")
+        root = Kit.screen(this, "Access and shortcuts")
         val held = AssistService.held(this)
         val tile = getSharedPreferences("app", MODE_PRIVATE).getBoolean("tile_added", false)
         section("From any app", first = true) {
             addView(way(R.drawable.ic_l_assist, "Power button", if (held) "Hold it, or swipe up from a bottom corner" else "Choose Parachute as your digital assistant", held, "Set up") { system(AssistService.settingsIntent(), Intent(android.provider.Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS)) })
             addView(way(R.drawable.ic_l_toggle, "Quick Settings tile", if (tile) "One tap to talk, one tap to stop" else if (Build.VERSION.SDK_INT >= 33) "Swipe down from the top and tap it" else "Swipe down twice, tap the pencil, then drag Parachute up", tile, if (Build.VERSION.SDK_INT >= 33) "Add" else null) { addTile() })
-            addView(Kit.line(context, R.drawable.ic_l_phone, "App icon", "Hold the icon, then tap Talk"))
         }
-        section("What it needs") {
+        root.addView(Kit.fact(this, R.drawable.ic_l_phone, "App icon", "Hold the icon, then tap Talk"), Kit.lp(top = dp(this, 8)))
+        section("Permissions") {
             val access = PermissionActivity.granted(context, PermissionActivity.ACCESSIBILITY)
             val mic = PermissionActivity.granted(context, PermissionActivity.MICROPHONE)
             val notes = getSystemService(android.app.NotificationManager::class.java).areNotificationsEnabled()
             addView(way(R.drawable.ic_l_mic, "Microphone", if (mic) "On only while the pill is on screen" else "Off · Parachute cannot hear you", mic, "Allow") { if (mic) appDetails() else PermissionActivity.show(context, PermissionActivity.MICROPHONE) })
             addView(way(R.drawable.ic_l_access, "Accessibility", if (access) "Reads the screen and taps for you" else "Off · Parachute cannot act on the screen", access, "Turn on") { if (access) system(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)) else PermissionActivity.show(context, PermissionActivity.ACCESSIBILITY) })
-            addView(way(R.drawable.ic_l_bell, "Notifications", if (notes) "Show what it is doing, with a Stop button" else "Off · no Stop button in the notifications", notes, "Turn on") { system(Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, packageName)) })
+            addView(way(R.drawable.ic_l_bell, "Notifications", if (notes) "Show what Parachute is doing, with a Stop button" else "Off · turn on to stop Parachute from any app", notes, "Turn on") { system(Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, packageName)) })
         }
         root.addView(Kit.group(this) {
             addView(Kit.navRow(context, R.drawable.ic_l_replay, "Go through the setup again", "Microphone, accessibility and AI key") { startActivity(Intent(context, OnboardingActivity::class.java)) })
@@ -264,7 +267,7 @@ class SettingsActivity : Activity() {
         }
     }
 
-    private fun turnTitle(ms: Int) = "It starts after ${seconds(ms)} of silence"
+    private fun turnTitle(ms: Int) = "Parachute starts after ${seconds(ms)} of silence"
 
     /** 600 → "0.6 seconds", 1000 → "1 second". */
     private fun seconds(ms: Int): String = if (ms == 1000) "1 second" else "%.2f".format(java.util.Locale.US, ms / 1000.0).trimEnd('0').trimEnd('.') + " seconds"

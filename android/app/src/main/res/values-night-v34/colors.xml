@@ -11,5 +11,8 @@
     <color name="on_primary">@android:color/system_on_primary_dark</color>
     <color name="primary_container">@android:color/system_primary_container_dark</color>
     <color name="on_primary_container">@android:color/system_on_primary_container_dark</color>
+    <!-- Tonal buttons and the picked segment. -->
+    <color name="tonal">@android:color/system_secondary_container_dark</color>
+    <color name="on_tonal">@android:color/system_on_secondary_container_dark</color>
     <color name="outline">@android:color/system_outline_dark</color>
 </resources>

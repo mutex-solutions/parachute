@@ -85,14 +85,16 @@ class AssistantService : Service(), TaskRunner.Listener {
             is UiState.Error -> dev.parachute.android.app.Problems.split(state.message)
             else -> "Parachute is open" to "Tap the pill to talk"
         }
+        // A result does not close the microphone: the title says so, next to the system's green chip.
+        val still = if (state is UiState.Done && !TaskRunner.running && granted() && SettingsStore(this).load().keepListening) " · still listening" else ""
         val approval = (state as? UiState.Approval)?.id
-        val key = "$title\n$text"
+        val key = "$title$still\n$text"
         if (key != shownTitle && live === this && state !is UiState.Hidden && state !is UiState.ActingAt) {
             shownTitle = key
             // The refusal is named after the control ("Don't call"), as on the pill.
             val control = (state as? UiState.Approval)?.action?.let { Regex("[\"“]([^\"”]{1,18})[\"”]").find(it)?.groupValues?.get(1) }
             val refuse = if (control != null) "Don't ${control.lowercase()}" else "Don't do it"
-            val n = notification(this, title.take(60), text.take(120), TaskRunner.running, approval, refuse, state is UiState.Plan)
+            val n = notification(this, title.take(60) + still, text.take(120), TaskRunner.running, approval, refuse, state is UiState.Plan)
             shownNotification = n
             runCatching { getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, n) }
             ParachuteTile.refresh(this)

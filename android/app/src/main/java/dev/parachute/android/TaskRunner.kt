@@ -128,7 +128,7 @@ object TaskRunner {
     }
 
     /** "click #35 text \"Display & touch\"" -> Tapping “Display & touch”. Null for steps with nothing to say. */
-    private fun phrase(did: String): String? {
+    private fun phrase(did: String, max: Int = MAX_STEP): String? {
         val verb = did.substringBefore(' ')
         val rest = did.substringAfter(' ', "").trim()
         val named = Regex("\"([^\"]+)\"").find(rest)?.groupValues?.get(1)?.trim()
@@ -153,13 +153,32 @@ object TaskRunner {
             }
             else -> return null
         }
-        return if (text.length <= MAX_STEP) text else text.take(MAX_STEP - 1).trimEnd() + "…" + (if (text.endsWith("”")) "”" else "")
+        return if (text.length <= max) text else text.take(max - 1).trimEnd() + "…" + (if (text.endsWith("”")) "”" else "")
     }
 
     val running: Boolean get() = runningId != 0L
 
     /** The lines of the current or last run. */
     fun lines(): List<String> = synchronized(log) { ArrayList(log) }
+
+    /** What the last run did, one plain phrase per step ("Opening Settings", "Scrolling down · 3 times"). */
+    fun steps(): List<String> {
+        val did = lines().mapNotNull { line ->
+            val t = line.trim()
+            when {
+                t.startsWith("-> ") && t.contains("FAILED") -> "Trying another way"
+                t.startsWith("check") -> "Checking the result"
+                line.startsWith("  ") && t.contains(" ok") -> phrase(t.substringBefore(" ok"), max = 80)
+                else -> null
+            }
+        }
+        val counted = ArrayList<Pair<String, Int>>()
+        for (d in did) {
+            val last = counted.lastOrNull()
+            if (last?.first == d) counted[counted.size - 1] = d to last.second + 1 else counted.add(d to 1)
+        }
+        return counted.map { (what, n) -> if (n == 1) what else "$what · $n times" }
+    }
 
     fun addListener(l: Listener) { listeners.add(l) }
     fun removeListener(l: Listener) { listeners.remove(l) }

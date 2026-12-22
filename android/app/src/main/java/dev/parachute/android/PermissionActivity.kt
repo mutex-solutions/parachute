@@ -9,6 +9,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
 import android.view.Gravity
+import android.view.View
 import android.view.WindowInsets
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -19,7 +20,7 @@ import dev.parachute.android.app.Kit.dp
 /**
  * One missing permission, explained: a sheet from the bottom that says what it is for, what to do on the system
  * screen that follows, and leads there. Used after the setup, when a permission is off again or was refused, by
- * Home, the self-test, "Ways to open Parachute" and the entry points (which would otherwise close in silence). It goes
+ * Home, the self-test, "Access and shortcuts" and the entry points (which would otherwise close in silence). It goes
  * away by itself once the permission is there.
  */
 class PermissionActivity : Activity() {
@@ -42,11 +43,26 @@ class PermissionActivity : Activity() {
                 isAccessibilityHeading = true
             }, Kit.lp(top = dp(context, 16)))
             addView(Kit.soft(context, if (mic) "Parachute needs it to hear you. It is on only while the pill is on screen." else "Parachute needs it to read the screen and tap for you. It does this only while it works on your request.").apply { gravity = Gravity.CENTER }, Kit.lp(top = dp(context, 8), bottom = dp(context, 20)))
-            val steps = if (mic) listOf("Tap Open app settings", "Tap Permissions, then Microphone", "Choose “Allow only while using the app”")
-            else listOf("Tap Open accessibility settings", "Tap Parachute in the list", "Turn on “Use Parachute”")
+            val steps = if (mic) listOf("Tap Permissions, then Microphone", "Choose “Allow only while using the app”")
+            else listOf("Tap Parachute in the list", "Turn on “Use Parachute”")
             for ((i, step) in steps.withIndex()) addView(step(i + 1, step), Kit.lp(bottom = dp(context, 12)))
             // Android blocks this switch for apps that did not come from a store.
-            if (!mic) addView(Kit.soft(context, "Is the switch grey? Open App info for Parachute, tap the three dots at the top, then “Allow restricted settings”."), Kit.lp(start = dp(context, 44), bottom = dp(context, 4)))
+            val blocked = Kit.column(context) {
+                visibility = View.GONE
+                addView(Kit.text(context, "If the switch is gray", 16f, medium = true), Kit.lp(top = dp(context, 4), bottom = dp(context, 12)))
+                addView(step(1, "Open App info and tap the three dots at the top"), Kit.lp(bottom = dp(context, 12)))
+                addView(step(2, "Tap “Allow restricted settings”, then come back"), Kit.lp(bottom = dp(context, 4)))
+                addView(Kit.smallButton(context, "Open App info", primary = false) { appInfo() }, Kit.lp(Kit.WRAP, Kit.WRAP, start = dp(context, 44)))
+            }
+            if (!mic) {
+                addView(Kit.textButton(context, "The switch is gray?") {}.apply {
+                    textSize = 14f
+                    minHeight = dp(context, 48)
+                    setPadding(0, 0, dp(context, 16), 0)
+                    setOnClickListener { visibility = View.GONE; blocked.visibility = View.VISIBLE }
+                }, Kit.lp(Kit.WRAP, Kit.WRAP, start = dp(context, 44)))
+                addView(blocked)
+            }
             addView(Kit.filledButton(context, if (mic) "Open app settings" else "Open accessibility settings") { go() }, Kit.lp(top = dp(context, 12)))
             addView(Kit.textButton(context, "Not now") { finish() }, Kit.lp(top = dp(context, 4)))
         }
@@ -89,8 +105,12 @@ class PermissionActivity : Activity() {
         if (granted(this, what)) finish()
     }
 
+    private fun appInfoIntent() = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null))
+
+    private fun appInfo() { runCatching { startActivity(appInfoIntent()) } }
+
     private fun go() {
-        val to = if (what == MICROPHONE) Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null))
+        val to = if (what == MICROPHONE) appInfoIntent()
         else Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
         if (what == ACCESSIBILITY) {
             // The switch brings the user back here by itself, as in the setup.

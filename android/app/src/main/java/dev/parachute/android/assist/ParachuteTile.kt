@@ -43,15 +43,17 @@ class ParachuteTile : TileService() {
     private fun update() {
         val tile = qsTile ?: return
         val working = TaskRunner.running
-        tile.state = if (AssistantService.isOpen || working) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
+        val asks = UiBus.current is UiState.Approval || UiBus.current is UiState.Plan
+        tile.state = if (AssistantService.isOpen || working || asks) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
         tile.label = "Parachute"
         tile.icon = Icon.createWithResource(this, R.drawable.ic_parachute_small)
+        // About 14 letters fit under the name before Android cuts the line.
         tile.subtitle = when {
-            UiBus.current is UiState.Approval || UiBus.current is UiState.Plan -> "Needs your answer"
+            asks -> "Answer needed"
             working -> "Tap to stop"
             // The microphone is on, or the pill only waits: the tile says which.
             AssistantService.isOpen -> if (UiBus.current is UiState.Listening) "Listening" else "Open"
-            !SettingsStore(this).load().ready -> "Finish the setup"
+            !SettingsStore(this).load().ready -> "Not set up yet"
             else -> "Tap to talk"
         }
         tile.contentDescription = "Parachute"

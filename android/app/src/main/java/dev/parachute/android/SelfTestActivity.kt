@@ -49,7 +49,10 @@ class SelfTestActivity : Activity() {
     private val rows = ArrayList<Row>()
     private lateinit var summary: Kit.Status
     private lateinit var start: TextView
+    private lateinit var progress: ProgressBar
     @Volatile private var running = false
+    /** Stop was tapped: the check that runs is the last one. */
+    @Volatile private var stopping = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -66,10 +69,17 @@ class SelfTestActivity : Activity() {
         val root = Kit.screen(this, "Self-test")
         root.addView(Kit.soft(this, "Eight checks of this phone, about 15 seconds. It uses no AI and no key."), Kit.lp(start = dp(this, 8), end = dp(this, 8), bottom = dp(this, 16)))
         // The button sits above the list, so it is in reach without scrolling.
-        start = Kit.filledButton(this, "Run the self-test") { run() }
+        start = Kit.filledButton(this, "Run the self-test") { if (running) stop() else run() }
         root.addView(start)
         summary = Kit.Status(this)
         root.addView(summary.view, Kit.lp(top = dp(this, 12)))
+        progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = checks.size
+            progressTintList = ColorStateList.valueOf(Kit.col(context, R.color.primary))
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO // The line above it says the same.
+            visibility = View.GONE
+        }
+        root.addView(progress, Kit.lp(Kit.MATCH, dp(this, 12), top = dp(this, 4), start = dp(this, 8), end = dp(this, 8)))
         root.addView(Kit.space(this, 16))
         root.addView(Kit.group(this) {
             for ((i, c) in checks.withIndex()) addView(row(i + 1, c))
@@ -102,15 +112,16 @@ class SelfTestActivity : Activity() {
             Mark.PASS -> R.drawable.ic_l_ok to R.color.ok
             Mark.WARN -> R.drawable.ic_l_alert to R.color.warn
             Mark.FAIL -> R.drawable.ic_l_fail to R.color.bad
-            else -> R.drawable.ic_l_target to R.color.on_surface_variant
+            else -> 0 to R.color.on_surface_variant
         }
         r.spinner.visibility = if (m == Mark.RUNNING) View.VISIBLE else View.GONE
-        r.icon.visibility = if (m == Mark.RUNNING) View.INVISIBLE else View.VISIBLE
+        // Not run yet: an empty ring. While it runs the ring is the spinner's track.
         r.icon.setImageResource(drawable)
+        r.icon.background = if (drawable == 0) Kit.round(0, dp(this, 12).toFloat(), dp(this, 2), Kit.alpha(Kit.col(this, R.color.on_surface_variant), 0.35f)) else null
         r.icon.imageTintList = ColorStateList.valueOf(Kit.col(this, fg))
         // Colour alone does not tell TalkBack how a check ended.
         r.line.stateDescription = when (m) { Mark.PASS -> "Passed"; Mark.WARN -> "Needs you"; Mark.FAIL -> "Failed"; Mark.RUNNING -> "Running"; Mark.WAITING -> "Not run yet" }
-        r.line.isClickable = (m == Mark.FAIL || m == Mark.WARN) && fixFor(i) != null
+        r.line.isClickable = m == Mark.FAIL || m == Mark.WARN
         if (detail != null) {
             r.detail.text = detail
             r.detail.setTextColor(if (m == Mark.FAIL) Kit.col(this, R.color.bad) else Kit.alpha(Kit.col(this, R.color.on_surface), 0.86f))
@@ -125,46 +136,63 @@ class SelfTestActivity : Activity() {
         else -> null
     }
 
-    private fun fix(i: Int) { if (!running) fixFor(i)?.invoke() }
+    /** A tap on a check that did not pass: to where it is put right, else that one check again. */
+    private fun fix(i: Int) { if (!running) fixFor(i)?.invoke() ?: run(listOf(i)) }
 
-    private fun run() {
+    private fun stop() {
+        stopping = true
+        start.text = "Stopping…"
+        Kit.enable(start, false)
+    }
+
+    /** How each check ended, by its place; written by the worker, read when it is done. */
+    private val results = java.util.concurrent.ConcurrentHashMap<Int, Mark>()
+
+    /** Runs the checks at [which] places, all of them unless one is tried again. */
+    private fun run(which: List<Int> = checks.indices.toList()) {
         if (running) return
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED && AssistantService.testAudio == null) {
             requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 1)
             return
         }
         running = true
-        Kit.enable(start, false)
+        stopping = false
         AssistantService.close(this) // The session would hold the microphone.
-        for (i in checks.indices) mark(i, Mark.WAITING, checks[i].what)
-        start.text = "Running…"
-        val began = android.os.SystemClock.uptimeMillis()
+        for (i in which) { mark(i, Mark.WAITING, checks[i].what); results.remove(i) }
+        start.text = "Stop"
+        progress.progress = 0
+        progress.max = which.size
+        progress.visibility = View.VISIBLE
         thread(name = "parachute-selftest") {
-            val marks = ArrayList<Mark>()
-            for ((i, c) in checks.withIndex()) {
-                main.post { mark(i, Mark.RUNNING, null); summary.working("Check ${i + 1} of ${checks.size} · ${c.title}") }
-                val (m, detail) = try { c.run() } catch (e: Throwable) { android.util.Log.w("ParachuteSelfTest", "${c.title} threw", e); Mark.FAIL to "This check broke off. Run it again." }
+            for ((n, i) in which.withIndex()) {
+                if (stopping) break
+                val c = checks[i]
+                main.post { mark(i, Mark.RUNNING, null); progress.setProgress(n, true); summary.working((if (which.size > 1) "Check ${n + 1} of ${which.size} · " else "") + c.title) }
+                val (m, detail) = try { c.run() } catch (e: Throwable) { android.util.Log.w("ParachuteSelfTest", "${c.title} threw", e); Mark.FAIL to "This check broke off. Tap to try again." }
                 android.util.Log.i("ParachuteSelfTest", "${c.title}: $m: $detail")
-                marks.add(m)
+                results[i] = m
                 main.post { mark(i, m, detail) }
             }
-            main.post {
-                running = false
-                Kit.enable(start, true)
-                start.text = "Run again"
-                val failed = marks.count { it == Mark.FAIL }
-                val warned = marks.count { it == Mark.WARN }
-                val seconds = (android.os.SystemClock.uptimeMillis() - began + 500) / 1000
-                when {
-                    failed > 0 -> summary.bad((if (failed == 1) "1 check failed" else "$failed checks failed") + ". See the red ${if (failed == 1) "line" else "lines"} below.")
-                    warned > 0 -> summary.warn((if (warned == 1) "1 check needs" else "$warned checks need") + " you. The other ${marks.size - warned} passed.")
-                    else -> summary.ok("Everything works · $seconds seconds")
-                }
-                android.util.Log.i("ParachuteSelfTest", "result: ${marks.joinToString(",")}")
-                // The last check went Home: come back to show the result.
-                startActivity(intent.addFlags(android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT).putExtra("run", false))
-            }
+            main.post { finished() }
         }
+    }
+
+    private fun finished() {
+        running = false
+        Kit.enable(start, true)
+        start.text = "Run again"
+        progress.visibility = View.GONE
+        val failed = results.values.count { it == Mark.FAIL }
+        val warned = results.values.count { it == Mark.WARN }
+        when {
+            results.size < checks.size -> summary.working("Stopped after ${results.size} of ${checks.size} checks")
+            failed > 0 -> summary.bad((if (failed == 1) "1 check failed" else "$failed checks failed") + ". Tap the red ${if (failed == 1) "line" else "lines"} below.")
+            warned > 0 -> summary.warn((if (warned == 1) "1 check needs" else "$warned checks need") + " you. The other ${results.size - warned} passed.")
+            else -> summary.ok("Everything works")
+        }
+        android.util.Log.i("ParachuteSelfTest", "result: ${checks.indices.joinToString(",") { "${results[it]}" }}")
+        // The control check went Home: come back to show the result.
+        startActivity(intent.addFlags(android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT).putExtra("run", false))
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
@@ -197,7 +225,7 @@ class SelfTestActivity : Activity() {
             }
         }
         return when {
-            frames == 0 -> Mark.FAIL to "No sound came in. Close other apps that use the microphone, then run it again."
+            frames == 0 -> Mark.FAIL to "No sound came in. Close other apps that use the microphone, then tap to try again."
             peak == 0 -> Mark.WARN to "It is on, but hears only silence. Is it muted or covered?"
             peak < 40 -> Mark.PASS to "Works · the room is very quiet"
             else -> Mark.PASS to "Works · it hears the room"
@@ -210,16 +238,16 @@ class SelfTestActivity : Activity() {
         val asked = SystemClock.uptimeMillis()
         var at = 0L
         Speaker.say(this, "Parachute self-test.", AppSettings()) { at = it; started.countDown() }
-        if (!started.await(8, TimeUnit.SECONDS)) return Mark.FAIL to "This phone has no voice. Install “Speech Services by Google”, then run it again."
+        if (!started.await(8, TimeUnit.SECONDS)) return Mark.FAIL to "This phone has no voice. Install “Speech Services by Google”, then tap to try again."
         Thread.sleep(1_800)
-        return Mark.PASS to "Works · did you hear “Parachute self-test”?"
+        return Mark.PASS to "Played “Parachute self-test”"
             .also { android.util.Log.i("ParachuteSelfTest", "speech started after ${at - asked} ms") }
     }
 
     /** The phone's own recognizer: passes when it returns words. */
     private fun hearing(): Pair<Mark, String> {
         val done = CountDownLatch(1)
-        var result: Pair<Mark, String> = Mark.WARN to "Heard no words. Run it again and say something."
+        var result: Pair<Mark, String> = Mark.WARN to "Heard no words · tap to try again"
         var voice: VoiceInput? = null
         val audio = AssistantService.testAudio
         AssistantService.testAudio = null
@@ -228,7 +256,7 @@ class SelfTestActivity : Activity() {
                 when (state) {
                     VoiceInput.State.LISTENING -> main.post { mark(HEARING, Mark.RUNNING, if (text == "Listening…") "Say something now, for example “hello”" else "“$text”") }
                     VoiceInput.State.ERROR -> {
-                        result = if (text.startsWith("Didn't")) Mark.WARN to "Heard no words. Run it again and say something."
+                        result = if (text.startsWith("Didn't")) Mark.WARN to "Heard no words · tap to try again"
                         else Mark.FAIL to text
                         done.countDown()
                     }
@@ -249,10 +277,10 @@ class SelfTestActivity : Activity() {
         if (PhoneUseAccessibilityService.instance == null) return Mark.FAIL to "Needs accessibility · tap to turn it on"
         val t0 = SystemClock.uptimeMillis()
         val reply = JSONObject(Core.nativeRun(AndroidHost.shared, JSONObject().put("op", "tree").put("limit", 300).toString()))
-        if (!reply.optBoolean("ok")) return Mark.FAIL to "Could not read this page. Run it again.".also { why(reply) }
+        if (!reply.optBoolean("ok")) return Mark.FAIL to "Could not read this page. Tap to try again.".also { why(reply) }
         val lines = reply.optString("view").lines().count { it.isNotBlank() }
         return if (lines > 1) Mark.PASS to "Works".also { android.util.Log.i("ParachuteSelfTest", "$lines lines in ${SystemClock.uptimeMillis() - t0} ms") }
-        else Mark.WARN to "The page came back empty. Run it again."
+        else Mark.WARN to "The page came back empty. Tap to try again."
     }
 
     /** Not required, so never a failure: says how Parachute can be opened from outside the app. */
@@ -265,10 +293,10 @@ class SelfTestActivity : Activity() {
         if (PhoneUseAccessibilityService.instance == null) return Mark.FAIL to "Needs accessibility · tap to turn it on"
         val t0 = SystemClock.uptimeMillis()
         val open = PillDemo.doProgram(PillDemo.OPEN_SETTINGS)
-        if (!open.optBoolean("ok")) return Mark.FAIL to "Settings did not open in time. Run it again.".also { why(open) }
+        if (!open.optBoolean("ok")) return Mark.FAIL to "Settings did not open in time. Tap to try again.".also { why(open) }
         val t1 = SystemClock.uptimeMillis()
         val home = PillDemo.doProgram(PillDemo.GO_HOME)
-        if (!home.optBoolean("ok")) return Mark.FAIL to "Settings opened, but did not close in time. Run it again.".also { why(home) }
+        if (!home.optBoolean("ok")) return Mark.FAIL to "Settings opened, but did not close in time. Tap to try again.".also { why(home) }
         return Mark.PASS to "Works".also { android.util.Log.i("ParachuteSelfTest", "opened Settings in ${t1 - t0} ms, went Home in ${SystemClock.uptimeMillis() - t1} ms") }
     }
 
