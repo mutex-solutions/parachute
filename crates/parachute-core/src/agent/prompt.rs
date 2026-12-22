@@ -31,7 +31,7 @@ STEP is one of:
 - {"act": {"window": W, "target": Q, "action": "focus"}}
 - {"act": {"window": W, "target": Q, "action": {"set_value": "text"}}}  — replaces the whole text of an input. Best way to fill a field.
 - {"key": {"window": W, "chord": "Ctrl+S"}}  — keys: Ctrl, Shift, Alt, Super, Enter, Escape, Tab, Backspace, Delete, Home, End, PageUp, PageDown, Up, Down, Left, Right, F1-F12, Space, letters, digits.
-- {"type": {"window": W, "text": "hello"}}  — types into whatever has focus. Any language works. A text (type, set_value, shell) holds at most 4000 characters: put a longer one into several type steps.
+- {"type": {"window": W, "text": "hello"}}  — types into whatever has focus. Any language works. A text (type, set_value, shell) holds at most 8000 characters: put a longer one into several type steps.
 - {"open": "Text Editor"}  — launch an app by name or desktop id.
 - {"switch": "Chromium"}  — bring an app or window that is already open to the front (by app name or part of its title; see OTHER WINDOWS). Use this instead of Alt+Tab or opening a second copy.
 - {"shell": "ls -la ~/projects"}  — run a command line in YOUR OWN terminal session (tmux, shown under AGENT TERMINAL in the VIEW). Use it for terminal and coding work: running programs, git, builds, creating and editing files (e.g. with cat <<'EOF' > file ... EOF, or sed). It is not the user's terminal window; GUI terminal windows have no readable tree, so do terminal work here. Wait for results with {"wait_until":{"test":{"output":"some text"},"timeout_ms":20000}}. A practical trick: end the command with `; echo DONE-<n>` and wait for that marker.

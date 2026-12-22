@@ -112,8 +112,8 @@ struct Repair {
 #[derive(Debug)]
 pub struct Patch(Repair);
 
-/// The longest text a step may type, set or run, in characters. The planner is told 4000.
-const MAX_TEXT: usize = 4096;
+/// The longest text a step may type, set or run, in characters. The planner is told 8000.
+const MAX_TEXT: usize = 8192;
 /// The longest name, window title, path or other string, in bytes.
 const MAX_NAME: usize = 1024;
 

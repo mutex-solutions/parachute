@@ -444,16 +444,16 @@ fn long_texts_can_be_typed_and_the_limit_is_named() {
     };
     let shell = |n: usize| program(format!(r#"{{"shell":"{}"}}"#, "a".repeat(n)));
     // Six long paragraphs.
-    for src in [typing(4000), filling(4000), shell(4000)] {
+    for src in [typing(8000), filling(8000), shell(8000)] {
         assert!(Program::parse(&src).is_ok());
     }
-    let e = Program::parse(&typing(5000)).unwrap_err();
-    assert!(e.contains("4096") && e.contains("more than one"), "{e}");
+    let e = Program::parse(&typing(9000)).unwrap_err();
+    assert!(e.contains("8192") && e.contains("more than one"), "{e}");
     // Names, windows and the like stay short.
     let name = program(format!(
         r#"{{"act":{{"window":"w","target":{{"role":"button","name":"{}"}},"action":"click"}}}}"#,
         "a".repeat(1025)
     ));
     assert!(Program::parse(&name).unwrap_err().contains("1024"));
-    assert!(parachute_core::agent::prompt::SYSTEM.contains("4000 characters"));
+    assert!(parachute_core::agent::prompt::SYSTEM.contains("8000 characters"));
 }
