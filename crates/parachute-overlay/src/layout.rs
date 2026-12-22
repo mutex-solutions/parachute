@@ -202,11 +202,11 @@ pub fn doing(step: &str) -> String {
     let step = step.trim().trim_end_matches('.');
     let (first, rest) = step.split_once(' ').unwrap_or((step, ""));
     // "Go to Trash" opens it: that reads better than "Going to Trash".
-    if first.eq_ignore_ascii_case("go") {
-        if let Some(place) = rest.strip_prefix("to ").filter(|p| !p.is_empty()) {
-            let place = place.strip_prefix("the ").unwrap_or(place);
-            return format!("Opening {place}");
-        }
+    if first.eq_ignore_ascii_case("go")
+        && let Some(place) = rest.strip_prefix("to ").filter(|p| !p.is_empty())
+    {
+        let place = place.strip_prefix("the ").unwrap_or(place);
+        return format!("Opening {place}");
     }
     match VERBS.iter().find(|(v, _)| first.eq_ignore_ascii_case(v)) {
         Some((_, ing)) if rest.is_empty() => (*ing).to_string(),
