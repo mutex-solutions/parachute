@@ -65,7 +65,7 @@ class SetupForm(private val a: Activity, private val store: SettingsStore, priva
             providerBox = Picker(this, "Provider", SetupCheck.PROVIDERS, provider) { pickProvider(it) }
             address = Kit.field(this, "Address", start.baseUrl.ifBlank { SetupCheck.defaultAddress(provider) }, addressHint())
             key = secret(this, "API key", start.key, "Paste your key")
-            val open = Kit.iconButton(a, R.drawable.ic_chevron, "Show the models") { chooseModel() }.apply { rotation = 90f }
+            val open = Kit.iconButton(a, R.drawable.ic_chevron, "Show the models") { chooseModel() }.apply { rotation = 90f; val p = dp(a, 8); setPadding(p, p, p, p) }
             model = Kit.field(this, "Model", start.model, "Pick or type a model", trailing = open)
             modelHelp = Kit.soft(a, NEED_KEY, 12f)
             addView(modelHelp, Kit.lp(top = dp(a, 4), start = dp(a, 16), end = dp(a, 16)))
@@ -91,7 +91,7 @@ class SetupForm(private val a: Activity, private val store: SettingsStore, priva
             val outline = e.onFocusChangeListener
             e.setOnFocusChangeListener { v, focused -> outline.onFocusChange(v, focused); if (!focused) loadModels() }
         }
-        onEdit(model) { edited(); modelChosen = model.text.isNotBlank(); if (models.isNotEmpty()) modelHelp.text = found() }
+        onEdit(model) { edited(); modelChosen = model.text.isNotBlank(); if (models.isNotEmpty()) help(found()) }
         loadModels()
     }
 
@@ -243,9 +243,9 @@ class SetupForm(private val a: Activity, private val store: SettingsStore, priva
         listedFor = wanted
         val mine = ++listSeq
         models = emptyList()
-        if (provider == "other" && where.isEmpty()) { modelHelp.text = "Enter the address to see the models"; return }
-        if (provider != "other" && secret.isEmpty()) { modelHelp.text = NEED_KEY; return }
-        modelHelp.text = "Looking for models…"
+        if (provider == "other" && where.isEmpty()) { help("Enter the address to see the models"); return }
+        if (provider != "other" && secret.isEmpty()) { help(NEED_KEY); return }
+        help("Looking for models…")
         val asked = provider
         thread(name = "parachute-models") {
             val got = SetupCheck.fetchModels(asked, where, secret)
@@ -255,9 +255,16 @@ class SetupForm(private val a: Activity, private val store: SettingsStore, priva
                 // A failed call may be tried again by leaving the field.
                 if (got.fix != null) listedFor = ""
                 if (got.fix == null && !modelChosen) fill(model, SetupCheck.pickDefault("", got.ids))
-                modelHelp.text = got.fix ?: found()
+                help(got.fix ?: found(), wrong = got.fix != null)
             }
         }
+    }
+
+    /** The line under the model field, red when the list could not be read. */
+    private fun help(line: String, wrong: Boolean = false) {
+        modelHelp.text = line
+        val on = Kit.col(a, if (wrong) R.color.bad else R.color.on_surface)
+        modelHelp.setTextColor(if (wrong) on else Kit.alpha(on, 0.86f))
     }
 
     private fun found(): String {
@@ -267,7 +274,7 @@ class SetupForm(private val a: Activity, private val store: SettingsStore, priva
 
     private fun chooseModel() {
         if (models.isEmpty()) { listedFor = ""; loadModels(); return }
-        menu(model.parent as View, models, model.text.toString().trim()) { i -> model.setText(models[i]); model.setSelection(model.length()) }
+        menu(model.parent.parent as View, models, model.text.toString().trim()) { i -> model.setText(models[i]); model.setSelection(model.length()) }
     }
 
     // ---- save and test -----------------------------------------------------------------------------------------
