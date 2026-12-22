@@ -68,15 +68,16 @@ pass "changed download refused"
 # 5. Omarchy (Lua) bindings: our own file plus one line in bindings.lua; a second run adds nothing.
 mkdir -p "$WORK/omarchy/default/hypr" "$WORK/home/.config/hypr"
 printf -- '-- my keys\n\no.bind("SUPER + X", "x", "true")\n\n' > "$WORK/home/.config/hypr/bindings.lua"
+printf -- '-- hyprland.lua\n' > "$WORK/home/.config/hypr/hyprland.lua"
 cp "$WORK/home/.config/hypr/bindings.lua" "$WORK/bindings.before"
 omarchy() { run env OMARCHY_PATH="$WORK/omarchy" sh "$ROOT/install.sh" --yes --no-packages --no-uinput; }
 omarchy > "$WORK/log4" 2>&1 || { cat "$WORK/log4"; fail "omarchy install failed"; }
 omarchy > "$WORK/log5" 2>&1 || { cat "$WORK/log5"; fail "second omarchy install failed"; }
 L=$WORK/home/.config/hypr/bindings.lua
-[ "$(grep -c 'pcall(require, "hypr.parachute")' "$L")" = 1 ] || { cat "$L"; fail "bindings.lua should load parachute.lua exactly once"; }
+[ "$(grep -c 'pcall(dofile, .*parachute.lua' "$L")" = 1 ] || { cat "$L"; fail "bindings.lua should load parachute.lua exactly once"; }
 grep -q '^o.bind("SUPER + X", "x", "true")$' "$L" || fail "the user's own binding line was damaged"
-grep -q 'o.bind_hold("SUPER + ALT + P"' "$WORK/home/.config/hypr/parachute.lua" || fail "parachute.lua has no hold binding"
-grep -q '^    +pcall(require' "$WORK/log4" || fail "the diff was not shown"
+grep -q 'o.bind("SUPER + ALT + P", "Parachute: open / close the assistant"' "$WORK/home/.config/hypr/parachute.lua" || fail "parachute.lua has no assistant key"
+grep -q 'pcall(dofile' "$WORK/log4" || fail "the diff was not shown"
 if command -v luac >/dev/null 2>&1; then luac -p "$L" "$WORK/home/.config/hypr/parachute.lua" || fail "Lua syntax"; fi
 pass "Omarchy bindings"
 
@@ -93,11 +94,11 @@ cmp -s "$WORK/bindings.before" "$L" || { diff "$WORK/bindings.before" "$L"; fail
 pass "uninstall"
 
 # 7. Plain Hyprland (hyprlang), then uninstall --purge.
-rm -f "$L"; printf 'bind = SUPER, X, exec, true\n' > "$WORK/home/.config/hypr/hyprland.conf"
+rm -f "$L" "$WORK/home/.config/hypr/hyprland.lua"; printf 'bind = SUPER, X, exec, true\n' > "$WORK/home/.config/hypr/hyprland.conf"
 install > "$WORK/log7" 2>&1 || { cat "$WORK/log7"; fail "hyprland install failed"; }
 C=$WORK/home/.config/hypr/hyprland.conf
 [ "$(grep -c '^source = .*/hypr/parachute.conf$' "$C")" = 1 ] || { cat "$C"; fail "hyprland.conf should source parachute.conf once"; }
-grep -q '^bindr = SUPER ALT, P, exec, .*parachute-listen --stop$' "$WORK/home/.config/hypr/parachute.conf" || fail "no release binding"
+grep -q '^bindd = SUPER ALT, P, Parachute: open / close the assistant, exec, .*parachute menu talk$' "$WORK/home/.config/hypr/parachute.conf" || { cat "$WORK/home/.config/hypr/parachute.conf"; fail "no assistant key"; }
 run sh "$ROOT/install.sh" --uninstall --purge --yes > "$WORK/log8" 2>&1 || { cat "$WORK/log8"; fail "purge failed"; }
 [ "$(cat "$C")" = 'bind = SUPER, X, exec, true' ] || { cat "$C"; fail "hyprland.conf was not restored"; }
 [ ! -e "$WORK/home/.config/parachute" ] || fail "--purge left the settings"
