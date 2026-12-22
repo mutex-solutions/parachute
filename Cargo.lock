@@ -1816,6 +1816,7 @@ dependencies = [
  "parachute-overlay",
  "parachute-voice",
  "rmcp",
+ "rustix 1.1.6",
  "schemars",
  "serde",
  "serde_json",
@@ -1863,6 +1864,7 @@ dependencies = [
  "anyhow",
  "evdev",
  "futures-util",
+ "parachute-config",
  "parachute-core",
  "serde",
  "serde_json",
@@ -1893,6 +1895,7 @@ dependencies = [
  "gtk4",
  "libadwaita",
  "parachute-config",
+ "parachute-core",
  "serde_json",
 ]
 

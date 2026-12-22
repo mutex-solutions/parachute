@@ -3,6 +3,7 @@
 //! network checks are plain `GET`s.
 
 use crate::report::{self, Line, Status};
+use parachute_core::agent::decider::Jev;
 use parachute_core::agent::model::{Api, HttpModel};
 use parachute_linux::{LinuxBackend, hypr, input, terminal};
 use std::time::{Duration, Instant};
@@ -66,19 +67,18 @@ fn config_files() -> Option<Line> {
 }
 
 fn settings_file() -> Line {
-    let Some(path) = crate::envfile::path() else {
+    let path = parachute_config::Paths::discover().legacy_env;
+    if path.as_os_str().is_empty() {
         return Line::skip(
             "settings",
             "the settings file is turned off (PARACHUTE_ENV_FILE is empty)",
         );
-    };
+    }
     let shown = path.display();
-    match (path.exists(), crate::envfile::loaded_count()) {
-        (true, Some(n)) => Line::ok("settings", format!("{shown}: {n} variables read")),
-        (true, None) => Line::ok(
-            "settings",
-            format!("{shown}: nothing to add (empty, or all of it is already in the environment)"),
-        ),
+    let count = parachute_config::Config::load().map_or(0, |c| c.legacy_count());
+    match (path.exists(), count) {
+        (true, 0) => Line::ok("settings", format!("{shown}: sets nothing")),
+        (true, n) => Line::ok("settings", format!("{shown}: {n} variables read")),
         (false, _) => Line::skip(
             "settings",
             format!("no {shown}; settings come from the environment only"),
@@ -546,15 +546,8 @@ fn model() -> Vec<Line> {
     };
     let host = host_of(&m.base_url).to_string();
     let settings = Line::ok("model", format!("{}{default}, {api} API at {host}", m.model));
-    let headers = match m.api {
-        Api::Anthropic => vec![
-            ("x-api-key", m.key.clone()),
-            ("authorization", format!("Bearer {}", m.key)),
-            ("anthropic-version", "2023-06-01".to_string()),
-        ],
-        Api::OpenAi => vec![("authorization", format!("Bearer {}", m.key))],
-    };
-    let endpoint = match get(&v1_url(&m.base_url, "models"), &headers) {
+    let (url, headers) = m.models_request();
+    let endpoint = match get(&url, &headers) {
         Ok(r) => {
             let official = host.ends_with("api.anthropic.com") || host.ends_with("api.openai.com");
             let (status, detail, fix) = judge_models(r.status, &r.body, &m.model, official);
@@ -572,7 +565,10 @@ fn model() -> Vec<Line> {
 }
 
 fn typesafe() -> Line {
-    if env("TYPESAFE_API_KEY").is_none() {
+    if Jev::switched_off(env) {
+        return Line::skip("typesafe", "switched off (checker.jev): Jev is never asked");
+    }
+    if Jev::from_env().is_none() {
         return Line::skip(
             "typesafe",
             "not set up (optional: TYPESAFE_API_KEY adds Jev as the first done-checker)",
