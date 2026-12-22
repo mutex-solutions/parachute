@@ -28,6 +28,8 @@ pub const TEXT_SIZE: f32 = 13.0;
 pub const META_SIZE: f32 = 11.5;
 pub const BUTTON_H: f32 = 30.0;
 pub const KEY_SIZE: f32 = 10.5;
+/// Space between the step number and the key cap.
+pub const KEY_GAP: f32 = 12.0;
 /// Line height of the hint under the buttons.
 pub const HINT_LINE: f32 = 16.0;
 
@@ -103,6 +105,8 @@ pub struct Content {
     pub fit: String,
 }
 
+/// A request up to this many characters fits the widest pill's one line.
+const HEARD_ONE_LINE: usize = 68;
 /// Results up to this many characters stay on the pill's one line.
 const ONE_LINE: usize = 58;
 /// How long the idle capsule says that the microphone stays open.
@@ -221,9 +225,26 @@ pub fn doing(step: &str) -> String {
     }
     match VERBS.iter().find(|(v, _)| first.eq_ignore_ascii_case(v)) {
         Some((_, ing)) if rest.is_empty() => (*ing).to_string(),
-        Some((_, ing)) => format!("{ing} {rest}"),
+        Some((_, ing)) => format!("{ing} {}", first_clause(rest)),
         None => step.to_string(),
     }
+}
+
+/// A headline longer than this says one thing only.
+const HEADLINE_CHARS: usize = 32;
+
+/// The action itself: "the Files app and wait for its window" is "the Files app". What comes
+/// after "and", "then" or a comma is the next thing, or the check, and has its own moment.
+fn first_clause(rest: &str) -> &str {
+    if rest.chars().count() + 8 <= HEADLINE_CHARS {
+        return rest;
+    }
+    [" and ", ", then ", " then ", ", ", "; "]
+        .iter()
+        .filter_map(|sep| rest.find(sep))
+        .filter(|at| *at >= 4)
+        .min()
+        .map_or(rest, |at| &rest[..at])
 }
 
 /// The same sentence, whatever its capitals and its final full stop.
@@ -290,7 +311,15 @@ impl Content {
         match m.phase {
             Phase::Hidden | Phase::Dismissing | Phase::Opening => c.end = End::None,
             Phase::Listening => c.title = "Listening…".into(),
-            Phase::Heard => c.title = shorten(&m.heard, 160),
+            Phase::Heard => {
+                // What you said is shown whole: on the row, or on two or three lines.
+                if m.heard.chars().count() > HEARD_ONE_LINE {
+                    c.body = shorten(&m.heard, 400);
+                    c.card = true;
+                } else {
+                    c.title = shorten(&m.heard, 160);
+                }
+            }
             Phase::Idle => {
                 c.live_dot = m.persistent;
                 // Said once, inside the capsule, which then shrinks to the mark.
@@ -448,6 +477,11 @@ impl Content {
         self.phase.expanded() || self.card
     }
 
+    /// The headline is set in the heavier weight: what it does now, and what it asks.
+    pub fn bold_title(&self) -> bool {
+        matches!(self.phase, Phase::Working | Phase::Approval | Phase::PlanCheck)
+    }
+
     /// How many lines the body may take.
     pub fn body_lines(&self) -> usize {
         if self.card || self.phase == Phase::Approval {
@@ -521,26 +555,32 @@ impl Row {
 /// The least room in which a scrolling detail is still readable.
 const DETAIL_WINDOW: f32 = 200.0;
 /// A scrolling row waits this long at each end, and moves at this speed (logical pixels a second).
-const MARQUEE_HOLD: f32 = 1.6;
-const MARQUEE_SPEED: f32 = 34.0;
+const MARQUEE_HOLD: f32 = 1.2;
+const MARQUEE_SPEED: f32 = 48.0;
+/// The way back to the start takes this long, whatever the distance.
+const MARQUEE_BACK: f32 = 0.6;
 
 /// How far a row that is `over` too long has scrolled `t` seconds after its words appeared:
-/// it waits, runs to its end, waits, and runs back.
+/// it waits, runs once to its end, waits, comes back and rests at the start.
 pub fn marquee(over: f32, t: f32) -> f32 {
-    if over <= 0.5 || t <= 0.0 {
+    if over <= 0.5 || t <= MARQUEE_HOLD {
         return 0.0;
     }
     let run = over / MARQUEE_SPEED;
-    let at = t % (2.0 * (MARQUEE_HOLD + run));
-    if at < MARQUEE_HOLD {
-        0.0
-    } else if at < MARQUEE_HOLD + run {
-        (at - MARQUEE_HOLD) * MARQUEE_SPEED
-    } else if at < 2.0 * MARQUEE_HOLD + run {
+    let at = t - MARQUEE_HOLD;
+    if at < run {
+        at * MARQUEE_SPEED
+    } else if at < run + MARQUEE_HOLD {
         over
     } else {
-        over - (at - 2.0 * MARQUEE_HOLD - run) * MARQUEE_SPEED
+        let back = ((at - run - MARQUEE_HOLD) / MARQUEE_BACK).clamp(0.0, 1.0);
+        over * (1.0 - back * back * (3.0 - 2.0 * back))
     }
+}
+
+/// Seconds after which a row that is `over` too long rests again.
+pub fn marquee_time(over: f32) -> f32 {
+    2.0 * MARQUEE_HOLD + over / MARQUEE_SPEED + MARQUEE_BACK
 }
 
 /// The one width of a task's busy phases: wide enough for the request beside a headline,
@@ -577,7 +617,7 @@ pub fn layout(c: &Content, m: &mut dyn Measure) -> Layout {
         row: Row::Fits,
     };
     let end_w = if c.end == End::None { 0.0 } else { 8.0 + 28.0 };
-    l.title_w = m.width(&c.title, TEXT_SIZE, c.phase == Phase::Working) + 3.0;
+    l.title_w = m.width(&c.title, TEXT_SIZE, c.bold_title()) + 3.0;
     l.detail_w = if c.detail.is_empty() {
         0.0
     } else {
@@ -593,7 +633,11 @@ pub fn layout(c: &Content, m: &mut dyn Measure) -> Layout {
     } else {
         m.width(&c.keycap, KEY_SIZE, false) + 12.0
     };
-    let key_block = if c.keycap.is_empty() { 0.0 } else { l.key_w + 4.0 };
+    let key_block = if c.keycap.is_empty() {
+        0.0
+    } else {
+        l.key_w + KEY_GAP
+    };
     let meta_block = if c.meta.is_empty() { 0.0 } else { 12.0 + l.meta_w };
     l.meta_right = end_w + 6.0 + key_block;
     let right = meta_block + key_block + end_w + 6.0;
@@ -634,7 +678,13 @@ pub fn layout(c: &Content, m: &mut dyn Measure) -> Layout {
             Rect::default()
         };
         l.radius = 22.0;
-        if c.card {
+        if c.card && c.phase == Phase::Heard {
+            // The words you said, beside the mark: no header row.
+            let width = l.w - TEXT_X - 50.0;
+            let text_h = m.wrapped_height(&c.body, TEXT_SIZE, width, c.body_lines());
+            l.body = Rect::new(TEXT_X, 11.0, width, text_h);
+            l.h = (text_h + 22.0).max(H);
+        } else if c.card {
             l.h = H + 4.0 + text_h + 16.0;
         } else {
             let by = H + 4.0 + text_h + 2.0 * pad + 12.0;
@@ -807,7 +857,7 @@ pub(crate) mod tests {
             l2.row
         );
         assert_eq!(l2.w, l.w);
-        let right = 12.0 + l.meta_w + l.key_w + 4.0 + 8.0 + 28.0 + 6.0;
+        let right = 12.0 + l.meta_w + l.key_w + KEY_GAP + 8.0 + 28.0 + 6.0;
         assert!((TEXT_X + l.text_w + right - l.w).abs() < 0.01);
     }
 
@@ -868,14 +918,14 @@ pub(crate) mod tests {
     #[test]
     fn a_row_that_is_too_long_scrolls_there_and_back() {
         assert_eq!(marquee(0.0, 5.0), 0.0);
-        let over = 68.0;
+        let over = 96.0;
         let run = over / MARQUEE_SPEED;
         assert_eq!(marquee(over, 0.5), 0.0);
         assert!((marquee(over, MARQUEE_HOLD + run / 2.0) - over / 2.0).abs() < 0.01);
         assert_eq!(marquee(over, MARQUEE_HOLD + run + 0.5), over);
-        assert!((marquee(over, 2.0 * MARQUEE_HOLD + 1.5 * run) - over / 2.0).abs() < 0.01);
-        // And again from the start.
-        assert!(marquee(over, 2.0 * (MARQUEE_HOLD + run) + 0.1).abs() < 0.01);
+        // One pass, then it rests at the start for good.
+        assert_eq!(marquee(over, marquee_time(over) + 0.01), 0.0);
+        assert_eq!(marquee(over, 60.0), 0.0);
         // A headline that alone is too long scrolls, and the detail is left out.
         let m = model(&[
             UiEvent::Working { task: "t".into() },

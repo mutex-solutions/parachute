@@ -327,6 +327,15 @@ impl Field {
                         * smoothstep(0.5, 0.8, yn)
                         * smoothstep(0.20, 0.30, xn)
                         * (1.0 - smoothstep(0.70, 0.80, xn));
+                // While it works the smoke also lives around the pill: a soft bloom under the
+                // lower rim that drifts with the billows. The words inside stay clear.
+                let bloom = 0.34
+                    * p.trav_a
+                    * p.intensity.min(1.0)
+                    * smoothstep(0.45, 1.0, yn)
+                    * (0.35 + 0.65 * wisp)
+                    * (-sd.max(0.0) / 11.0).exp();
+                let halo = halo.max(bloom);
                 let a = (halo + shadow * (1.0 - halo)).min(MAX_OUTSIDE_ALPHA);
                 let k = if halo + shadow > 1e-4 {
                     a / (halo + shadow * (1.0 - halo))

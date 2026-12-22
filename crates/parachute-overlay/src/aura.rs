@@ -107,12 +107,27 @@ impl Default for AuraAnim {
     }
 }
 
+/// Once lit, the edge stays lit at least this long (seconds), unless the user stops the work.
+const MIN_LIT: f64 = 1.2;
+
+fn was_lit(mode: Aura) -> bool {
+    mode != Aura::Off
+}
+
 impl AuraAnim {
     /// Advance to `now`. `stopped` makes the way out quick (the user pressed Stop).
     /// Returns true while there is something to draw.
     pub fn step(&mut self, want: Aura, stopped: bool, theme: &Theme, now: f64) -> bool {
         let dt = (now - self.last).clamp(0.0, 0.1) as f32;
         self.last = now;
+        // A glow that has just come up stays long enough to be seen: a one-second action
+        // must not flash the edge.
+        let brief = was_lit(self.mode) && !stopped && now - self.since < MIN_LIT;
+        let want = if want == Aura::Off && brief {
+            self.mode
+        } else {
+            want
+        };
         let was_on = self.mode != Aura::Off;
         let on = want != Aura::Off;
         if on != was_on {
@@ -239,8 +254,9 @@ fn alpha(x: f32, y: f32, w: f32, h: f32, f: &AuraFrame, al: &Along) -> f32 {
         return 0.0;
     }
     let n2 = snoise(x * 0.011 + 0.07 * f.ph, y * 0.011 - 0.05 * f.ph);
-    let mut i = 0.90 * (-d_in / 1.8).exp()
-        + (0.60 * (-d_in / (0.26 * al.reach)).exp() + f.wide * (-d_in / (0.62 * al.reach)).exp()) * al.pools;
+    // A soft band, not a line: the thin term at the very edge is the weaker one.
+    let mut i = 0.50 * (-d_in / 2.6).exp()
+        + (0.72 * (-d_in / (0.34 * al.reach)).exp() + f.wide * (-d_in / (0.62 * al.reach)).exp()) * al.pools;
     // The corners carry a little less.
     let (cx, cy) = ((x - w / 2.0).abs() / (w / 2.0), (y - h / 2.0).abs() / (h / 2.0));
     i *= 1.0 - 0.18 * smoothstep(0.80, 1.0, cx.min(cy));
@@ -350,7 +366,10 @@ mod tests {
         assert!(glow_at(800.0, 1.0, 1600.0, 1000.0, &early).1 > 0.3);
         assert!(a.step(Aura::Off, false, &theme, 1.1));
         assert!(a.step(Aura::Off, false, &theme, 1.5));
-        assert!(!a.step(Aura::Off, false, &theme, 2.0));
+        // Lit for at least MIN_LIT (to 1.3 s here), then the slow way out.
+        a.step(Aura::Off, false, &theme, 1.35);
+        assert!(a.step(Aura::Off, false, &theme, 1.6));
+        assert!(!a.step(Aura::Off, false, &theme, 2.4));
         // A user stop is quick.
         a.step(Aura::Work, false, &theme, 3.0);
         a.step(Aura::Work, false, &theme, 4.0);

@@ -237,7 +237,13 @@ impl Anim {
             return Some(MORPH);
         }
         // A row that scrolls moves a little more than a pixel a frame at 30 a second.
-        if self.layout.row.scrolls() && matches!(m.phase, Phase::Heard | Phase::Working) {
+        let scrolling = match self.layout.row {
+            crate::layout::Row::Detail { over } | crate::layout::Row::Title { over } => {
+                self.row_t(now) < crate::layout::marquee_time(over)
+            }
+            _ => false,
+        };
+        if scrolling && matches!(m.phase, Phase::Heard | Phase::Working) {
             return Some(1.0 / 30.0);
         }
         match m.phase {

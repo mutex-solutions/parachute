@@ -583,18 +583,16 @@ impl Painter {
         // The row: title, detail, meta.
         let end_block = if c.end == End::None { 0.0 } else { 36.0 };
         let meta_block = if c.meta.is_empty() { 0.0 } else { 12.0 + l.meta_w };
-        let key_block = if c.keycap.is_empty() { 0.0 } else { l.key_w + 4.0 };
+        let key_block = if c.keycap.is_empty() {
+            0.0
+        } else {
+            l.key_w + crate::layout::KEY_GAP
+        };
         let text_right = right - (meta_block + key_block + end_block + 6.0).max(14.0) * s;
         let mut x = left + TEXT_X * s;
         let room = (text_right - x).max(0.0);
         if !c.title.is_empty() && room > 4.0 {
-            let title = fonts.mask(
-                &c.title,
-                TEXT_SIZE * s,
-                c.phase == crate::state::Phase::Working,
-                None,
-                1,
-            );
+            let title = fonts.mask(&c.title, TEXT_SIZE * s, c.bold_title(), None, 1);
             let detail = (!c.detail.is_empty())
                 .then(|| fonts.mask(&format!(" · {}", c.detail), TEXT_SIZE * s, false, None, 1));
             // The headline comes first and whole. Words that do not fit scroll inside their
@@ -709,9 +707,15 @@ impl Painter {
         }
 
         // Expanded: body text (in a well for approvals), hint and buttons.
-        if c.expanded() && d.h > H + 16.0 {
+        // The words you said on two or three lines: they are the row, not a body under a header.
+        let said = c.card && c.phase == crate::state::Phase::Heard;
+        if c.expanded() && (said || d.h > H + 16.0) {
             // Fade the body in as the pill opens.
-            let open = ((d.h - H) / (l.h - H).max(1.0)).clamp(0.0, 1.0);
+            let open = if said {
+                1.0
+            } else {
+                ((d.h - H) / (l.h - H).max(1.0)).clamp(0.0, 1.0)
+            };
             let a = a * open * open;
             if c.body_in_well {
                 let w = l.well;
@@ -723,7 +727,7 @@ impl Painter {
                 );
             }
             let m = fonts.mask(&c.body, TEXT_SIZE * s, false, Some(l.body.w * s), c.body_lines());
-            let body_a = if c.body_in_well { a } else { 0.86 * a };
+            let body_a = if c.body_in_well || said { a } else { 0.86 * a };
             let (bx, by) = (left + l.body.x * s, top + l.body.y * s);
             if l.clipped {
                 // The action goes on past the card: the last line ends with "…", so the cut shows.
