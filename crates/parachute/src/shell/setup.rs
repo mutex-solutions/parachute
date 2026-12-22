@@ -741,8 +741,15 @@ fn bindings(opts: Opts) -> Result<()> {
         }
     }
     if apply("Key bindings", edits, opts)? {
+        // Hyprland watches its own config files, not a file they load: when only
+        // Parachute's file changed (a new key), it has to be told.
+        let _ = std::process::Command::new("hyprctl")
+            .arg("reload")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
         if remove {
-            println!("Parachute's key bindings are gone (Hyprland reloads its config by itself).");
+            println!("Parachute's key bindings are gone (Hyprland has reloaded its config).");
         } else {
             if !toggle.trim().is_empty() {
                 println!("{toggle}: open / close the assistant.");
@@ -753,9 +760,7 @@ fn bindings(opts: Opts) -> Result<()> {
             if !stop.trim().is_empty() {
                 println!("{stop}: stop.");
             }
-            println!(
-                "Hyprland reloads its config by itself; check with `hyprctl binds | grep -i parachute`."
-            );
+            println!("Hyprland has reloaded its config; check with `hyprctl binds | grep -i parachute`.");
         }
     }
     Ok(())
