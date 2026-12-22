@@ -18,6 +18,7 @@ import android.os.SystemClock
 import android.util.Log
 import dev.parachute.android.MainActivity
 import dev.parachute.android.R
+import dev.parachute.android.PillMenuActivity
 import dev.parachute.android.SettingsActivity
 import dev.parachute.android.SettingsStore
 import dev.parachute.android.Speaker
@@ -372,6 +373,9 @@ class AssistantService : Service(), TaskRunner.Listener {
             return
         }
         lastActivityAt = SystemClock.uptimeMillis()
+        // It could not even start working (no connection, the key was refused): the reason stays on the pill until
+        // the user taps it or closes it. Listening again at once would only run into the same wall.
+        if (UiBus.current is UiState.Error) return
         // The task ended. The overlay shows the result; listen for the next request under it (and for barge-in
         // while the result is spoken), and take the pill back to Listening after a moment.
         if (SettingsStore(this).load().keepListening) {
@@ -403,7 +407,8 @@ class AssistantService : Service(), TaskRunner.Listener {
             }
             UiAction.Stop -> { PlanCheck.answer(false); TaskRunner.stop() }
             UiAction.Dismiss -> dismiss()
-            UiAction.OpenSettings -> startActivity(Intent(this, SettingsActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            // Holding the pill's mark opens its menu: Settings, Self-test, Help, Close.
+            UiAction.OpenSettings -> startActivity(Intent(this, PillMenuActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             is UiAction.PlanAnswer -> PlanCheck.answer(action.go)
             is UiAction.Answer -> Unit // The approval is answered by whoever asked (TaskRunner's host).
         }

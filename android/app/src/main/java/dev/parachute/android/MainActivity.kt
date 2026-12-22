@@ -44,6 +44,9 @@ class MainActivity : Activity(), TaskRunner.Listener {
     /** What stands in the top bar. The pill lands exactly there, so the bar is cleared while the pill is shown. */
     private val barViews = ArrayList<View>()
     private var allSet = false
+    private var pillWasShown = false
+    /** A failure that stands in the way of every task, from the last run ([Problems.last]). */
+    private var standing: dev.parachute.android.app.Problem? = null
     private lateinit var recent: LinearLayout
     private lateinit var task: EditText
     private lateinit var setup: LinearLayout
@@ -76,7 +79,10 @@ class MainActivity : Activity(), TaskRunner.Listener {
             minimumHeight = dp(context, 48)
             addView(statusIcon, Kit.lp(dp(context, 20), dp(context, 20), start = dp(context, 12), end = dp(context, 10)))
             addView(statusLine, Kit.lp(0, Kit.WRAP, 1f, end = dp(context, 12)))
-            setOnClickListener { if (!allSet) open(OnboardingActivity::class.java) }
+            setOnClickListener {
+                if (!allSet) open(OnboardingActivity::class.java)
+                else if (standing?.where == dev.parachute.android.app.Problem.Where.MODEL) startActivity(Intent(context, SettingsActivity::class.java).putExtra("page", "model"))
+            }
         })
         root.addView(hero(), Kit.lp(top = dp(this, 12)))
         root.addView(taskBox(), Kit.lp(top = dp(this, 20)))
@@ -225,6 +231,9 @@ class MainActivity : Activity(), TaskRunner.Listener {
         // One Parachute mark and one Stop at the top: while the pill is shown, the bar underneath it is empty.
         val pillShown = state !is UiState.Hidden
         for (v in barViews) { v.visibility = if (pillShown) View.INVISIBLE else View.VISIBLE }
+        // The pill has just come: Home goes back to its top, so the pill lies in the empty bar and not on the cards.
+        if (pillShown && !pillWasShown) (recent.rootView.findViewById<View>(android.R.id.content) as? android.view.ViewGroup)?.getChildAt(0)?.let { (it as? android.widget.ScrollView)?.smoothScrollTo(0, 0) }
+        pillWasShown = pillShown
         val open = AssistantService.isOpen
         var title = if (open) "Listening for you" else if (allSet) "Tap to talk, or hold the power button" else "Almost ready"
         var sub = if (open) "The pill stays on top of your apps until you close it." else if (allSet) "" else "Tap to finish the setup. It takes a minute."
@@ -268,12 +277,18 @@ class MainActivity : Activity(), TaskRunner.Listener {
                 addView(Kit.navRow(context, R.drawable.ic_l_assist, "Make Parachute your assistant", "Then holding the power button opens it anywhere") { startActivity(AssistService.settingsIntent()) })
             }, Kit.lp(top = dp(this, 16)))
         }
-        val tone = if (allSet) R.color.ok else R.color.warn
-        statusLine.text = if (allSet) "Ready · microphone, accessibility and AI key are set"
-        else missing.first() + (if (missing.size > 1) " · ${missing.size - 1} more" else "") + ". Tap to fix."
+        // Everything is set up, but the last task ran into a wall (the key was refused, no connection): say that.
+        standing = if (allSet) Problems.last(this)?.takeIf { it.kind != dev.parachute.android.app.Problem.Kind.NO_NETWORK || !Problems.online(this) } else null
+        val fine = allSet && standing == null
+        val tone = if (fine) R.color.ok else R.color.warn
+        statusLine.text = when {
+            fine -> "Ready · microphone, accessibility and AI key are set"
+            allSet -> standing?.title + (if (standing?.where == dev.parachute.android.app.Problem.Where.MODEL) ". Tap to fix." else ". " + standing?.fix)
+            else -> missing.first() + (if (missing.size > 1) " · ${missing.size - 1} more" else "") + ". Tap to fix."
+        }
         // Green only on the mark; the words stay in the text colour (a warning keeps its colour, it is a call to act).
-        statusLine.setTextColor(Kit.col(this, if (allSet) R.color.on_surface else tone))
-        statusIcon.setImageResource(if (allSet) R.drawable.ic_l_ok else R.drawable.ic_l_alert)
+        statusLine.setTextColor(Kit.col(this, if (fine) R.color.on_surface else tone))
+        statusIcon.setImageResource(if (fine) R.drawable.ic_l_ok else R.drawable.ic_l_alert)
         statusIcon.imageTintList = android.content.res.ColorStateList.valueOf(Kit.col(this, tone))
         showState(UiBus.current)
     }

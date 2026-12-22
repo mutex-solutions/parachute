@@ -24,7 +24,7 @@ data class Problem(val kind: Kind, val title: String, val fix: String, val where
  * same everywhere.
  */
 object Problems {
-    val noKey = Problem(Problem.Kind.NO_KEY, "No model key yet", "Add your key in Settings, then try again.", Problem.Where.MODEL)
+    val noKey = Problem(Problem.Kind.NO_KEY, "No AI key yet", "Add your key in Settings, then try again.", Problem.Where.MODEL)
     val noNetwork = Problem(Problem.Kind.NO_NETWORK, "No internet connection", "Turn on Wi-Fi or mobile data, then try again.")
     val accessOff = Problem(Problem.Kind.ACCESS_OFF, "Accessibility is off", "Turn on Parachute under Accessibility so it can read and tap the screen.", Problem.Where.ACCESSIBILITY)
     val engine = Problem(Problem.Kind.ENGINE, "The app's engine did not answer", "Close Parachute and open it again. If it stays, reinstall the app.")
@@ -77,6 +77,15 @@ object Problems {
         return if (at in 3..44) message.substring(0, at) to message.substring(at + 2).trim() else "Something went wrong" to message.trim()
     }
 
+    /** True for a line this object made ([Problem.line]), as stored with a run. */
+    fun isLine(text: String): Boolean = titles.any { text.startsWith("$it. ") }
+
+    private val titles = listOf(
+        "No AI key yet", "No internet connection", "Accessibility is off", "The app's engine did not answer", "The key was refused",
+        "The provider does not know this model", "The provider said no for now", "The model would not do this", "This address is not secure",
+        "The provider has a problem right now", "Could not reach the model", "The model took too long to answer", "It did not work",
+    )
+
     /** True for an error text of the engine or the provider, as opposed to a task's own result sentence. */
     fun technical(text: String): Boolean = text.lowercase().let { "model call failed" in it || "the core failed" in it || status.containsMatchIn(it) }
 
@@ -85,6 +94,18 @@ object Problems {
         val cm = c.getSystemService(ConnectivityManager::class.java) ?: return true
         val caps = cm.getNetworkCapabilities(cm.activeNetwork ?: return false) ?: return false
         return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) || caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) || caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+    }
+
+    /**
+     * The last failure that stands in the way of every task (the key was refused, no connection…), kept until a task
+     * or a model test works again, so Home can say it and lead to the fix. Null when there is none.
+     */
+    fun last(c: Context): Problem? =
+        c.getSharedPreferences("app", Context.MODE_PRIVATE).getString("problem", null)?.let { of(it) }
+
+    /** Remembers [raw] (an engine or provider error) as the standing problem, or forgets it with null. */
+    fun remember(c: Context, raw: String?) {
+        c.getSharedPreferences("app", Context.MODE_PRIVATE).edit().apply { if (raw == null) remove("problem") else putString("problem", raw.take(400)) }.apply()
     }
 
     /** The provider a pasted key belongs to, when its shape tells: "anthropic", "openai", or null. */

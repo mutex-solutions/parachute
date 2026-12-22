@@ -395,6 +395,8 @@ object Kit {
             "did not approve" in low -> "Not done · you said no to " + s.substringAfterLast(": ", "a risky step").replace("click ", "tapping ")
             "failed segments" in low -> "Not done · it tried three ways and could not do it"
             s.isBlank() -> if (ok) "Done" else "Not done"
+            // A problem line ("The key was refused. Check…") is a sentence of its own.
+            !ok && Problems.isLine(s) -> s
             ok -> s.replaceFirstChar { it.uppercase() }
             else -> "Not done · " + s.replaceFirstChar { it.lowercase() }
         }

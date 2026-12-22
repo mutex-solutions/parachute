@@ -261,6 +261,8 @@ object TaskRunner {
         // The engine's or the provider's error ("model call failed: HTTP 401: {…}") becomes a plain sentence with what to do.
         val summary = if (!stopped && (outcome == null || (!ok && Problems.technical(raw)))) Problems.of(raw).line.also { line("error: ${raw.take(300)}") } else raw
         val failed = summary !== raw
+        // Home says a standing problem until something works again. The model's own "no" to one request is not one.
+        if (failed && Problems.of(raw).kind != dev.parachute.android.app.Problem.Kind.MODEL_SAID_NO) Problems.remember(app, raw) else if (outcome != null) Problems.remember(app, null)
         val spoken = when {
             stopped -> "Stopped."
             ok -> "Done. ${summary.take(160)}"

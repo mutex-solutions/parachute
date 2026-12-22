@@ -79,7 +79,8 @@ enum class TurnPreset(val id: String, val label: String, val endSilenceMs: Int) 
  * AES-256-GCM key that never leaves the Android Keystore ([KeystoreSecretBox]), so a copy of the file is useless.
  */
 class SettingsStore(context: Context, private val box: SecretBox = KeystoreSecretBox()) {
-    private val prefs = context.applicationContext.getSharedPreferences("settings", Context.MODE_PRIVATE)
+    private val app = context.applicationContext
+    private val prefs = app.getSharedPreferences("settings", Context.MODE_PRIVATE)
 
     fun load(): AppSettings = AppSettings(
         api = prefs.getString("api", null) ?: "anthropic",
@@ -119,6 +120,7 @@ class SettingsStore(context: Context, private val box: SecretBox = KeystoreSecre
         val sameModel = old.api == (if (s.api == "openai") "openai" else "anthropic") && old.key == s.key.trim() && old.model == s.model.trim() && old.baseUrl == s.baseUrl.trim()
         prefs.edit()
             .apply { if (!sameModel) putBoolean("model_tested", false) }
+            .also { if (!sameModel) app.getSharedPreferences("app", Context.MODE_PRIVATE).edit().remove("problem").apply() } // A new key: the old failure is history.
             .putString("api", if (s.api == "openai") "openai" else "anthropic")
             .putString("base_url", s.baseUrl.trim())
             .putString("model", s.model.trim())

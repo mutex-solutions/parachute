@@ -273,7 +273,7 @@ class SettingsActivity : Activity() {
         line.working("Asking ${now.model}…")
         thread {
             val text = ModelTest.run(now)
-            runOnUiThread { if (ModelTest.ok(text)) { store.modelTested = true; line.ok("$text · saved. Parachute is ready to use this model.") } else line.bad(text) }
+            runOnUiThread { if (ModelTest.ok(text)) { store.modelTested = true; Problems.remember(this, null); line.ok("$text · saved. Parachute is ready to use this model.") } else line.bad(text) }
         }
     }
 }

@@ -6,6 +6,7 @@ import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
@@ -84,8 +85,40 @@ object Overlay : UiBus.StateListener, OverlayHooks, Aura.Host {
      */
     fun onWindows(s: PhoneUseAccessibilityService, ws: List<android.view.accessibility.AccessibilityWindowInfo>) {
         val up = shadeIn(s, ws)
-        main.post { if (up != shade) { shade = up; applyLock() } }
+        main.post { if (up != shade && (up || SystemClock.uptimeMillis() >= hintUntil)) { shade = up; applyLock() } }
     }
+
+    /**
+     * While a task runs, the windows are also looked at eight times a second: the system reports a change of windows
+     * late (up to a second), and for that long the card would lie over the shade, or Stop alone over the app.
+     */
+    private val shadeWatch = object : Runnable {
+        override fun run() {
+            val s = service ?: return
+            if (pill == null || UiBus.current.let { it !is UiState.Working && it !is UiState.Approval }) { watching = false; return }
+            val up = shadeIn(s, runCatching { s.windows }.getOrDefault(emptyList())) || SystemClock.uptimeMillis() < hintUntil
+            if (up != shade) { shade = up; applyLock() }
+            main.postDelayed(this, 120)
+        }
+    }
+    private var watching = false
+
+    /** Until then (uptime ms) the shade counts as open on the word of [onSystemPane], before the window list says so. */
+    private var hintUntil = 0L
+
+    /**
+     * Called by the accessibility service when a pane of the system UI has just appeared. While a task runs, the card
+     * steps back at once; if no large system window follows within [HINT_MS] (it was the volume panel, say), it returns.
+     */
+    fun onSystemPane() {
+        main.post {
+            if (pill == null || UiBus.current.let { it !is UiState.Working && it !is UiState.Approval }) return@post
+            hintUntil = SystemClock.uptimeMillis() + HINT_MS
+            if (!watching) { watching = true; main.postDelayed(shadeWatch, 120) }
+            if (!shade) { shade = true; applyLock() }
+        }
+    }
+    private const val HINT_MS = 500L
 
     private fun shadeIn(s: PhoneUseAccessibilityService, ws: List<android.view.accessibility.AccessibilityWindowInfo>): Boolean {
         val screen = s.resources.displayMetrics.heightPixels
@@ -118,18 +151,61 @@ object Overlay : UiBus.StateListener, OverlayHooks, Aura.Host {
         val only = stopOnly
         setShown(!away)
         hiddenForShot = false
-        pill?.bare = only
+        // The shade came back while Stop was still travelling home: start again from "only Stop".
+        if (only) back?.let { running -> back = null; running.cancel(); unwindow(spare); spare = null }
+        if (back == null) pill?.bare = only
         if (only) { marks?.alpha = 0f; aura?.setAlpha(0f) }
         // Under the shade Stop leaves the pill's place (it would lie on a quick-settings tile) for the free strip at
         // the bottom of the screen. Only if it cannot be shown there does the pill's own Stop stay.
         val moved = only && (spare != null || spareStop(emptyList()))
-        if (!only && wasStopOnly) { unwindow(spare); spare = null }
+        // The shade is gone: the card fades back and Stop travels from the bottom to its place on the card in the same
+        // 220 ms, so there is never a moment with Stop alone on the screen.
+        if (!only && wasStopOnly) { comeBack(); wasStopOnly = false; touches.forEach { setTouchable(it, !away) }; pill?.rearm(); return }
+        if (back != null) return
         pill?.stopAway = moved
         val stop = pill?.stopBounds()?.apply { offset(0, drop) }
         touches.forEach { setTouchable(it, !away && (!only || (!moved && stop != null && Rect.intersects(it.home, stop)))) }
         // Back from under the shade, an answer button is live only after a moment, like a card that just appeared.
         if (wasStopOnly && !only) pill?.rearm()
         wasStopOnly = only
+    }
+
+    private var back: android.animation.ValueAnimator? = null
+
+    /** The way back from "only Stop": see [applyLock]. Stop can be tapped the whole time (the spare one, then the card's). */
+    private fun comeBack() {
+        val p = pill
+        val sp = spare
+        val to = p?.stopBounds()?.apply { offset(0, drop) }
+        val from = (sp?.layoutParams as? WindowManager.LayoutParams)?.let { Rect(it.x, it.y, it.x + it.width, it.y + it.height) }
+        back?.cancel()
+        if (p == null || sp == null || to == null || from == null || Palette.reduceMotion(p.context)) {
+            unwindow(sp); spare = null
+            p?.bareAmount = 0f; p?.stopAway = false
+            return
+        }
+        p.stopAway = true
+        back = android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 220
+            interpolator = android.view.animation.DecelerateInterpolator(1.8f)
+            addUpdateListener { a ->
+                val t = a.animatedValue as Float
+                p.bareAmount = 1f - t
+                val x = from.left + ((to.centerX() - from.width() / 2 - from.left) * t).toInt()
+                val y = from.top + ((to.centerY() - from.height() / 2 - from.top) * t).toInt()
+                move(sp, Rect(x, y, x + from.width(), y + from.height()))
+            }
+            addListener(object : android.animation.AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: android.animation.Animator) {
+                    if (back !== animation) return
+                    back = null
+                    if (spare === sp) { unwindow(sp); spare = null }
+                    p.bareAmount = 0f
+                    p.stopAway = false
+                }
+            })
+            start()
+        }
     }
 
     /** Debug builds: draw the Android 11/12 effects on any phone. Takes effect the next time the pill opens. */
@@ -176,8 +252,8 @@ object Overlay : UiBus.StateListener, OverlayHooks, Aura.Host {
                 val p = pill ?: add() ?: return
                 p.show(state)
                 when (state) {
-                    is UiState.Working -> { stopTapped = false; if (state.step.isBlank()) aura?.hide(quick = false) else aura?.show(Aura.Mode.WORK) }
-                    is UiState.Approval -> aura?.show(Aura.Mode.HOLD)
+                    is UiState.Working -> { stopTapped = false; if (!watching) { watching = true; main.postDelayed(shadeWatch, 120) }; if (state.step.isBlank()) aura?.hide(quick = false) else aura?.show(Aura.Mode.WORK) }
+                    is UiState.Approval -> { aura?.show(Aura.Mode.HOLD); if (!watching) { watching = true; main.postDelayed(shadeWatch, 120) } }
                     else -> aura?.hide(quick = stopTapped)
                 }
                 // A question outlines the control it is about until it is answered.

@@ -120,13 +120,17 @@ internal class PillView(context: Context) : ViewGroup(context) {
      * Only Stop is drawn: the notification shade is open while a task runs, and nothing of the pill but the way out
      * may lie over the quick-settings tiles.
      */
-    var bare = false
-        set(v) { if (field != v) { field = v; invalidate() } }
+    var bare: Boolean
+        get() = bareAmount >= 1f
+        set(v) { bareAmount = if (v) 1f else 0f }
+    /** How far the pill is put away under the shade: 1 = only Stop, 0 = all of it. In between while the card comes back. */
+    var bareAmount = 0f
+        set(v) { val to = v.coerceIn(0f, 1f); if (field != to) { field = to; invalidate() } }
     /** Answer buttons take no taps for [SETTLE_MS] from here (set when the card comes back from under the shade). */
     private var guardFrom = 0L
     fun rearm() { guardFrom = SystemClock.uptimeMillis() }
-    private val vis: Float get() = if (bare) 0f else opacity * (if (ghost) 0.25f else 1f)
-    private val visInk: Float get() = if (ghost || bare) 0f else opacity
+    private val vis: Float get() = opacity * (1f - bareAmount) * (if (ghost) 0.25f else 1f)
+    private val visInk: Float get() = if (ghost) 0f else opacity * (1f - bareAmount)
     private var hiding = false
     private var hideAt = 0L
     private var onGone: (() -> Unit)? = null

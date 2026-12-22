@@ -46,6 +46,8 @@
         <activity android:name=".OnboardingActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
         <activity android:name=".SelfTestActivity" android:exported="false" android:launchMode="singleTop" />
         <activity android:name=".HelpActivity" android:exported="false" />
+        <activity android:name=".PillMenuActivity" android:exported="false" android:theme="@style/Theme.Parachute.Sheet"
+            android:excludeFromRecents="true" android:taskAffinity="" android:launchMode="singleInstance" />
         <!--
           Opens the assistant and shows nothing itself: the launcher shortcut, the Quick Settings tile and the
           assist intents land here. Exported because the launcher and the system start it; it takes no words or

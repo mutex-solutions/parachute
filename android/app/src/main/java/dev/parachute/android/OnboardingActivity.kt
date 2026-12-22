@@ -316,6 +316,7 @@ class OnboardingActivity : Activity() {
                 if (isDestroyed) return@runOnUiThread
                 if (ModelTest.ok(text)) {
                     store.modelTested = true
+                    Problems.remember(this, null)
                     modelOpen = false
                     show()
                     android.util.Log.i("ParachuteDebug", "onboarding: model test ok in ${android.os.SystemClock.uptimeMillis() - started} ms")
