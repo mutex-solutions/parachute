@@ -173,7 +173,10 @@ BarWidget {
   Timer {
     interval: 2600
     running: root.done && root.demo === ""
-    onTriggered: if (root.done) root.phase = "idle"
+    onTriggered: if (root.done) {
+      root.phase = "idle"
+      root.tip = root.tip.replace("Parachute is done", "Parachute is ready")
+    }
   }
 
   // ---- the icon --------------------------------------------------------------

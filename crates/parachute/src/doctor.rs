@@ -579,7 +579,7 @@ fn model() -> Vec<Line> {
 
 fn typesafe() -> Line {
     if Jev::switched_off(env) {
-        return Line::skip("typesafe", "Switched off on the Checker page.");
+        return Line::skip("typesafe", "Switched off (checker.jev). Jev is never asked.");
     }
     if Jev::from_env().is_none() {
         return Line::skip("typesafe", "Off. Optional: it double-checks that a task is done.");

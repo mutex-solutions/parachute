@@ -10,7 +10,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 /// The width of every text field and of every number field, so their edges line up.
-const TEXT_WIDTH: i32 = 250;
+const TEXT_WIDTH: i32 = 280;
 const NUMBER_WIDTH: i32 = 130;
 
 /// An empty row with the key's title and help.

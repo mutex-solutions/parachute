@@ -48,7 +48,7 @@ pub fn model_test(ctx: &Rc<Ctx>) -> adw::ActionRow {
         set_result(
             &row2,
             "result-busy",
-            &format!("Asking {} …", parachute_config::schema::public_url(&plan.url)),
+            &format!("Asking {}…", parachute_config::schema::public_url(&plan.url)),
         );
         b.set_sensitive(false);
         let (row, b) = (row2.clone(), b.clone());

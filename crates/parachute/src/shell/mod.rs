@@ -32,7 +32,7 @@ pub enum ShellCmd {
         #[arg(long, value_enum, default_value = "waybar")]
         format: bar::Format,
     },
-    /// The bar item's menu (Talk, Stop, Settings, Self-test, Help), or one of its actions
+    /// The bar item's menu (Talk, Stop, Settings, Self-test, Help, Quit), or one of its actions
     Menu {
         #[arg(value_enum)]
         action: Option<menu::Action>,

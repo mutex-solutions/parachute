@@ -116,7 +116,10 @@ impl Results {
     }
 
     /// Empty the list and say what is running.
-    fn start(&self, text: &str) {
+    fn start(&self, ctx: &Ctx, text: &str, command: &str) {
+        if let Some(line) = ctx.ran.borrow().as_ref() {
+            line.set_label(&format!("parachute {command}"));
+        }
         self.rows.remove_all();
         self.copy.set_visible(false);
         self.say(text, "");
@@ -186,9 +189,6 @@ impl Results {
             let red = ctx.theme.borrow().red.hex();
             self.headline
                 .set_markup(&headline.replace(&bad, &format!("<span foreground=\"{red}\">{bad}</span>")));
-        }
-        if let Some(line) = ctx.ran.borrow().as_ref() {
-            line.set_label(&format!("parachute {command}"));
         }
         self.text.replace(format!(
             "$ parachute {command}\n{headline}\n{}",
@@ -287,7 +287,7 @@ pub fn page(ctx: &Rc<Ctx>) -> gtk::Widget {
         run.connect_clicked(move |b| {
             b.set_sensitive(false);
             check.set_sensitive(false);
-            results.start("Running the self-test…");
+            results.start(&ctx, "Running the self-test…", "demo");
             let started = std::time::Instant::now();
             let mut cmd = parachute();
             cmd.args(["demo", "--json", "--progress"]);
@@ -333,7 +333,7 @@ pub fn page(ctx: &Rc<Ctx>) -> gtk::Widget {
         check.connect_clicked(move |b| {
             b.set_sensitive(false);
             run.set_sensitive(false);
-            results.start("Checking the setup…");
+            results.start(&ctx, "Checking the setup…", "doctor");
             let started = std::time::Instant::now();
             let mut cmd = parachute();
             cmd.args(["doctor", "--json"]);
