@@ -312,11 +312,20 @@ impl<B: Backend + ?Sized> Backend for Guarded<'_, B> {
         if self.cancelled() {
             return Err(DispatchError::Denied);
         }
-        if let Some(label) = risky_label(self.inner.snapshot(), &effect)
-            && !self.approver.approve(&label)
-        {
-            self.refused.push(label);
-            return Err(DispatchError::Denied);
+        if let Some(label) = risky_label(self.inner.snapshot(), &effect) {
+            if !self.approver.approve(&label) {
+                self.refused.push(label);
+                return Err(DispatchError::Denied);
+            }
+            // The user may have taken a while. Act only if what they approved is still there:
+            // read again, and the same effect must still earn the same label.
+            self.inner.refresh();
+            if self.cancelled() {
+                return Err(DispatchError::Denied);
+            }
+            if risky_label(self.inner.snapshot(), &effect).as_deref() != Some(label.as_str()) {
+                return Err(DispatchError::Stale);
+            }
         }
         self.inner.dispatch(effect)
     }
@@ -344,6 +353,68 @@ mod tests {
         assert!(risky_label(&ui, &click(1)).is_some());
         assert!(risky_label(&ui, &click(2)).is_none());
         assert!(risky_label(&ui, &click(3)).is_none());
+    }
+
+    /// A screen whose "Buy It Now" button turns into "Cancel" while the user is being asked.
+    struct Shifting {
+        ui: Ui,
+        asked: std::rc::Rc<std::cell::Cell<bool>>,
+        delivered: usize,
+    }
+    impl Backend for Shifting {
+        fn now(&self) -> u64 {
+            0
+        }
+        fn refresh(&mut self) {
+            if self.asked.get() {
+                self.ui.nodes[0].name = "Cancel".into();
+            }
+        }
+        fn snapshot(&self) -> &Ui {
+            &self.ui
+        }
+        fn advance(&mut self, _: u64) {}
+        fn dispatch(&mut self, _: Effect) -> Result<(), DispatchError> {
+            self.delivered += 1;
+            Ok(())
+        }
+    }
+    struct Yes(std::rc::Rc<std::cell::Cell<bool>>, bool);
+    impl Approver for Yes {
+        fn approve(&mut self, _: &str) -> bool {
+            self.0.set(self.1);
+            true
+        }
+    }
+
+    #[test]
+    fn an_approved_click_is_not_sent_if_the_button_changed_meanwhile() {
+        let click = Effect::Act {
+            window: "w".into(),
+            id: 1,
+            action: Action::Click,
+        };
+        for (changes, expected) in [(true, Err(DispatchError::Stale)), (false, Ok(()))] {
+            let asked = std::rc::Rc::new(std::cell::Cell::new(false));
+            let mut screen = Shifting {
+                ui: Ui {
+                    nodes: vec![Node::new(1, "button", "Buy It Now")],
+                    ..Ui::default()
+                },
+                asked: asked.clone(),
+                delivered: 0,
+            };
+            let mut yes = Yes(asked, changes);
+            let mut guarded = Guarded {
+                inner: &mut screen,
+                approver: &mut yes,
+                refused: Vec::new(),
+                cancel: None,
+            };
+            assert_eq!(guarded.dispatch(click.clone()), expected);
+            assert!(guarded.refused.is_empty());
+            assert_eq!(screen.delivered, usize::from(!changes));
+        }
     }
 
     #[test]
