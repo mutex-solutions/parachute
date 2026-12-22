@@ -1,12 +1,54 @@
-# Parachute
+<p align="center">
+  <img src="docs/images/readme/logo.svg" alt="Parachute" width="84">
+</p>
 
-An open-source alternative to OpenAI Skydive for Linux and Android. You give it a task in plain words, by voice or text, and it does the task in your apps.
+<h1 align="center">Parachute</h1>
 
-![The pill while Parachute opens an app on Omarchy](docs/images/omarchy-pill-working.png)
+<p align="center">
+  <b>The open-source alternative to OpenAI Skydive, for Linux and Android.</b><br>
+  Say or type a task in plain words, and Parachute does it in your apps.<br>
+  It uses the model you choose, and on Android it runs on the phone itself.
+</p>
 
-Parachute reads apps through their accessibility tree, not screenshots. A model writes a short program (click this, type that, wait until this holds). Parachute runs it locally and checks every step against a fresh read of the screen. It asks you before anything risky, such as Buy, Pay, Send, Call, Delete or a shell command that changes the system. When the work is done, an independent check decides whether the task is really done.
+<p align="center">
+  <a href="https://github.com/mutex-solutions/parachute/releases/latest"><img src="https://img.shields.io/github/v/release/mutex-solutions/parachute" alt="Release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue" alt="License: Apache-2.0"></a>
+  <a href="https://github.com/mutex-solutions/parachute/actions/workflows/ci.yml"><img src="https://github.com/mutex-solutions/parachute/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <img src="https://img.shields.io/badge/made%20with-Rust-b7410e?logo=rust&logoColor=white" alt="Made with Rust">
+</p>
 
-Status: early. Omarchy (Hyprland) is the first-class desktop. GNOME works too. Android runs on the phone itself, with voice.
+<p align="center">
+  <a href="#install">Install</a> ·
+  <a href="docs/getting-started-omarchy.md">Omarchy guide</a> ·
+  <a href="docs/getting-started-android.md">Android guide</a> ·
+  <a href="docs/README.md">Docs</a> ·
+  <a href="docs/faq.md">FAQ</a> ·
+  <a href="https://github.com/mutex-solutions/parachute/releases">Releases</a>
+</p>
+
+<p align="center">
+  <a href="docs/getting-started-omarchy.md"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/readme/platforms/omarchy-dark.svg"><img src="docs/images/readme/platforms/omarchy-light.svg" alt="Omarchy: Hyprland, install script" width="170"></picture></a>
+  <a href="docs/getting-started-omarchy.md"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/readme/platforms/linux-dark.svg"><img src="docs/images/readme/platforms/linux-light.svg" alt="Linux: GNOME and more" width="170"></picture></a>
+  <a href="docs/getting-started-android.md"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/readme/platforms/android-dark.svg"><img src="docs/images/readme/platforms/android-light.svg" alt="Android: 11 or newer, APK" width="170"></picture></a>
+</p>
+
+<p align="center">
+  <img src="docs/images/readme/hero-omarchy.gif" alt="On Omarchy: the pill at the top hears a spoken task, opens the Files app and goes to Pictures, then says Done" width="72%">
+  <img src="docs/images/readme/hero-android.gif" alt="On Android: the pill hears &quot;Open Settings and turn on Dark theme&quot; and does it on the phone" width="20%">
+</p>
+
+<p align="center">
+  <sub>Raw screen recordings of Parachute 0.3.0 on Omarchy and on Android: not sped up, no effects.<br>
+  If Parachute is useful to you, <a href="https://github.com/mutex-solutions/parachute/stargazers">a star</a> helps others find it.</sub>
+</p>
+
+## What it is
+
+Parachute is a voice agent for your screen. Press a key (or tap the tile on the phone), say what you want, and a
+small pill at the top of the screen shows it listening, thinking, working and done. You can stop it at any time.
+
+It is for people on Omarchy, other Linux desktops and Android, where OpenAI Skydive does not run, and for anyone
+who wants to choose the model and read the code.
 
 ## Install
 
@@ -14,19 +56,21 @@ Status: early. Omarchy (Hyprland) is the first-class desktop. GNOME works too. A
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/mutex-solutions/parachute/main/install.sh | sh
+parachute doctor && parachute demo   # check the desktop and watch it act; no model needed
 ```
 
 Then follow [Getting started on Omarchy](docs/getting-started-omarchy.md).
 
-**Android** (11 or newer): download `parachute-<version>.apk` from the [releases page](https://github.com/mutex-solutions/parachute/releases) and open it on the phone. Then follow [Getting started on Android](docs/getting-started-android.md).
+**Android** (11 or newer): download
+[`parachute-0.3.0.apk`](https://github.com/mutex-solutions/parachute/releases/latest) from the latest release
+and open it on the phone. The app walks you through the rest;
+[Getting started on Android](docs/getting-started-android.md) has every step.
 
 **Arch (AUR):** a `parachute-bin` package is prepared in `packaging/aur/` (not published yet).
 
 ## Quick start (Linux)
 
 ```sh
-parachute doctor                                  # what works and what is missing; no model needed
-parachute demo                                    # watch it act on this desktop; no model needed
 parachute config set model.provider openai        # or anthropic
 parachute config set model.name gpt-6.1-terra
 parachute config set secrets.api_key sk-...
@@ -34,21 +78,88 @@ parachute run --ui "Open the Files app and go to the Downloads folder."
 parachute setup bindings                          # SUPER + ALT + P opens the assistant
 ```
 
-Any Anthropic Messages or OpenAI chat-completions endpoint works, including local models.
+Any Anthropic Messages or OpenAI chat-completions endpoint works, including local models. You can also tell your
+coding agent "set up Parachute for me" and point it at
+[Configure Parachute with an agent](docs/configure-with-an-agent.md).
+
+## What you get
+
+### A pill that shows what it is doing
+
+The pill sits at the top, over your apps. It shows what Parachute heard, the step it is on, and a Stop button.
+While it works, the screen edge glows and a mark shows where it clicks and types.
+
+<p align="center">
+  <img src="docs/images/pill-listening.png" alt="The pill while listening" width="49%">
+  <img src="docs/images/pill-working.png" alt="The pill while working, with the step and Stop" width="49%">
+</p>
+
+### It asks before anything risky
+
+Buy, Pay, Send, Call, Delete, or a shell command that changes the system: Parachute stops and asks in the pill.
+With the plan check on, it also shows its plan before it starts.
+
+<p align="center">
+  <img src="docs/images/pill-approval.png" alt="The pill asking for approval before a risky step" width="49%">
+  <img src="docs/images/pill-plan-check.png" alt="The plan check: the plan, with Cancel and Start" width="49%">
+</p>
+
+### On the phone, with no computer
+
+The Android app is the whole agent: voice, model calls and actions run on the phone. Start it from the
+assistant gesture, the Quick Settings tile or a long-press on the app icon.
+
+<p align="center">
+  <img src="docs/images/android-home.png" alt="The Android app's home screen" width="24%">
+  <img src="docs/images/android-working.png" alt="The pill working over an app on Android" width="24%">
+  <img src="docs/images/android-approval.png" alt="An approval question on Android" width="24%">
+  <img src="docs/images/android-tile.png" alt="The pill listening over the phone's home screen" width="24%">
+</p>
+
+### Your model, your keys
+
+Use any Anthropic Messages or OpenAI-compatible endpoint, including a local one. Set it in the Settings window
+or with `parachute config`. Every key is in the [configuration reference](docs/configuration.md).
+
+### A self-test that needs no AI
+
+`parachute doctor` checks the desktop and `parachute demo` runs fixed programs against real apps, so you can
+see that everything works before you add a model. The Android app has its own self-test on the home screen.
+
+### Other agents can use it
+
+`parachute mcp` serves Parachute as an [MCP server](docs/mcp.md), so Claude Code, Codex and others can read the
+screen and act through it.
+
+## How it works
+
+```mermaid
+flowchart LR
+  Y["You<br/>voice or text"] --> M["Model<br/>writes a short program"]
+  V["The screen<br/>accessibility tree"] --> M
+  M --> R["Parachute runs it locally<br/>and checks every step"]
+  R -- "risky step" --> A["Asks you first"]
+  R --> D["Independent done-check"]
+  D -- "not done" --> M
+  D -- "done" --> Y
+```
+
+Parachute reads apps through their accessibility tree, not screenshots. A model writes a short program (click
+this, type that, wait until this holds). Parachute runs it locally and checks every step against a fresh read of
+the screen. When the work is done, an independent check decides whether the task is really done. More in
+[how it works](docs/how-it-works.md).
 
 ## Documentation
 
 | | |
 |---|---|
-| [Getting started on Omarchy](docs/getting-started-omarchy.md) | Install, first run, key binding, bar item, Settings, models and keys, voice, plan check, self-test, troubleshooting, uninstall. |
-| [Getting started on Android](docs/getting-started-android.md) | APK install, welcome steps, assistant role, Quick Settings tile, settings, permissions, privacy. |
-| [Configuration reference](docs/configuration.md) | Every key, its default and its meaning. |
-| [Configure Parachute with an agent](docs/configure-with-an-agent.md) | Tell your coding agent "set up Parachute for me" and point it here. Also: [llms.txt](llms.txt). |
-| [Use Parachute from other agents](docs/mcp.md) | `parachute mcp`: Parachute as an MCP server for Claude Code, Codex and others. |
-| [How it works](docs/how-it-works.md) | The core harness, from a spoken task to the done-check. |
-| [Measure real tasks](docs/eval.md) | `scripts/eval.sh`: 31 everyday tasks on Omarchy and Android, each checked independently of the agent. |
-| [FAQ](docs/faq.md) | Models, cost, privacy, safety, which apps work. |
-| [All docs](docs/README.md) | The full index. |
+| Start | [Getting started on Omarchy](docs/getting-started-omarchy.md), [getting started on Android](docs/getting-started-android.md), [FAQ](docs/faq.md) |
+| Use | [Talk to Parachute on Omarchy](docs/omarchy.md), [the overlay](docs/overlay.md), [turn detection and plan check](docs/voice-turns.md) |
+| Configure | [Configuration reference](docs/configuration.md), [configure with an agent](docs/configure-with-an-agent.md), [llms.txt](llms.txt) |
+| Agents | [Use Parachute from other agents (MCP)](docs/mcp.md) |
+| Inside | [How it works](docs/how-it-works.md), [measuring real tasks](docs/eval.md), [releasing](docs/releasing.md) |
+
+All docs: [docs/README.md](docs/README.md).
 
 ## Parachute and OpenAI Skydive
 
@@ -86,8 +197,18 @@ Linux needs `at-spi2-core` and `tmux` at run time, and the ALSA headers to build
 | `parachute-settings` | The Settings window. |
 | `parachute` | The `parachute` command. |
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) and [docs/releasing.md](docs/releasing.md).
+## Contributing
 
-## Licence
+Issues and pull requests are welcome. Start with [CONTRIBUTING.md](CONTRIBUTING.md), then
+[how it works](docs/how-it-works.md) and [releasing](docs/releasing.md).
 
-Apache-2.0. Third-party code is listed in `NOTICE`.
+## Security
+
+Report a vulnerability in private, as the [security policy](SECURITY.md) describes. Please do not open a public
+issue for one.
+
+## License
+
+[Apache License 2.0](LICENSE). Third-party code is listed in [NOTICE](NOTICE).
+
+Parachute is made by [Mutex Solutions](https://mutex.solutions). It is not affiliated with OpenAI.

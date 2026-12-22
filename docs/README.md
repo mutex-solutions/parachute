@@ -1,6 +1,6 @@
 # Parachute documentation
 
-For Parachute 0.2.1.
+For Parachute 0.3.0. New here? Start with the [README](../README.md).
 
 ## Start here
 

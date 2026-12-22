@@ -19,11 +19,11 @@ You need:
 Or from a computer with `adb`:
 
 ```sh
-adb install -r parachute-0.2.1.apk
+adb install -r parachute-0.3.0.apk
 ```
 
 To check the download first, get `SHA256SUMS` from the same release and run
-`sha256sum -c SHA256SUMS --ignore-missing` (it must print `parachute-0.2.1.apk: OK`).
+`sha256sum -c SHA256SUMS --ignore-missing` (it must print `parachute-0.3.0.apk: OK`).
 
 Parachute is not on Google Play. If an older test build is on the phone and the install
 fails with `INSTALL_FAILED_UPDATE_INCOMPATIBLE`, uninstall the old one first.
