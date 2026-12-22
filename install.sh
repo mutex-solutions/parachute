@@ -411,7 +411,7 @@ else
 EOF
     )
     chmod 600 "$ENV_FILE"
-    ok "created $ENV_FILE (private, 0600): put your model key in it"
+    ok "created $ENV_FILE (private, 0600): set your key with: parachute config set secrets.api_key <your key>"
 fi
 
 WRAPPER=$BIN_DIR/parachute-listen
@@ -652,7 +652,7 @@ step 'Checking the setup (parachute doctor)'
 
 say
 say 'Parachute is installed. Next:'
-say "  1. Put your model key in $ENV_FILE"
+say "  1. Set your model and key: parachute config set model.provider anthropic; parachute config set secrets.api_key <your key>   (or open Settings from the Waybar item)"
 say '  2. parachute doctor     check the setup again'
 say '  3. parachute demo       watch it act on this desktop, with no model'
 say '  4. parachute run "Open the Files app and go to the Downloads folder."'
