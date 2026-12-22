@@ -76,14 +76,7 @@ pub fn run(cmd: ConfigCmd) -> Result<()> {
         ConfigCmd::Get { key, reveal } => {
             let k = schema::key(&key).with_context(|| unknown(&key))?;
             let (value, _) = Config::load()?.effective(k.path);
-            println!(
-                "{}",
-                if k.is_secret() && !reveal {
-                    store::mask(&value)
-                } else {
-                    value
-                }
-            );
+            println!("{}", if reveal { value } else { k.shown(&value) });
         }
         ConfigCmd::Set { key, value } => {
             let secret = schema::key(&key).with_context(|| unknown(&key))?.is_secret();
@@ -105,7 +98,7 @@ pub fn run(cmd: ConfigCmd) -> Result<()> {
             c.set(&key, &value)?;
             c.save()?;
             let k = schema::key(&key).with_context(|| unknown(&key))?;
-            let shown = if k.is_secret() { store::mask(&value) } else { value };
+            let shown = k.shown(&value);
             let file = if k.is_secret() {
                 &c.paths.secrets
             } else {
@@ -215,7 +208,7 @@ fn show(json: bool) -> Result<()> {
         let mut map = serde_json::Map::new();
         for k in schema::KEYS {
             let (value, source) = c.effective(k.path);
-            let value = if k.is_secret() { store::mask(&value) } else { value };
+            let value = k.shown(&value);
             map.insert(
                 k.path.into(),
                 serde_json::json!({"value": value, "source": source.name()}),
@@ -232,7 +225,7 @@ fn show(json: bool) -> Result<()> {
             out.push_str(&format!("\n[{section}]\n"));
         }
         let (value, source) = c.effective(k.path);
-        let value = if k.is_secret() { store::mask(&value) } else { value };
+        let value = k.shown(&value);
         let shown = if value.is_empty() {
             "(unset)".to_string()
         } else {
