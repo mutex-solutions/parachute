@@ -14,7 +14,11 @@ pub enum Step {
 pub fn voice(t: f64) -> f32 {
     let syllable = (t * 7.3).sin().abs() as f32;
     let phrase = (0.5 + 0.5 * (t * 1.9 - 1.2).sin()) as f32;
-    let pause = if (1.35..1.6).contains(&(t % 2.1)) { 0.15 } else { 1.0 };
+    let pause = if (1.35..1.6).contains(&(t % 2.1)) {
+        0.15
+    } else {
+        1.0
+    };
     (0.25 + 0.75 * syllable) * (0.35 + 0.65 * phrase) * pause
 }
 
@@ -25,26 +29,98 @@ pub fn timeline() -> Vec<(f64, Step)> {
     vec![
         e(0.0, UiEvent::Open),
         e(0.9, UiEvent::Listening),
-        e(4.6, UiEvent::Heard { text: "Empty the trash and open my Documents folder".into() }),
-        e(5.6, UiEvent::PlanCheck {
-            id: 1,
-            tldr: "I will open Files, empty the Trash after you confirm, then open the Documents folder.".into(),
-            timeout_ms: 12_000,
-        }),
+        e(
+            4.6,
+            UiEvent::Heard {
+                text: "Empty the trash and open my Documents folder".into(),
+            },
+        ),
+        e(
+            5.6,
+            UiEvent::PlanCheck {
+                id: 1,
+                tldr: "I will open Files, empty the Trash after you confirm, then open the Documents folder."
+                    .into(),
+                timeout_ms: 12_000,
+            },
+        ),
         (9.2, Click(Control::Primary)),
-        e(9.3, UiEvent::Working { task: "Empty the trash and open Documents".into() }),
-        e(11.4, UiEvent::Step { index: 1, title: "open Files".into() }),
-        e(12.2, UiEvent::Action { label: "open Files".into(), kind: ActionKind::Click, rect: Some([-1, 300, 120, 34]) }),
-        e(13.6, UiEvent::Step { index: 2, title: "go to Trash".into() }),
-        e(14.3, UiEvent::Action { label: "click Trash".into(), kind: ActionKind::Click, rect: Some([-1, 420, 150, 30]) }),
-        e(15.6, UiEvent::Approval { id: 2, what: "click “Empty Trash” in Files".into(), timeout_ms: 9_000 }),
+        e(
+            9.3,
+            UiEvent::Working {
+                task: "Empty the trash and open Documents".into(),
+            },
+        ),
+        e(
+            11.4,
+            UiEvent::Step {
+                index: 1,
+                title: "open Files".into(),
+            },
+        ),
+        e(
+            12.2,
+            UiEvent::Action {
+                label: "open Files".into(),
+                kind: ActionKind::Click,
+                rect: Some([-1, 300, 120, 34]),
+            },
+        ),
+        e(
+            13.6,
+            UiEvent::Step {
+                index: 2,
+                title: "go to Trash".into(),
+            },
+        ),
+        e(
+            14.3,
+            UiEvent::Action {
+                label: "click Trash".into(),
+                kind: ActionKind::Click,
+                rect: Some([-1, 420, 150, 30]),
+            },
+        ),
+        e(
+            15.6,
+            UiEvent::Approval {
+                id: 2,
+                what: "click “Empty Trash” in Files".into(),
+                timeout_ms: 9_000,
+            },
+        ),
         (20.4, Click(Control::Primary)),
-        e(20.5, UiEvent::Step { index: 3, title: "open Documents".into() }),
-        e(21.4, UiEvent::Action { label: "click Documents".into(), kind: ActionKind::Click, rect: Some([-1, 360, 150, 30]) }),
+        e(
+            20.5,
+            UiEvent::Step {
+                index: 3,
+                title: "open Documents".into(),
+            },
+        ),
+        e(
+            21.4,
+            UiEvent::Action {
+                label: "click Documents".into(),
+                kind: ActionKind::Click,
+                rect: Some([-1, 360, 150, 30]),
+            },
+        ),
         e(22.8, UiEvent::Checking),
-        e(24.3, UiEvent::Done { ok: true, summary: "Trash is empty and Documents is open.".into(), ms: 15_000 }),
+        e(
+            24.3,
+            UiEvent::Done {
+                ok: true,
+                summary: "Trash is empty and Documents is open.".into(),
+                ms: 15_000,
+            },
+        ),
         e(28.2, UiEvent::Idle),
-        e(30.2, UiEvent::Error { message: "I could not reach the model. Check the connection.".into() }),
+        e(
+            30.2,
+            UiEvent::Error {
+                message: "I could not reach the model. Check the connection.".into(),
+            },
+        ),
         e(34.6, UiEvent::Idle),
         e(36.2, UiEvent::Dismiss),
     ]

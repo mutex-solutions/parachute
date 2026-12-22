@@ -15,12 +15,33 @@ fn backdrop(w: u32, h: u32, theme: &Theme) -> Option<Pixmap> {
     let mut px = Pixmap::new(w, h)?;
     let b = theme.surface;
     let lift = if theme.light { -0.06 } else { 0.05 };
-    px.fill(Color::from_rgba((b[0] + lift).clamp(0.0, 1.0), (b[1] + lift).clamp(0.0, 1.0), (b[2] + lift).clamp(0.0, 1.0), 1.0)?);
+    px.fill(Color::from_rgba(
+        (b[0] + lift).clamp(0.0, 1.0),
+        (b[1] + lift).clamp(0.0, 1.0),
+        (b[2] + lift).clamp(0.0, 1.0),
+        1.0,
+    )?);
     // A window edge and some "text" lines, to show what the body lets through.
-    crate::paint::fill_rect(&mut px, w as f32 * 0.08, h as f32 * 0.3, w as f32 * 0.5, h as f32, theme.surface, 1.0);
+    crate::paint::fill_rect(
+        &mut px,
+        w as f32 * 0.08,
+        h as f32 * 0.3,
+        w as f32 * 0.5,
+        h as f32,
+        theme.surface,
+        1.0,
+    );
     for i in 0..9 {
         let y = h as f32 * 0.36 + i as f32 * h as f32 * 0.07;
-        crate::paint::fill_rect(&mut px, w as f32 * 0.11, y, w as f32 * (0.18 + 0.03 * (i % 4) as f32), h as f32 * 0.02, theme.on_surface, 0.35);
+        crate::paint::fill_rect(
+            &mut px,
+            w as f32 * 0.11,
+            y,
+            w as f32 * (0.18 + 0.03 * (i % 4) as f32),
+            h as f32 * 0.02,
+            theme.on_surface,
+            0.35,
+        );
     }
     Some(px)
 }
@@ -46,7 +67,12 @@ pub fn write(dir: &Path, theme: &Theme, scale: f32) -> Result<Vec<PathBuf>> {
             }
         }
         if scene.model.phase == Phase::Listening {
-            scene.model.apply(&UiEvent::Level { level: demo::voice(t) }, t);
+            scene.model.apply(
+                &UiEvent::Level {
+                    level: demo::voice(t),
+                },
+                t,
+            );
         }
         scene.model.tick(t, false);
         scene.update(t, scale);
@@ -64,9 +90,17 @@ pub fn write(dir: &Path, theme: &Theme, scale: f32) -> Result<Vec<PathBuf>> {
             done.push(p);
             scene.paint(&mut px, t, scale);
             let mut out = backdrop(w, h, theme).context("bad shot size")?;
-            out.draw_pixmap(0, 0, px.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+            out.draw_pixmap(
+                0,
+                0,
+                px.as_ref(),
+                &PixmapPaint::default(),
+                Transform::identity(),
+                None,
+            );
             let file = dir.join(format!("{:02}-{}.png", done.len(), p.name()));
-            out.save_png(&file).with_context(|| format!("cannot write {}", file.display()))?;
+            out.save_png(&file)
+                .with_context(|| format!("cannot write {}", file.display()))?;
             written.push(file);
         }
         t += 1.0 / 60.0;
@@ -84,7 +118,13 @@ pub fn write(dir: &Path, theme: &Theme, scale: f32) -> Result<Vec<PathBuf>> {
     let data = out.data_mut();
     for y in 0..sh * 2 {
         for x in 0..sw * 2 {
-            let (c, a) = glow_at(x as f32 / 2.0 + 0.25, y as f32 / 2.0 + 0.25, sw as f32, sh as f32, &frame);
+            let (c, a) = glow_at(
+                x as f32 / 2.0 + 0.25,
+                y as f32 / 2.0 + 0.25,
+                sw as f32,
+                sh as f32,
+                &frame,
+            );
             let i = 4 * (y * sw * 2 + x) as usize;
             for k in 0..3 {
                 data[i + k] = ((c[k] * a + f32::from(data[i + k]) / 255.0 * (1.0 - a)) * 255.0) as u8;
@@ -92,7 +132,8 @@ pub fn write(dir: &Path, theme: &Theme, scale: f32) -> Result<Vec<PathBuf>> {
         }
     }
     let file = dir.join("aura.png");
-    out.save_png(&file).with_context(|| format!("cannot write {}", file.display()))?;
+    out.save_png(&file)
+        .with_context(|| format!("cannot write {}", file.display()))?;
     written.push(file);
     Ok(written)
 }

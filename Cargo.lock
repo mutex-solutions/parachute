@@ -1472,6 +1472,7 @@ dependencies = [
  "parachute-android",
  "parachute-core",
  "parachute-linux",
+ "parachute-overlay",
  "parachute-voice",
  "rmcp",
  "schemars",

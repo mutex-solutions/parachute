@@ -26,15 +26,16 @@ fn corner(i: i32, j: i32, x: f32, y: f32) -> f32 {
     if t <= 0.0 {
         return 0.0;
     }
+    const D: f32 = std::f32::consts::FRAC_1_SQRT_2;
     const G: [(f32, f32); 8] = [
         (1.0, 0.0),
         (-1.0, 0.0),
         (0.0, 1.0),
         (0.0, -1.0),
-        (0.7071, 0.7071),
-        (-0.7071, 0.7071),
-        (0.7071, -0.7071),
-        (-0.7071, -0.7071),
+        (D, D),
+        (-D, D),
+        (D, -D),
+        (-D, -D),
     ];
     let g = G[(hash(i, j) & 7) as usize];
     let t2 = t * t;
@@ -182,8 +183,16 @@ impl Field {
                 let (ux, uy) = (x / hh * 0.26 - p.fl, y / hh * 0.40);
                 let qx = fbm(ux, uy + 0.21 * p.ph, 2);
                 let qy = fbm(ux + 5.2 - 0.17 * p.ph, uy + 1.3, 2);
-                let rx = fbm(ux + warp * qx + 1.7 + 0.150 * p.ph, uy + warp * qy + 9.2 + 0.150 * p.ph, 2);
-                let ry = fbm(ux + warp * qx + 8.3 - 0.126 * p.ph, uy + warp * qy + 2.8 - 0.126 * p.ph, 2);
+                let rx = fbm(
+                    ux + warp * qx + 1.7 + 0.150 * p.ph,
+                    uy + warp * qy + 9.2 + 0.150 * p.ph,
+                    2,
+                );
+                let ry = fbm(
+                    ux + warp * qx + 8.3 - 0.126 * p.ph,
+                    uy + warp * qy + 2.8 - 0.126 * p.ph,
+                    2,
+                );
                 let f = fbm_soft(ux + warp * rx, uy + warp * ry);
                 let d = (0.5 + 0.62 * f).clamp(0.0, 1.0);
 
@@ -211,12 +220,19 @@ impl Field {
 
                 if sd < CELL * 2.0 {
                     self.inside[i] = px(col_, p.intensity * lit * rimw * wisp * a_in);
-                    self.rim[i] = px(col_, if p.light { 0.55 } else { 0.70 } * p.intensity.min(1.0) * knot.max(plume));
+                    self.rim[i] = px(
+                        col_,
+                        if p.light { 0.55 } else { 0.70 } * p.intensity.min(1.0) * knot.max(plume),
+                    );
                 }
                 // Halo over shadow, capped so the compositor never blurs behind it.
                 let halo = p.intensity * lit * (0.55 + 0.45 * wisp) * a_out * (-sd.max(0.0) / 9.0).exp();
                 let a = (halo + shadow * (1.0 - halo)).min(MAX_OUTSIDE_ALPHA);
-                let k = if halo + shadow > 1e-4 { a / (halo + shadow * (1.0 - halo)) } else { 0.0 };
+                let k = if halo + shadow > 1e-4 {
+                    a / (halo + shadow * (1.0 - halo))
+                } else {
+                    0.0
+                };
                 let h = halo * k;
                 self.halo[i] = [
                     (col_[0].clamp(0.0, 1.0) * h * 255.0 + 0.5) as u8,
@@ -257,9 +273,17 @@ impl Field {
         let gx = ((x + MARGIN) / CELL).clamp(0.0, (self.cols - 2) as f32);
         let gy = ((y + MARGIN) / CELL).clamp(0.0, (self.rows - 2) as f32);
         let (ix, iy) = (gx as usize, gy as usize);
-        let (fx, fy) = (((gx - ix as f32) * 256.0) as u32, ((gy - iy as f32) * 256.0) as u32);
+        let (fx, fy) = (
+            ((gx - ix as f32) * 256.0) as u32,
+            ((gy - iy as f32) * 256.0) as u32,
+        );
         let i = iy * self.cols + ix;
-        let (a, b, c, d) = (layer[i], layer[i + 1], layer[i + self.cols], layer[i + self.cols + 1]);
+        let (a, b, c, d) = (
+            layer[i],
+            layer[i + 1],
+            layer[i + self.cols],
+            layer[i + self.cols + 1],
+        );
         let mut out = [0u32; 4];
         for k in 0..4 {
             let top = u32::from(a[k]) * (256 - fx) + u32::from(b[k]) * fx;
@@ -283,7 +307,15 @@ pub struct Preset {
 }
 
 impl Preset {
-    pub const fn new(intensity: f32, reach: f32, warp: f32, flow: f32, speed: f32, band: f32, calm: f32) -> Self {
+    pub const fn new(
+        intensity: f32,
+        reach: f32,
+        warp: f32,
+        flow: f32,
+        speed: f32,
+        band: f32,
+        calm: f32,
+    ) -> Self {
         Self {
             intensity,
             reach,
@@ -309,7 +341,15 @@ pub const CLOSE: Preset = Preset::new(0.0, 0.0, 2.4, 0.0, 2.0, 0.0, 1.0);
 
 /// Listening follows the microphone: `l` is the fast level, `ls` the slow one.
 pub fn listen(l: f32, ls: f32) -> Preset {
-    Preset::new(0.62 + 0.55 * l, 0.30 + 0.75 * ls, 2.6 + 2.2 * l, 0.0, 0.9 + 1.8 * l, 0.0, 1.0)
+    Preset::new(
+        0.62 + 0.55 * l,
+        0.30 + 0.75 * ls,
+        2.6 + 2.2 * l,
+        0.0,
+        0.9 + 1.8 * l,
+        0.0,
+        1.0,
+    )
 }
 
 #[cfg(test)]

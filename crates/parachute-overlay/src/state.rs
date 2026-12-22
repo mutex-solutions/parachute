@@ -227,7 +227,14 @@ impl Model {
             self.answer_ask(false, out);
             out.push(Out::Reply(UiReply::Stop));
             if was_plan {
-                self.enter(if self.persistent { Phase::Idle } else { Phase::Dismissing }, now);
+                self.enter(
+                    if self.persistent {
+                        Phase::Idle
+                    } else {
+                        Phase::Dismissing
+                    },
+                    now,
+                );
             } else {
                 self.stopping = true;
                 if self.phase == Phase::Approval {
@@ -302,7 +309,8 @@ impl Model {
                 self.step_index = *index;
                 self.step_title = title.clone();
                 self.checking = false;
-                if !matches!(self.phase, Phase::Working | Phase::Approval) && self.pending != Some(Phase::Working)
+                if !matches!(self.phase, Phase::Working | Phase::Approval)
+                    && self.pending != Some(Phase::Working)
                 {
                     self.go(Phase::Working, now);
                 }
@@ -339,7 +347,11 @@ impl Model {
                 self.checking = false;
                 if *ok || stopped {
                     self.result_ok = *ok;
-                    self.result = if stopped { "Stopped".into() } else { summary.clone() };
+                    self.result = if stopped {
+                        "Stopped".into()
+                    } else {
+                        summary.clone()
+                    };
                     self.enter(Phase::Done, now);
                 } else {
                     self.error = summary.clone();
@@ -444,7 +456,12 @@ mod tests {
     use super::*;
 
     fn working(m: &mut Model, now: f64) {
-        m.apply(&UiEvent::Working { task: "Open Files".into() }, now);
+        m.apply(
+            &UiEvent::Working {
+                task: "Open Files".into(),
+            },
+            now,
+        );
     }
 
     #[test]
@@ -457,7 +474,12 @@ mod tests {
         assert_eq!(m.phase, Phase::Listening);
         m.apply(&UiEvent::Level { level: 3.0 }, 0.4);
         assert_eq!(m.level, 1.0);
-        m.apply(&UiEvent::Heard { text: "open files".into() }, 2.0);
+        m.apply(
+            &UiEvent::Heard {
+                text: "open files".into(),
+            },
+            2.0,
+        );
         assert_eq!(m.phase, Phase::Heard);
         // Working arrives at once, but the transcript stays readable for a moment.
         working(&mut m, 2.05);
@@ -468,14 +490,37 @@ mod tests {
         m.tick(3.0, false);
         assert_eq!(m.phase, Phase::Working);
         assert_eq!(m.aura(), Aura::Work);
-        m.apply(&UiEvent::Step { index: 1, title: "open Files".into() }, 3.5);
+        m.apply(
+            &UiEvent::Step {
+                index: 1,
+                title: "open Files".into(),
+            },
+            3.5,
+        );
         assert_eq!((m.step_index, m.step_title.as_str()), (1, "open Files"));
         let out = m.apply(
-            &UiEvent::Action { label: "click Documents".into(), kind: ActionKind::Click, rect: Some([10, 20, 30, 40]) },
+            &UiEvent::Action {
+                label: "click Documents".into(),
+                kind: ActionKind::Click,
+                rect: Some([10, 20, 30, 40]),
+            },
             4.0,
         );
-        assert!(matches!(out[0], Out::Mark { rect: [10, 20, 30, 40], .. }));
-        m.apply(&UiEvent::Done { ok: true, summary: "Documents is open.".into(), ms: 1 }, 6.0);
+        assert!(matches!(
+            out[0],
+            Out::Mark {
+                rect: [10, 20, 30, 40],
+                ..
+            }
+        ));
+        m.apply(
+            &UiEvent::Done {
+                ok: true,
+                summary: "Documents is open.".into(),
+                ms: 1,
+            },
+            6.0,
+        );
         assert_eq!(m.phase, Phase::Done);
         assert_eq!(m.aura(), Aura::Off);
         // The next listening turn waits until the result has been up for a while.
@@ -489,7 +534,14 @@ mod tests {
     fn approval_times_out_as_no_and_hover_pauses_it() {
         let mut m = Model::new();
         working(&mut m, 0.0);
-        m.apply(&UiEvent::Approval { id: 9, what: "click Send".into(), timeout_ms: 2000 }, 1.0);
+        m.apply(
+            &UiEvent::Approval {
+                id: 9,
+                what: "click Send".into(),
+                timeout_ms: 2000,
+            },
+            1.0,
+        );
         assert_eq!(m.phase, Phase::Approval);
         assert_eq!(m.aura(), Aura::Hold);
         m.tick(1.0, false);
@@ -502,7 +554,10 @@ mod tests {
         for i in 0..30 {
             out.extend(m.tick(5.0 + f64::from(i) * 0.1, false));
         }
-        assert_eq!(out, vec![Out::Reply(UiReply::ApprovalReply { id: 9, allow: false })]);
+        assert_eq!(
+            out,
+            vec![Out::Reply(UiReply::ApprovalReply { id: 9, allow: false })]
+        );
         assert_eq!(m.phase, Phase::Working);
         assert!(m.ask.is_none());
     }
@@ -511,7 +566,14 @@ mod tests {
     fn allow_needs_the_click_guard_and_answers_once() {
         let mut m = Model::new();
         working(&mut m, 0.0);
-        m.apply(&UiEvent::Approval { id: 1, what: "x".into(), timeout_ms: 20_000 }, 1.0);
+        m.apply(
+            &UiEvent::Approval {
+                id: 1,
+                what: "x".into(),
+                timeout_ms: 20_000,
+            },
+            1.0,
+        );
         assert!(m.click(Control::Primary, 1.2).is_empty(), "too early");
         assert_eq!(
             m.click(Control::Primary, 1.5),
@@ -525,17 +587,34 @@ mod tests {
     fn dont_allow_and_plan_cancel() {
         let mut m = Model::new();
         working(&mut m, 0.0);
-        m.apply(&UiEvent::Approval { id: 2, what: "x".into(), timeout_ms: 20_000 }, 1.0);
+        m.apply(
+            &UiEvent::Approval {
+                id: 2,
+                what: "x".into(),
+                timeout_ms: 20_000,
+            },
+            1.0,
+        );
         assert_eq!(
             m.click(Control::Secondary, 1.1),
             vec![Out::Reply(UiReply::ApprovalReply { id: 2, allow: false })]
         );
         let mut m = Model::new();
         m.apply(&UiEvent::Open, 0.0);
-        m.apply(&UiEvent::PlanCheck { id: 3, tldr: "I will…".into(), timeout_ms: 20_000 }, 1.0);
+        m.apply(
+            &UiEvent::PlanCheck {
+                id: 3,
+                tldr: "I will…".into(),
+                timeout_ms: 20_000,
+            },
+            1.0,
+        );
         assert_eq!(m.phase, Phase::PlanCheck);
         assert_eq!(m.aura(), Aura::Off);
-        assert_eq!(m.click(Control::Secondary, 2.0), vec![Out::Reply(UiReply::PlanReply { id: 3, ok: false })]);
+        assert_eq!(
+            m.click(Control::Secondary, 2.0),
+            vec![Out::Reply(UiReply::PlanReply { id: 3, ok: false })]
+        );
         assert_eq!(m.phase, Phase::Idle);
     }
 
@@ -545,7 +624,14 @@ mod tests {
         working(&mut m, 0.0);
         assert_eq!(m.click(Control::End, 1.0), vec![Out::Reply(UiReply::Stop)]);
         assert!(m.stopping);
-        m.apply(&UiEvent::Done { ok: false, summary: "stopped by the user".into(), ms: 0 }, 1.2);
+        m.apply(
+            &UiEvent::Done {
+                ok: false,
+                summary: "stopped by the user".into(),
+                ms: 0,
+            },
+            1.2,
+        );
         assert_eq!(m.phase, Phase::Done);
         assert_eq!(m.result, "Stopped");
         // Now the same control closes.
@@ -564,7 +650,14 @@ mod tests {
         assert!(m.wants_escape(0.5));
         let out = m.apply(&UiEvent::StopRequest { from_key: true }, 1.0);
         assert_eq!(out, vec![Out::Reply(UiReply::Stop)]);
-        m.apply(&UiEvent::Done { ok: false, summary: "stopped by the user".into(), ms: 0 }, 1.1);
+        m.apply(
+            &UiEvent::Done {
+                ok: false,
+                summary: "stopped by the user".into(),
+                ms: 0,
+            },
+            1.1,
+        );
         assert!(m.wants_escape(2.0));
         let out = m.apply(&UiEvent::StopRequest { from_key: true }, 2.0);
         assert_eq!(out, vec![Out::Reply(UiReply::Dismissed)]);
@@ -577,7 +670,14 @@ mod tests {
         m.apply(&UiEvent::Open, 0.0);
         working(&mut m, 0.0);
         m.apply(&UiEvent::StopRequest { from_key: true }, 1.0);
-        m.apply(&UiEvent::Done { ok: false, summary: "stopped by the user".into(), ms: 0 }, 1.1);
+        m.apply(
+            &UiEvent::Done {
+                ok: false,
+                summary: "stopped by the user".into(),
+                ms: 0,
+            },
+            1.1,
+        );
         assert!(!m.wants_escape(1.0 + ESC_GRACE + 0.1));
         assert!(m.apply(&UiEvent::StopRequest { from_key: true }, 9.0).is_empty());
         assert_eq!(m.phase, Phase::Done);
@@ -587,18 +687,33 @@ mod tests {
     fn the_agents_own_escape_is_not_a_stop() {
         let mut m = Model::new();
         working(&mut m, 0.0);
-        m.apply(&UiEvent::AgentKey { chord: "Escape".into() }, 1.0);
+        m.apply(
+            &UiEvent::AgentKey {
+                chord: "Escape".into(),
+            },
+            1.0,
+        );
         assert!(m.apply(&UiEvent::StopRequest { from_key: true }, 1.1).is_empty());
         assert!(!m.stopping);
         // The Stop button and a later Esc still work.
-        assert_eq!(m.apply(&UiEvent::StopRequest { from_key: true }, 2.0), vec![Out::Reply(UiReply::Stop)]);
+        assert_eq!(
+            m.apply(&UiEvent::StopRequest { from_key: true }, 2.0),
+            vec![Out::Reply(UiReply::Stop)]
+        );
     }
 
     #[test]
     fn a_failed_task_is_an_error_and_a_transient_pill_leaves() {
         let mut m = Model::new();
         working(&mut m, 0.0);
-        m.apply(&UiEvent::Done { ok: false, summary: "The file is missing.".into(), ms: 0 }, 1.0);
+        m.apply(
+            &UiEvent::Done {
+                ok: false,
+                summary: "The file is missing.".into(),
+                ms: 0,
+            },
+            1.0,
+        );
         assert_eq!(m.phase, Phase::Error);
         assert_eq!(m.error, "The file is missing.");
         m.tick(4.0, false);
@@ -613,7 +728,14 @@ mod tests {
         let mut m = Model::new();
         m.apply(&UiEvent::Open, 0.0);
         working(&mut m, 0.0);
-        m.apply(&UiEvent::Done { ok: true, summary: "ok".into(), ms: 0 }, 1.0);
+        m.apply(
+            &UiEvent::Done {
+                ok: true,
+                summary: "ok".into(),
+                ms: 0,
+            },
+            1.0,
+        );
         m.tick(8.0, false);
         assert_eq!(m.phase, Phase::Done);
         m.tick(9.5, false);
@@ -624,7 +746,14 @@ mod tests {
     fn dismiss_answers_an_open_question_with_no() {
         let mut m = Model::new();
         working(&mut m, 0.0);
-        m.apply(&UiEvent::Approval { id: 4, what: "x".into(), timeout_ms: 20_000 }, 1.0);
+        m.apply(
+            &UiEvent::Approval {
+                id: 4,
+                what: "x".into(),
+                timeout_ms: 20_000,
+            },
+            1.0,
+        );
         let out = m.apply(&UiEvent::Dismiss, 1.5);
         assert_eq!(
             out,
@@ -640,6 +769,11 @@ mod tests {
     fn ping_reports_the_phase() {
         let mut m = Model::new();
         working(&mut m, 0.0);
-        assert_eq!(m.apply(&UiEvent::Ping, 0.1), vec![Out::Reply(UiReply::Status { phase: "working".into() })]);
+        assert_eq!(
+            m.apply(&UiEvent::Ping, 0.1),
+            vec![Out::Reply(UiReply::Status {
+                phase: "working".into()
+            })]
+        );
     }
 }

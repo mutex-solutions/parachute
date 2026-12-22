@@ -26,7 +26,13 @@ impl Scene {
         let mut fonts = Fonts::new(theme.font.as_deref());
         let model = Model::new();
         let content = Content::of(&model, 0.0);
-        let l = layout::layout(&content, &mut Scaled { fonts: &mut fonts, scale: 1.0 });
+        let l = layout::layout(
+            &content,
+            &mut Scaled {
+                fonts: &mut fonts,
+                scale: 1.0,
+            },
+        );
         Self {
             anim: Anim::new(content, l),
             model,
@@ -85,8 +91,16 @@ impl Scene {
     /// Paint the pill surface. Call `update` first.
     pub fn paint(&mut self, px: &mut Pixmap, now: f64, scale: f32) {
         let theme = self.theme(now);
-        let ring = self.model.ask.as_ref().map_or((0.0, 0), |a| (a.left / a.total, a.left.ceil().max(0.0) as u32));
-        let prev = self.anim.prev.as_ref().map(|(c, l)| (c, l, self.anim.content_out(now)));
+        let ring = self
+            .model
+            .ask
+            .as_ref()
+            .map_or((0.0, 0), |a| (a.left / a.total, a.left.ceil().max(0.0) as u32));
+        let prev = self
+            .anim
+            .prev
+            .as_ref()
+            .map(|(c, l)| (c, l, self.anim.content_out(now)));
         let frame = Frame {
             scale,
             drawn: self.anim.drawn(now),

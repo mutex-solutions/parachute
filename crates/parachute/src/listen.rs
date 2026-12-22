@@ -113,6 +113,7 @@ pub fn run(a: ListenArgs) -> Result<i32> {
         ..HearOptions::default()
     };
     let mut platform = parachute_linux::LinuxBackend::new(None)?;
+    platform.on_effect = crate::ui::effect_hook();
     eprintln!(
         "parachute listen: {} (stt {}, early {}, tts {}){}",
         source.describe(),
@@ -134,12 +135,18 @@ pub fn run(a: ListenArgs) -> Result<i32> {
     let mut code = 0;
     loop {
         ctl.set(Phase::Listening);
-        let rx = source.take_receiver()?;
+        crate::ui::emit(parachute_core::ui_event::UiEvent::Listening);
+        let rx = crate::ui::tap_level(source.take_receiver()?);
         let heard = hear::hear(&rx, &ctl.stop, stt.clone(), &opts)?;
         drop(rx);
         source.pause();
         ctl.set(Phase::Working);
         report_heard(&heard, stt.name());
+        if !heard.text.is_empty() {
+            crate::ui::emit(parachute_core::ui_event::UiEvent::Heard {
+                text: heard.text.clone(),
+            });
+        }
         if let Some(path) = &a.save_audio {
             std::fs::write(path, pcm::wav_bytes(&heard.pcm, pcm::RATE))
                 .with_context(|| format!("cannot write {}", path.display()))?;
@@ -243,6 +250,8 @@ fn approver(yes: bool) -> Box<dyn parachute_core::agent::policy::Approver> {
     use parachute_core::agent::policy;
     if yes {
         Box::new(policy::AllowAll)
+    } else if let Some(pill) = crate::ui::approver() {
+        pill
     } else if std::io::IsTerminal::is_terminal(&std::io::stdin()) {
         Box::new(crate::TtyApprover)
     } else {

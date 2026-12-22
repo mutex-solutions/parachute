@@ -65,10 +65,12 @@ impl Theme {
         let Some(surface) = get(&["background", "color0"]) else {
             return Self::dusk(light_marker);
         };
-        let light =
-            light_marker || kv.get("mode").is_some_and(|m| m.eq_ignore_ascii_case("light")) || luminance(surface) > 0.5;
+        let light = light_marker
+            || kv.get("mode").is_some_and(|m| m.eq_ignore_ascii_case("light"))
+            || luminance(surface) > 0.5;
         let fallback = Self::dusk(light);
-        let mut on_surface = get(&["bright_foreground", "foreground", "color7"]).unwrap_or(fallback.on_surface);
+        let mut on_surface =
+            get(&["bright_foreground", "foreground", "color7"]).unwrap_or(fallback.on_surface);
         // Contrast rule: text on the body must reach 7:1.
         let toward = if light { [0.0; 3] } else { [1.0; 3] };
         let mut tries = 0;
@@ -92,7 +94,9 @@ impl Theme {
             get(&["red", "color1"]),
         ];
         let mut spares = spares.into_iter().flatten();
-        let fits = |c: Rgb, have: &[Rgb]| saturation(c) >= 0.12 && have.iter().all(|h| distance(*h, c) > 24.0 / 255.0);
+        let fits = |c: Rgb, have: &[Rgb]| {
+            saturation(c) >= 0.12 && have.iter().all(|h| distance(*h, c) > 24.0 / 255.0)
+        };
         for w in wanted {
             let mut pick = w.filter(|c| fits(*c, &smoke));
             while pick.is_none() {
@@ -112,7 +116,9 @@ impl Theme {
                 *c = shade(*c, 1.15, 0.82);
             }
         }
-        let hue_in = |c: Option<Rgb>, lo: f32, hi: f32| c.filter(|c| (lo..=hi).contains(&hsv(*c).0) && saturation(*c) > 0.2);
+        let hue_in = |c: Option<Rgb>, lo: f32, hi: f32| {
+            c.filter(|c| (lo..=hi).contains(&hsv(*c).0) && saturation(*c) > 0.2)
+        };
         Self {
             name: name.to_string(),
             light,
@@ -201,7 +207,11 @@ pub fn load_from(current: &Path) -> Option<Theme> {
     let name = std::fs::read_to_string(current.join("theme.name"))
         .map(|s| s.trim().to_string())
         .unwrap_or_else(|_| "omarchy".into());
-    Some(Theme::from_colors_toml(&name, &text, theme.join("light.mode").exists()))
+    Some(Theme::from_colors_toml(
+        &name,
+        &text,
+        theme.join("light.mode").exists(),
+    ))
 }
 
 /// `key = "value"` lines of a flat TOML file; section headers and comments are skipped.
@@ -386,7 +396,10 @@ color14 = "#a4ffff"
 
     #[test]
     fn no_background_means_fallback() {
-        assert_eq!(Theme::from_colors_toml("x", "nothing here", false), Theme::dusk(false));
+        assert_eq!(
+            Theme::from_colors_toml("x", "nothing here", false),
+            Theme::dusk(false)
+        );
         assert_eq!(Theme::from_colors_toml("x", "", true), Theme::dusk(true));
     }
 

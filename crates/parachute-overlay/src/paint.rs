@@ -6,8 +6,8 @@ use crate::state::Control;
 use crate::text::{Fonts, TextMask};
 use crate::theme::{Rgb, Theme, mix};
 use tiny_skia::{
-    Color, FillRule, GradientStop, LineCap, LineJoin, LinearGradient, Mask, Paint, Path, PathBuilder, Pixmap, Point,
-    Rect as SkRect, SpreadMode, Stroke, Transform,
+    Color, FillRule, GradientStop, LineCap, LineJoin, LinearGradient, Mask, Paint, Path, PathBuilder, Pixmap,
+    Point, Rect as SkRect, SpreadMode, Stroke, Transform,
 };
 
 /// Everything one frame needs.
@@ -73,7 +73,13 @@ fn fill(px: &mut Pixmap, path: Option<Path>, c: Rgb, a: f32) {
     if let Some(path) = path
         && a > 0.003
     {
-        px.fill_path(&path, &paint(c, a), FillRule::Winding, Transform::identity(), None);
+        px.fill_path(
+            &path,
+            &paint(c, a),
+            FillRule::Winding,
+            Transform::identity(),
+            None,
+        );
     }
 }
 
@@ -101,7 +107,11 @@ pub fn blit(px: &mut Pixmap, m: &TextMask, x: f32, y: f32, c: Rgb, a: f32, clip_
     let (pw, ph) = (px.width() as i32, px.height() as i32);
     let (ox, oy) = (x.round() as i32, y.round() as i32);
     let overflow = (ox + m.w as i32) as f32 > clip_r + 2.0;
-    let col = [(c[0] * 255.0) as u32, (c[1] * 255.0) as u32, (c[2] * 255.0) as u32];
+    let col = [
+        (c[0] * 255.0) as u32,
+        (c[1] * 255.0) as u32,
+        (c[2] * 255.0) as u32,
+    ];
     let data = px.data_mut();
     for my in 0..m.h as i32 {
         let dy = oy + my;
@@ -214,7 +224,13 @@ impl Painter {
             body.fill_path(&p, FillRule::Winding, true, Transform::identity());
         }
         let inset = 0.75 * s;
-        let rim_path = rounded(bx + inset, by + inset, bw - 2.0 * inset, bh - 2.0 * inset, br - inset);
+        let rim_path = rounded(
+            bx + inset,
+            by + inset,
+            bw - 2.0 * inset,
+            bh - 2.0 * inset,
+            br - inset,
+        );
         let rim_stroke = Stroke {
             width: 1.25 * s,
             ..Stroke::default()
@@ -288,7 +304,10 @@ impl Painter {
             let top = if t.light { 0.6 } else { 0.10 };
             let stops = vec![
                 GradientStop::new(0.0, Color::from_rgba(1.0, 1.0, 1.0, top).unwrap_or(Color::WHITE)),
-                GradientStop::new(1.0, Color::from_rgba(1.0, 1.0, 1.0, 0.0).unwrap_or(Color::TRANSPARENT)),
+                GradientStop::new(
+                    1.0,
+                    Color::from_rgba(1.0, 1.0, 1.0, 0.0).unwrap_or(Color::TRANSPARENT),
+                ),
             ];
             if let Some(shader) = LinearGradient::new(
                 Point::from_xy(0.0, by),
@@ -318,7 +337,16 @@ impl Painter {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn content(&mut self, px: &mut Pixmap, f: &Frame, c: &Content, l: &Layout, a: f32, dy: f32, fonts: &mut Fonts) {
+    fn content(
+        &mut self,
+        px: &mut Pixmap,
+        f: &Frame,
+        c: &Content,
+        l: &Layout,
+        a: f32,
+        dy: f32,
+        fonts: &mut Fonts,
+    ) {
         if a <= 0.003 {
             return;
         }
@@ -332,14 +360,41 @@ impl Painter {
         match c.glyph {
             Glyph::Ring => {
                 let r = 11.0 * s;
-                stroke(px, arc(mx, my, r, 1.0), on, 0.12 * a, 2.4 * s, Transform::identity());
-                stroke(px, arc(mx, my, r, f.ring.0), t.warn, a, 2.4 * s, Transform::identity());
+                stroke(
+                    px,
+                    arc(mx, my, r, 1.0),
+                    on,
+                    0.12 * a,
+                    2.4 * s,
+                    Transform::identity(),
+                );
+                stroke(
+                    px,
+                    arc(mx, my, r, f.ring.0),
+                    t.warn,
+                    a,
+                    2.4 * s,
+                    Transform::identity(),
+                );
                 let m = fonts.mask(&f.ring.1.to_string(), 11.0 * s, true, None, 1);
-                blit(px, &m, mx - m.w as f32 / 2.0, my - m.h as f32 / 2.0, on, a, f32::MAX, 0.0);
+                blit(
+                    px,
+                    &m,
+                    mx - m.w as f32 / 2.0,
+                    my - m.h as f32 / 2.0,
+                    on,
+                    a,
+                    f32::MAX,
+                    0.0,
+                );
             }
             glyph => {
                 let k = 0.92 * s;
-                let breathe = if c.phase == crate::state::Phase::Working { 1.0 + 0.03 * (f.t * 2.6).sin() } else { 1.0 };
+                let breathe = if c.phase == crate::state::Phase::Working {
+                    1.0 + 0.03 * (f.t * 2.6).sin()
+                } else {
+                    1.0
+                };
                 let ts = Transform::from_translate(-12.0, -12.0)
                     .post_scale(k * breathe, k * breathe)
                     .post_translate(mx, my);
@@ -377,13 +432,33 @@ impl Painter {
         let mut x = left + TEXT_X * s;
         let room = (text_right - x).max(0.0);
         if !c.title.is_empty() && room > 4.0 {
-            let title = fonts.mask(&c.title, TEXT_SIZE * s, c.phase == crate::state::Phase::Working, None, 1);
-            let detail = (!c.detail.is_empty()).then(|| fonts.mask(&format!(" · {}", c.detail), TEXT_SIZE * s, false, None, 1));
+            let title = fonts.mask(
+                &c.title,
+                TEXT_SIZE * s,
+                c.phase == crate::state::Phase::Working,
+                None,
+                1,
+            );
+            let detail = (!c.detail.is_empty())
+                .then(|| fonts.mask(&format!(" · {}", c.detail), TEXT_SIZE * s, false, None, 1));
             let dw = detail.as_ref().map_or(0.0, |m| m.w as f32);
             // When both do not fit, the title keeps at least 60 % of the room.
-            let title_room = if title.w as f32 + dw > room { (room - dw).max(room * 0.6) } else { room };
+            let title_room = if title.w as f32 + dw > room {
+                (room - dw).max(room * 0.6)
+            } else {
+                room
+            };
             let fade = 18.0 * s;
-            blit(px, &title, x, cy - title.h as f32 / 2.0, on, a, x + title_room, fade);
+            blit(
+                px,
+                &title,
+                x,
+                cy - title.h as f32 / 2.0,
+                on,
+                a,
+                x + title_room,
+                fade,
+            );
             x += (title.w as f32).min(title_room);
             if let Some(m) = detail {
                 blit(px, &m, x, cy - m.h as f32 / 2.0, on, 0.72 * a, text_right, fade);
@@ -409,16 +484,39 @@ impl Painter {
                     0.09
                 }
             };
-            fill(px, PathBuilder::from_circle(ex, ey, r), on, state(Control::End) * a);
+            fill(
+                px,
+                PathBuilder::from_circle(ex, ey, r),
+                on,
+                state(Control::End) * a,
+            );
             if c.end == End::Stop {
                 let g = 5.0 * s;
-                let col = if f.hover == Some(Control::End) { t.err } else { mix(on, t.err, 0.55) };
+                let col = if f.hover == Some(Control::End) {
+                    t.err
+                } else {
+                    mix(on, t.err, 0.55)
+                };
                 fill(px, rounded(ex - g, ey - g, 2.0 * g, 2.0 * g, 2.2 * s), col, a);
             } else {
                 let g = 4.2 * s;
                 let id = Transform::identity();
-                stroke(px, line((ex - g, ey - g), (ex + g, ey + g)), on, 0.8 * a, 1.6 * s, id);
-                stroke(px, line((ex + g, ey - g), (ex - g, ey + g)), on, 0.8 * a, 1.6 * s, id);
+                stroke(
+                    px,
+                    line((ex - g, ey - g), (ex + g, ey + g)),
+                    on,
+                    0.8 * a,
+                    1.6 * s,
+                    id,
+                );
+                stroke(
+                    px,
+                    line((ex + g, ey - g), (ex - g, ey + g)),
+                    on,
+                    0.8 * a,
+                    1.6 * s,
+                    id,
+                );
             }
         }
 
@@ -429,11 +527,29 @@ impl Painter {
             let a = a * open * open;
             if c.body_in_well {
                 let w = l.well;
-                fill(px, rounded(left + w.x * s, top + w.y * s, (d.w - 32.0) * s, w.h * s, 8.0 * s), on, 0.07 * a);
+                fill(
+                    px,
+                    rounded(left + w.x * s, top + w.y * s, (d.w - 32.0) * s, w.h * s, 8.0 * s),
+                    on,
+                    0.07 * a,
+                );
             }
             let m = fonts.mask(&c.body, TEXT_SIZE * s, false, Some(l.body.w * s), 3);
-            blit(px, &m, left + l.body.x * s, top + l.body.y * s, on, if c.body_in_well { a } else { 0.86 * a }, f32::MAX, 0.0);
-            let button = |px: &mut Pixmap, fonts: &mut Fonts, (from_right, y, w): (f32, f32, f32), label: &str, k: Control| {
+            blit(
+                px,
+                &m,
+                left + l.body.x * s,
+                top + l.body.y * s,
+                on,
+                if c.body_in_well { a } else { 0.86 * a },
+                f32::MAX,
+                0.0,
+            );
+            let button = |px: &mut Pixmap,
+                          fonts: &mut Fonts,
+                          (from_right, y, w): (f32, f32, f32),
+                          label: &str,
+                          k: Control| {
                 let (x, y, w, h) = (right - from_right * s, top + y * s, w * s, BUTTON_H * s);
                 let primary = k == Control::Primary;
                 let (bg, bg_a, fg) = match (primary, f.pressed == Some(k), f.hover == Some(k)) {
@@ -446,14 +562,32 @@ impl Painter {
                 };
                 fill(px, rounded(x, y, w, h, h / 2.0), bg, bg_a * a);
                 let m = fonts.mask(label, TEXT_SIZE * s, true, None, 1);
-                blit(px, &m, x + (w - m.w as f32) / 2.0, y + (h - m.h as f32) / 2.0, fg, a, f32::MAX, 0.0);
+                blit(
+                    px,
+                    &m,
+                    x + (w - m.w as f32) / 2.0,
+                    y + (h - m.h as f32) / 2.0,
+                    fg,
+                    a,
+                    f32::MAX,
+                    0.0,
+                );
             };
             button(px, fonts, l.primary, &c.primary, Control::Primary);
             button(px, fonts, l.secondary, &c.secondary, Control::Secondary);
             if !c.hint.is_empty() {
                 let m = fonts.mask(&c.hint, META_SIZE * s, false, None, 1);
                 let clip = right - (l.secondary.0 + 10.0) * s;
-                blit(px, &m, left + 16.0 * s, top + l.hint_y * s - m.h as f32 / 2.0, on, 0.52 * a, clip, 14.0 * s);
+                blit(
+                    px,
+                    &m,
+                    left + 16.0 * s,
+                    top + l.hint_y * s - m.h as f32 / 2.0,
+                    on,
+                    0.52 * a,
+                    clip,
+                    14.0 * s,
+                );
             }
         }
 
@@ -463,7 +597,16 @@ impl Painter {
             let (w, h) = (m.w as f32 + 20.0 * s, 22.0 * s);
             let (x, y) = ((d.x + d.w / 2.0) * s - w / 2.0, (d.y + d.h + 8.0) * s);
             fill(px, rounded(x, y, w, h, h / 2.0), t.surface, 0.86 * a);
-            blit(px, &m, x + 10.0 * s, y + (h - m.h as f32) / 2.0, on, 0.72 * a, f32::MAX, 0.0);
+            blit(
+                px,
+                &m,
+                x + 10.0 * s,
+                y + (h - m.h as f32) / 2.0,
+                on,
+                0.72 * a,
+                f32::MAX,
+                0.0,
+            );
         }
     }
 }

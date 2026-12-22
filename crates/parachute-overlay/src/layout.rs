@@ -249,7 +249,11 @@ pub fn layout(c: &Content, m: &mut dyn Measure) -> Layout {
     } else {
         m.width(&format!(" · {}", c.detail), TEXT_SIZE, false)
     };
-    l.meta_w = if c.meta.is_empty() { 0.0 } else { m.width(&c.meta, META_SIZE, false) };
+    l.meta_w = if c.meta.is_empty() {
+        0.0
+    } else {
+        m.width(&c.meta, META_SIZE, false)
+    };
     let meta_block = if c.meta.is_empty() { 0.0 } else { 12.0 + l.meta_w };
     l.meta_right = end_w + 6.0;
     let right = meta_block + end_w + 6.0;
@@ -263,7 +267,11 @@ pub fn layout(c: &Content, m: &mut dyn Measure) -> Layout {
     l.text_w = (l.w - TEXT_X - right.max(14.0)).max(0.0);
     if c.phase.expanded() {
         let inner = l.w - 32.0;
-        let (pad, size) = if c.body_in_well { (10.0, TEXT_SIZE) } else { (0.0, TEXT_SIZE) };
+        let (pad, size) = if c.body_in_well {
+            (10.0, TEXT_SIZE)
+        } else {
+            (0.0, TEXT_SIZE)
+        };
         let text_h = m.wrapped_height(&c.body, size, inner - 2.0 * pad, 3);
         l.body = Rect::new(16.0 + pad, H + 4.0 + pad, inner - 2.0 * pad, text_h);
         l.well = if c.body_in_well {
@@ -321,7 +329,12 @@ pub fn controls(c: &Content, l: &Layout, d: &Drawn) -> Vec<(Control, Rect)> {
         ));
         out.push((
             Control::Secondary,
-            Rect::new(right - l.secondary.0, d.y + l.secondary.1, l.secondary.2, BUTTON_H),
+            Rect::new(
+                right - l.secondary.0,
+                d.y + l.secondary.1,
+                l.secondary.2,
+                BUTTON_H,
+            ),
         ));
     }
     out
@@ -329,7 +342,10 @@ pub fn controls(c: &Content, l: &Layout, d: &Drawn) -> Vec<(Control, Rect)> {
 
 /// The control under a point of the surface.
 pub fn hit(c: &Content, l: &Layout, d: &Drawn, x: f32, y: f32) -> Option<Control> {
-    controls(c, l, d).into_iter().find(|(_, r)| r.contains(x, y)).map(|(c, _)| c)
+    controls(c, l, d)
+        .into_iter()
+        .find(|(_, r)| r.contains(x, y))
+        .map(|(c, _)| c)
 }
 
 /// Map a rectangle in global logical pixels to an output: `Some((x, y, w, h))` relative to the
@@ -356,7 +372,9 @@ pub(crate) mod tests {
         }
         fn wrapped_height(&mut self, text: &str, size: f32, width: f32, max_lines: usize) -> f32 {
             let per_line = (width / (8.0 * size / 13.0)).floor().max(1.0);
-            let lines = (text.chars().count() as f32 / per_line).ceil().clamp(1.0, max_lines as f32);
+            let lines = (text.chars().count() as f32 / per_line)
+                .ceil()
+                .clamp(1.0, max_lines as f32);
             lines * (size * 1.4).round()
         }
     }
@@ -384,7 +402,9 @@ pub(crate) mod tests {
 
     #[test]
     fn working_fits_its_text_between_the_limits() {
-        let m = model(&[UiEvent::Working { task: "open files".into() }]);
+        let m = model(&[UiEvent::Working {
+            task: "open files".into(),
+        }]);
         let c = Content::of(&m, 2.0);
         assert_eq!(c.title, "Open files");
         assert_eq!(c.detail, "thinking");
@@ -395,8 +415,13 @@ pub(crate) mod tests {
         assert!(l.w >= 260.0 && l.w <= 560.0);
         // A long task hits the cap and the text area shrinks to fit.
         let m = model(&[
-            UiEvent::Working { task: "Open the Files app and then go to the Documents folder please".into() },
-            UiEvent::Step { index: 3, title: "open the Files application window now".into() },
+            UiEvent::Working {
+                task: "Open the Files app and then go to the Documents folder please".into(),
+            },
+            UiEvent::Step {
+                index: 3,
+                title: "open the Files application window now".into(),
+            },
         ]);
         let c = Content::of(&m, 75.0);
         assert_eq!(c.meta, "step 3 · 1:15");
@@ -411,7 +436,11 @@ pub(crate) mod tests {
     fn approval_expands_and_buttons_sit_bottom_right() {
         let m = model(&[
             UiEvent::Working { task: "t".into() },
-            UiEvent::Approval { id: 1, what: "click \"Empty Trash\" in Files".into(), timeout_ms: 20_000 },
+            UiEvent::Approval {
+                id: 1,
+                what: "click \"Empty Trash\" in Files".into(),
+                timeout_ms: 20_000,
+            },
         ]);
         let c = Content::of(&m, 1.0);
         assert_eq!(c.glyph, Glyph::Ring);
@@ -423,8 +452,16 @@ pub(crate) mod tests {
         assert_eq!(l.radius, 22.0);
         let d = Drawn::centred(l.w, l.h, 0.0);
         let cs = controls(&c, &l, &d);
-        let primary = cs.iter().find(|(k, _)| *k == Control::Primary).map(|(_, r)| *r).unwrap_or_default();
-        let secondary = cs.iter().find(|(k, _)| *k == Control::Secondary).map(|(_, r)| *r).unwrap_or_default();
+        let primary = cs
+            .iter()
+            .find(|(k, _)| *k == Control::Primary)
+            .map(|(_, r)| *r)
+            .unwrap_or_default();
+        let secondary = cs
+            .iter()
+            .find(|(k, _)| *k == Control::Secondary)
+            .map(|(_, r)| *r)
+            .unwrap_or_default();
         assert!((primary.right() - (d.x + d.w - 16.0)).abs() < 0.01);
         assert!((secondary.right() - (primary.x - 8.0)).abs() < 0.01);
         assert!((primary.bottom() - (d.y + d.h - 14.0)).abs() < 0.01);
@@ -451,7 +488,11 @@ pub(crate) mod tests {
         let w = model(&[UiEvent::Working { task: "t".into() }]);
         let a = model(&[
             UiEvent::Working { task: "t".into() },
-            UiEvent::Approval { id: 1, what: "x".into(), timeout_ms: 1000 },
+            UiEvent::Approval {
+                id: 1,
+                what: "x".into(),
+                timeout_ms: 1000,
+            },
         ]);
         let lw = layout(&Content::of(&w, 0.0), &mut Mono);
         let la = layout(&Content::of(&a, 0.0), &mut Mono);
@@ -469,7 +510,10 @@ pub(crate) mod tests {
     #[test]
     fn rect_maps_to_the_output_that_holds_its_centre() {
         // The mini PC: DP-5 at (400, 1350), 1600x1000 logical.
-        assert_eq!(to_output([500, 1400, 100, 40], (400, 1350), (1600, 1000)), Some([100, 50, 100, 40]));
+        assert_eq!(
+            to_output([500, 1400, 100, 40], (400, 1350), (1600, 1000)),
+            Some([100, 50, 100, 40])
+        );
         assert_eq!(to_output([0, 0, 100, 40], (400, 1350), (1600, 1000)), None);
         assert_eq!(to_output([1990, 1400, 100, 40], (400, 1350), (1600, 1000)), None);
     }
@@ -478,11 +522,20 @@ pub(crate) mod tests {
     fn done_and_error_words() {
         let m = model(&[
             UiEvent::Working { task: "t".into() },
-            UiEvent::Done { ok: true, summary: "documents is open.".into(), ms: 1 },
+            UiEvent::Done {
+                ok: true,
+                summary: "documents is open.".into(),
+                ms: 1,
+            },
         ]);
         let c = Content::of(&m, 1.0);
-        assert_eq!((c.glyph, c.title.as_str(), c.end), (Glyph::Check, "Documents is open.", End::Close));
-        let m = model(&[UiEvent::Error { message: "no microphone found".into() }]);
+        assert_eq!(
+            (c.glyph, c.title.as_str(), c.end),
+            (Glyph::Check, "Documents is open.", End::Close)
+        );
+        let m = model(&[UiEvent::Error {
+            message: "no microphone found".into(),
+        }]);
         let c = Content::of(&m, 1.0);
         assert_eq!((c.glyph, c.title.as_str()), (Glyph::Bang, "No microphone found"));
     }

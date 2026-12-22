@@ -10,12 +10,20 @@ pub const MARK: &str = "parachute-marks";
 
 fn hyprctl(args: &[&str]) -> Option<String> {
     std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE")?;
-    let out = Command::new("hyprctl").args(args).stdin(Stdio::null()).output().ok()?;
-    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+    let out = Command::new("hyprctl")
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+        .ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
 fn ok(reply: Option<String>) -> bool {
-    reply.is_some_and(|r| !r.to_lowercase().contains("error") && !r.contains("unknown") && !r.contains("invalid"))
+    reply.is_some_and(|r| {
+        !r.to_lowercase().contains("error") && !r.contains("unknown") && !r.contains("invalid")
+    })
 }
 
 /// Run a Lua statement (Hyprland with a Lua config).
@@ -26,23 +34,31 @@ fn eval(lua: &str) -> bool {
 /// The Lua statements for our layer rules.
 pub fn layer_rules_lua() -> [String; 2] {
     [
-        format!("hl.layer_rule({{ match = {{ namespace = \"^{PILL}$\" }}, blur = true, ignore_alpha = 0.3 }})"),
-        format!("hl.layer_rule({{ match = {{ namespace = \"^({PILL}|{AURA}|{MARK})$\" }}, no_anim = true, animation = \"none\" }})"),
+        format!(
+            "hl.layer_rule({{ match = {{ namespace = \"^{PILL}$\" }}, blur = true, ignore_alpha = 0.3 }})"
+        ),
+        format!(
+            "hl.layer_rule({{ match = {{ namespace = \"^({PILL}|{AURA}|{MARK})$\" }}, no_anim = true, animation = \"none\" }})"
+        ),
     ]
 }
 
 /// Ask Hyprland to blur behind the pill and to leave our surfaces' animation to us.
 /// Returns true when blur is on.
 pub fn install_layer_rules() -> bool {
-    let blur_on = hyprctl(&["getoption", "decoration:blur:enabled"]).is_none_or(|o| !o.contains("int: 0") && !o.contains("bool: false"));
+    let blur_on = hyprctl(&["getoption", "decoration:blur:enabled"])
+        .is_none_or(|o| !o.contains("int: 0") && !o.contains("bool: false"));
     let lua = layer_rules_lua();
     if eval(&lua[0]) {
         eval(&lua[1]);
         return blur_on;
     }
     // hyprlang syntax.
-    let a = ok(hyprctl(&["keyword", "layerrule", &format!("blur on, match:namespace ^{PILL}$")]))
-        || ok(hyprctl(&["keyword", "layerrule", &format!("blur, {PILL}")]));
+    let a = ok(hyprctl(&[
+        "keyword",
+        "layerrule",
+        &format!("blur on, match:namespace ^{PILL}$"),
+    ])) || ok(hyprctl(&["keyword", "layerrule", &format!("blur, {PILL}")]));
     if a {
         let _ = hyprctl(&["keyword", "layerrule", &format!("ignorealpha 0.3, {PILL}")]);
         for ns in [PILL, AURA, MARK] {
@@ -54,11 +70,14 @@ pub fn install_layer_rules() -> bool {
 
 /// True when the desktop's animations are switched off (reduce motion).
 pub fn animations_off() -> bool {
-    hyprctl(&["getoption", "animations:enabled"]).is_some_and(|o| o.contains("int: 0") || o.contains("bool: false"))
+    hyprctl(&["getoption", "animations:enabled"])
+        .is_some_and(|o| o.contains("int: 0") || o.contains("bool: false"))
 }
 
 fn stop_command() -> String {
-    let exe = std::env::current_exe().ok().and_then(|p| p.to_str().map(str::to_string));
+    let exe = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.to_str().map(str::to_string));
     format!("{} stop --key", exe.unwrap_or_else(|| "parachute".into()))
 }
 
@@ -76,7 +95,11 @@ pub fn unbind_escape() -> bool {
 
 /// The monospace family of the desktop (what `omarchy-font-current` prints).
 pub fn mono_font() -> Option<String> {
-    let out = Command::new("fc-match").args(["monospace", "-f", "%{family}\n"]).stdin(Stdio::null()).output().ok()?;
+    let out = Command::new("fc-match")
+        .args(["monospace", "-f", "%{family}\n"])
+        .stdin(Stdio::null())
+        .output()
+        .ok()?;
     let s = String::from_utf8_lossy(&out.stdout);
     let first = s.lines().next()?.split(',').next()?.trim().to_string();
     (!first.is_empty()).then_some(first)

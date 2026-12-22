@@ -440,7 +440,7 @@ impl Atspi {
     }
 
     /// The node's rectangle in window coordinates, if it has a Component.
-    async fn extents(&self, obj: &ObjRef) -> Option<Rect> {
+    pub(crate) async fn extents(&self, obj: &ObjRef) -> Option<Rect> {
         let p = self.proxy(obj, "org.a11y.atspi.Component").await.ok()?;
         p.call::<_, _, Rect>("GetExtents", &(COORD_WINDOW,)).await.ok()
     }

@@ -16,7 +16,9 @@ use anyhow::{Context, Result, bail};
 use parachute_core::ui_event::{UiEvent, UiReply, socket_path};
 use smithay_client_toolkit::reexports::calloop::generic::Generic;
 use smithay_client_toolkit::reexports::calloop::timer::{TimeoutAction, Timer};
-use smithay_client_toolkit::reexports::calloop::{EventLoop, Interest, LoopHandle, Mode, PostAction, RegistrationToken};
+use smithay_client_toolkit::reexports::calloop::{
+    EventLoop, Interest, LoopHandle, Mode, PostAction, RegistrationToken,
+};
 use smithay_client_toolkit::reexports::calloop_wayland_source::WaylandSource;
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState, Region},
@@ -31,7 +33,10 @@ use smithay_client_toolkit::{
     },
     shell::{
         WaylandSurface,
-        wlr_layer::{Anchor, KeyboardInteractivity, Layer, LayerShell, LayerShellHandler, LayerSurface, LayerSurfaceConfigure},
+        wlr_layer::{
+            Anchor, KeyboardInteractivity, Layer, LayerShell, LayerShellHandler, LayerSurface,
+            LayerSurfaceConfigure,
+        },
     },
     shm::{Shm, ShmHandler, slot::SlotPool},
 };
@@ -177,9 +182,9 @@ impl App {
         if let Ok(region) = Region::new(&self.compositor) {
             surface.set_input_region(Some(region.wl_region()));
         }
-        let layer = self
-            .layer_shell
-            .create_layer_surface(&self.qh, surface, Layer::Overlay, Some(namespace), output);
+        let layer =
+            self.layer_shell
+                .create_layer_surface(&self.qh, surface, Layer::Overlay, Some(namespace), output);
         layer.set_anchor(anchor);
         layer.set_size(size.0, size.1);
         layer.set_margin(margin.0, margin.1, margin.2, margin.3);
@@ -200,8 +205,18 @@ impl App {
     }
 
     /// Attach a new buffer of `bw` x `bh` pixels filled by `fill`, shown at the surface's logical size.
-    fn present(pool: &mut SlotPool, qh: &QueueHandle<App>, s: &mut Surf, bw: u32, bh: u32, now: f64, fill: impl FnOnce(&mut [u8])) {
-        let Ok((buffer, canvas)) = pool.create_buffer(bw as i32, bh as i32, bw as i32 * 4, wl_shm::Format::Argb8888) else {
+    fn present(
+        pool: &mut SlotPool,
+        qh: &QueueHandle<App>,
+        s: &mut Surf,
+        bw: u32,
+        bh: u32,
+        now: f64,
+        fill: impl FnOnce(&mut [u8]),
+    ) {
+        let Ok((buffer, canvas)) =
+            pool.create_buffer(bw as i32, bh as i32, bw as i32 * 4, wl_shm::Format::Argb8888)
+        else {
             return;
         };
         fill(canvas);
@@ -308,10 +323,26 @@ impl App {
             let out = (size.0.max(1) as u32, size.1.max(1) as u32);
             for edge in EDGES {
                 let (anchor, size, margin) = match edge {
-                    Edge::Top => (Anchor::TOP | Anchor::LEFT | Anchor::RIGHT, (0, STRIP), (0, 0, 0, 0)),
-                    Edge::Bottom => (Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT, (0, STRIP), (0, 0, 0, 0)),
-                    Edge::Left => (Anchor::LEFT | Anchor::TOP | Anchor::BOTTOM, (STRIP, 0), (STRIP as i32, 0, STRIP as i32, 0)),
-                    Edge::Right => (Anchor::RIGHT | Anchor::TOP | Anchor::BOTTOM, (STRIP, 0), (STRIP as i32, 0, STRIP as i32, 0)),
+                    Edge::Top => (
+                        Anchor::TOP | Anchor::LEFT | Anchor::RIGHT,
+                        (0, STRIP),
+                        (0, 0, 0, 0),
+                    ),
+                    Edge::Bottom => (
+                        Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT,
+                        (0, STRIP),
+                        (0, 0, 0, 0),
+                    ),
+                    Edge::Left => (
+                        Anchor::LEFT | Anchor::TOP | Anchor::BOTTOM,
+                        (STRIP, 0),
+                        (STRIP as i32, 0, STRIP as i32, 0),
+                    ),
+                    Edge::Right => (
+                        Anchor::RIGHT | Anchor::TOP | Anchor::BOTTOM,
+                        (STRIP, 0),
+                        (STRIP as i32, 0, STRIP as i32, 0),
+                    ),
                 };
                 let mut surf = self.surface(hypr::AURA, Some(&output), anchor, size, margin, -1, 1.0);
                 let (_, _, w, h) = edge.rect(out.0, out.1);
@@ -328,7 +359,12 @@ impl App {
             return;
         }
         if let (Some(pill), Ok(region)) = (&self.pill, Region::new(&self.compositor)) {
-            region.add(want.x.floor() as i32, want.y.floor() as i32, want.w.ceil() as i32, want.h.ceil() as i32);
+            region.add(
+                want.x.floor() as i32,
+                want.y.floor() as i32,
+                want.w.ceil() as i32,
+                want.h.ceil() as i32,
+            );
             pill.layer.wl_surface().set_input_region(Some(region.wl_region()));
             self.region = Some(want);
             self.dirty = true;
@@ -356,7 +392,12 @@ impl App {
             }
         }
         if self.scene.model.phase == Phase::Listening {
-            self.scene.model.apply(&UiEvent::Level { level: demo::voice(now) }, now);
+            self.scene.model.apply(
+                &UiEvent::Level {
+                    level: demo::voice(now),
+                },
+                now,
+            );
         }
     }
 
@@ -413,14 +454,23 @@ impl App {
             && pill.ready(now)
             && (self.dirty || next.is_some_and(|_| now >= pill.due))
         {
-            let (bw, bh) = ((SURFACE_W as f64 * scale).round() as u32, (SURFACE_H as f64 * scale).round() as u32);
-            if self.px.as_ref().is_none_or(|p| p.width() != bw || p.height() != bh) {
+            let (bw, bh) = (
+                (SURFACE_W as f64 * scale).round() as u32,
+                (SURFACE_H as f64 * scale).round() as u32,
+            );
+            if self
+                .px
+                .as_ref()
+                .is_none_or(|p| p.width() != bw || p.height() != bh)
+            {
                 self.px = Pixmap::new(bw, bh);
             }
             if let Some(px) = &mut self.px {
                 self.scene.paint(px, now, scale as f32);
                 let opacity = self.scene.anim.presence;
-                Self::present(&mut self.pool, &self.qh, pill, bw, bh, now, |canvas| to_argb(px.data(), canvas, opacity));
+                Self::present(&mut self.pool, &self.qh, pill, bw, bh, now, |canvas| {
+                    to_argb(px.data(), canvas, opacity)
+                });
                 self.dirty = false;
                 pill.due = now + f64::from(next.unwrap_or(0.0)) * 0.9;
             }
@@ -434,7 +484,10 @@ impl App {
 
         // The aura.
         let theme = self.scene.theme(now);
-        if self.aura.step(self.scene.model.aura(), self.stopped_by_user, &theme, now) {
+        if self
+            .aura
+            .step(self.scene.model.aura(), self.stopped_by_user, &theme, now)
+        {
             self.ensure_auras();
             let frame = self.aura.frame(&theme, now);
             for a in &mut self.auras {
@@ -459,13 +512,29 @@ impl App {
                 continue;
             }
             let s = m.surf.scale as f32;
-            let (bw, bh) = ((m.surf.w as f32 * s).round() as u32, (m.surf.h as f32 * s).round() as u32);
-            if self.mark_px.as_ref().is_none_or(|p| p.width() != bw || p.height() != bh) {
+            let (bw, bh) = (
+                (m.surf.w as f32 * s).round() as u32,
+                (m.surf.h as f32 * s).round() as u32,
+            );
+            if self
+                .mark_px
+                .as_ref()
+                .is_none_or(|p| p.width() != bw || p.height() != bh)
+            {
                 self.mark_px = Pixmap::new(bw.max(1), bh.max(1));
             }
             if let Some(px) = &mut self.mark_px {
-                m.mark.paint(px, s, m.out, (now - m.mark.born) as f32, &theme, &mut self.scene.fonts);
-                Self::present(&mut self.pool, &self.qh, &mut m.surf, bw, bh, now, |canvas| to_argb(px.data(), canvas, 1.0));
+                m.mark.paint(
+                    px,
+                    s,
+                    m.out,
+                    (now - m.mark.born) as f32,
+                    &theme,
+                    &mut self.scene.fonts,
+                );
+                Self::present(&mut self.pool, &self.qh, &mut m.surf, bw, bh, now, |canvas| {
+                    to_argb(px.data(), canvas, 1.0)
+                });
             }
         }
         if !self.marks.is_empty() {
@@ -487,7 +556,9 @@ impl App {
         let wait = self.tick();
         self.timer = self
             .handle
-            .insert_source(Timer::from_duration(wait), |_, _, app: &mut App| TimeoutAction::ToDuration(app.tick()))
+            .insert_source(Timer::from_duration(wait), |_, _, app: &mut App| {
+                TimeoutAction::ToDuration(app.tick())
+            })
             .ok();
     }
 
@@ -547,7 +618,11 @@ impl App {
         if closed {
             self.clients.remove(&id);
             // An agent that vanished in the middle of work leaves nobody to finish the story.
-            if self.clients.is_empty() && self.scene.model.in_charge() && self.child.is_none() && self.demo.is_none() {
+            if self.clients.is_empty()
+                && self.scene.model.in_charge()
+                && self.child.is_none()
+                && self.demo.is_none()
+            {
                 self.event(&UiEvent::Done {
                     ok: false,
                     summary: "The task ended without a result.".into(),
@@ -556,12 +631,22 @@ impl App {
             }
         }
         self.wake();
-        if closed { PostAction::Remove } else { PostAction::Continue }
+        if closed {
+            PostAction::Remove
+        } else {
+            PostAction::Continue
+        }
     }
 }
 
 impl CompositorHandler for App {
-    fn scale_factor_changed(&mut self, _: &Connection, _: &QueueHandle<Self>, s: &wl_surface::WlSurface, factor: i32) {
+    fn scale_factor_changed(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        s: &wl_surface::WlSurface,
+        factor: i32,
+    ) {
         if self.fractional.is_none()
             && let Some(surf) = self.surf_mut(s)
         {
@@ -570,14 +655,35 @@ impl CompositorHandler for App {
             self.dirty = true;
         }
     }
-    fn transform_changed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: wl_output::Transform) {}
+    fn transform_changed(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_surface::WlSurface,
+        _: wl_output::Transform,
+    ) {
+    }
     fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, s: &wl_surface::WlSurface, _: u32) {
         if let Some(surf) = self.surf_mut(s) {
             surf.frame_pending = None;
         }
     }
-    fn surface_enter(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: &wl_output::WlOutput) {}
-    fn surface_leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: &wl_output::WlOutput) {}
+    fn surface_enter(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_surface::WlSurface,
+        _: &wl_output::WlOutput,
+    ) {
+    }
+    fn surface_leave(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_surface::WlSurface,
+        _: &wl_output::WlOutput,
+    ) {
+    }
 }
 
 impl OutputHandler for App {
@@ -602,7 +708,14 @@ impl LayerShellHandler for App {
         self.auras.retain(|a| !a.surf.is(&s));
         self.marks.retain(|m| !m.surf.is(&s));
     }
-    fn configure(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface, c: LayerSurfaceConfigure, _: u32) {
+    fn configure(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        layer: &LayerSurface,
+        c: LayerSurfaceConfigure,
+        _: u32,
+    ) {
         let s = layer.wl_surface().clone();
         if let Some(surf) = self.surf_mut(&s) {
             surf.configured = true;
@@ -623,12 +736,24 @@ impl SeatHandler for App {
         &mut self.seats
     }
     fn new_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
-    fn new_capability(&mut self, _: &Connection, qh: &QueueHandle<Self>, seat: wl_seat::WlSeat, cap: Capability) {
+    fn new_capability(
+        &mut self,
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+        seat: wl_seat::WlSeat,
+        cap: Capability,
+    ) {
         if cap == Capability::Pointer && self.pointer.is_none() {
             self.pointer = self.seats.get_pointer(qh, &seat).ok();
         }
     }
-    fn remove_capability(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat, cap: Capability) {
+    fn remove_capability(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: wl_seat::WlSeat,
+        cap: Capability,
+    ) {
         if cap == Capability::Pointer
             && let Some(p) = self.pointer.take()
         {
@@ -639,7 +764,13 @@ impl SeatHandler for App {
 }
 
 impl PointerHandler for App {
-    fn pointer_frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_pointer::WlPointer, events: &[PointerEvent]) {
+    fn pointer_frame(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_pointer::WlPointer,
+        events: &[PointerEvent],
+    ) {
         const LEFT: u32 = 0x110;
         let now = self.now();
         for e in events {
@@ -726,7 +857,8 @@ delegate_registry!(App);
 
 /// Bind the UI socket, or fail when another overlay already listens there.
 fn bind_socket() -> Result<(UnixListener, PathBuf)> {
-    let path = socket_path().context("no place for the UI socket: neither XDG_RUNTIME_DIR nor HOME is set")?;
+    let path =
+        socket_path().context("no place for the UI socket: neither XDG_RUNTIME_DIR nor HOME is set")?;
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).ok();
     }
@@ -777,7 +909,8 @@ pub fn run(opts: Options) -> Result<()> {
     let mut theme = theme::load();
     theme.font = hypr::mono_font();
     let mut scene = Scene::new(theme, blur);
-    let reduce = hypr::animations_off() || std::env::var("PARACHUTE_REDUCE_MOTION").is_ok_and(|v| v.trim() == "1");
+    let reduce =
+        hypr::animations_off() || std::env::var("PARACHUTE_REDUCE_MOTION").is_ok_and(|v| v.trim() == "1");
     scene.anim.reduce_motion = reduce;
 
     // Binding and unbinding Escape runs hyprctl; keep that off the frame loop, in order.
@@ -844,35 +977,48 @@ pub fn run(opts: Options) -> Result<()> {
     };
 
     handle
-        .insert_source(Generic::new(listener, Interest::READ, Mode::Level), |_, listener, app: &mut App| {
-            while let Ok((stream, _)) = listener.accept() {
-                if stream.set_nonblocking(true).is_err() {
-                    continue;
+        .insert_source(
+            Generic::new(listener, Interest::READ, Mode::Level),
+            |_, listener, app: &mut App| {
+                while let Ok((stream, _)) = listener.accept() {
+                    if stream.set_nonblocking(true).is_err() {
+                        continue;
+                    }
+                    let Ok(reader) = stream.try_clone() else { continue };
+                    let id = app.next_client;
+                    app.next_client += 1;
+                    app.clients.insert(
+                        id,
+                        Client {
+                            stream,
+                            buf: Vec::new(),
+                        },
+                    );
+                    let added = app.handle.insert_source(
+                        Generic::new(reader, Interest::READ, Mode::Level),
+                        move |_, _, app: &mut App| Ok(app.read_client(id)),
+                    );
+                    if added.is_err() {
+                        app.clients.remove(&id);
+                    }
                 }
-                let Ok(reader) = stream.try_clone() else { continue };
-                let id = app.next_client;
-                app.next_client += 1;
-                app.clients.insert(id, Client { stream, buf: Vec::new() });
-                let added = app
-                    .handle
-                    .insert_source(Generic::new(reader, Interest::READ, Mode::Level), move |_, _, app: &mut App| Ok(app.read_client(id)));
-                if added.is_err() {
-                    app.clients.remove(&id);
-                }
-            }
-            Ok(PostAction::Continue)
-        })
+                Ok(PostAction::Continue)
+            },
+        )
         .map_err(|e| anyhow::anyhow!("cannot watch the UI socket: {e}"))?;
 
     if let Some(fd) = theme_watch() {
-        let _ = handle.insert_source(Generic::new(fd, Interest::READ, Mode::Level), |_, fd, app: &mut App| {
-            let mut buf = [0u8; 4096];
-            while rustix::io::read(&*fd, &mut buf).is_ok_and(|n| n > 0) {}
-            // Omarchy rewrites many files on a switch; read once it has settled.
-            app.theme_reload_at = Some(app.now() + 0.3);
-            app.wake();
-            Ok(PostAction::Continue)
-        });
+        let _ = handle.insert_source(
+            Generic::new(fd, Interest::READ, Mode::Level),
+            |_, fd, app: &mut App| {
+                let mut buf = [0u8; 4096];
+                while rustix::io::read(&*fd, &mut buf).is_ok_and(|n| n > 0) {}
+                // Omarchy rewrites many files on a switch; read once it has settled.
+                app.theme_reload_at = Some(app.now() + 0.3);
+                app.wake();
+                Ok(PostAction::Continue)
+            },
+        );
     }
 
     if opts.assistant.is_some() || opts.open {
@@ -887,7 +1033,10 @@ pub fn run(opts: Options) -> Result<()> {
         hypr::unbind_escape();
     }
     if let Some(mut child) = app.child.take() {
-        let _ = rustix::process::kill_process(rustix::process::Pid::from_child(&child), rustix::process::Signal::TERM);
+        let _ = rustix::process::kill_process(
+            rustix::process::Pid::from_child(&child),
+            rustix::process::Signal::TERM,
+        );
         let _ = child.wait();
     }
     std::fs::remove_file(&app.socket).ok();

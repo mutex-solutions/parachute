@@ -104,14 +104,22 @@ fn default_timeout() -> u32 {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum UiReply {
-    ApprovalReply { id: u64, allow: bool },
-    PlanReply { id: u64, ok: bool },
+    ApprovalReply {
+        id: u64,
+        allow: bool,
+    },
+    PlanReply {
+        id: u64,
+        ok: bool,
+    },
     /// The user pressed Stop (or Esc): end the current work.
     Stop,
     /// The surface is closing; a persistent session should end.
     Dismissed,
     /// Answer to [`UiEvent::Ping`]: the phase shown, e.g. `"working"`.
-    Status { phase: String },
+    Status {
+        phase: String,
+    },
     #[serde(other)]
     Unknown,
 }
@@ -201,20 +209,45 @@ mod tests {
             UiEvent::Open,
             UiEvent::Listening,
             UiEvent::Level { level: 0.5 },
-            UiEvent::Heard { text: "open files".into() },
-            UiEvent::PlanCheck { id: 1, tldr: "I will open Files.".into(), timeout_ms: 9000 },
+            UiEvent::Heard {
+                text: "open files".into(),
+            },
+            UiEvent::PlanCheck {
+                id: 1,
+                tldr: "I will open Files.".into(),
+                timeout_ms: 9000,
+            },
             UiEvent::Working { task: "t".into() },
-            UiEvent::Step { index: 2, title: "open Files".into() },
-            UiEvent::Action { label: "click Documents".into(), kind: ActionKind::Click, rect: Some([1, 2, 3, 4]) },
+            UiEvent::Step {
+                index: 2,
+                title: "open Files".into(),
+            },
+            UiEvent::Action {
+                label: "click Documents".into(),
+                kind: ActionKind::Click,
+                rect: Some([1, 2, 3, 4]),
+            },
             UiEvent::Checking,
-            UiEvent::Approval { id: 3, what: "click Send".into(), timeout_ms: 20_000 },
-            UiEvent::Done { ok: true, summary: "done".into(), ms: 12 },
-            UiEvent::Error { message: "no mic".into() },
+            UiEvent::Approval {
+                id: 3,
+                what: "click Send".into(),
+                timeout_ms: 20_000,
+            },
+            UiEvent::Done {
+                ok: true,
+                summary: "done".into(),
+                ms: 12,
+            },
+            UiEvent::Error {
+                message: "no mic".into(),
+            },
             UiEvent::Stopped,
             UiEvent::Idle,
             UiEvent::Dismiss,
             UiEvent::StopRequest { from_key: true },
-            UiEvent::AgentKey { chord: "Escape".into() },
+            UiEvent::AgentKey {
+                chord: "Escape".into(),
+            },
             UiEvent::Ping,
         ];
         for e in all {
@@ -226,12 +259,22 @@ mod tests {
 
     #[test]
     fn unknown_types_and_missing_fields_are_tolerated() {
-        assert_eq!(UiEvent::parse(r#"{"type":"hologram","x":1}"#), Some(UiEvent::Unknown));
+        assert_eq!(
+            UiEvent::parse(r#"{"type":"hologram","x":1}"#),
+            Some(UiEvent::Unknown)
+        );
         assert_eq!(
             UiEvent::parse(r#"{"type":"approval","id":1,"what":"x"}"#),
-            Some(UiEvent::Approval { id: 1, what: "x".into(), timeout_ms: 20_000 })
+            Some(UiEvent::Approval {
+                id: 1,
+                what: "x".into(),
+                timeout_ms: 20_000
+            })
         );
-        assert_eq!(UiEvent::parse(r#"{"type":"stop_request"}"#), Some(UiEvent::StopRequest { from_key: false }));
+        assert_eq!(
+            UiEvent::parse(r#"{"type":"stop_request"}"#),
+            Some(UiEvent::StopRequest { from_key: false })
+        );
         assert_eq!(UiEvent::parse("not json"), None);
         assert_eq!(UiEvent::parse("  "), None);
         assert_eq!(UiReply::parse(r#"{"type":"later"}"#), Some(UiReply::Unknown));
@@ -244,7 +287,9 @@ mod tests {
             UiReply::PlanReply { id: 5, ok: false },
             UiReply::Stop,
             UiReply::Dismissed,
-            UiReply::Status { phase: "working".into() },
+            UiReply::Status {
+                phase: "working".into(),
+            },
         ] {
             assert_eq!(UiReply::parse(&r.to_line()), Some(r));
         }
@@ -253,15 +298,29 @@ mod tests {
     #[test]
     fn progress_lines_become_events() {
         assert_eq!(
-            UiEvent::from_progress("segment 2: open Files and go to Documents (1830 ms model, first text at 400 ms)"),
-            Some(UiEvent::Step { index: 2, title: "open Files and go to Documents".into() })
+            UiEvent::from_progress(
+                "segment 2: open Files and go to Documents (1830 ms model, first text at 400 ms)"
+            ),
+            Some(UiEvent::Step {
+                index: 2,
+                title: "open Files and go to Documents".into()
+            })
         );
         assert_eq!(
             UiEvent::from_progress("segment 1: click (the) button (12 ms model)"),
-            Some(UiEvent::Step { index: 1, title: "click (the) button".into() })
+            Some(UiEvent::Step {
+                index: 1,
+                title: "click (the) button".into()
+            })
         );
-        assert_eq!(UiEvent::from_progress("model says done: yes (10 ms model)"), Some(UiEvent::Checking));
-        assert_eq!(UiEvent::from_progress("stopped by the user"), Some(UiEvent::Stopped));
+        assert_eq!(
+            UiEvent::from_progress("model says done: yes (10 ms model)"),
+            Some(UiEvent::Checking)
+        );
+        assert_eq!(
+            UiEvent::from_progress("stopped by the user"),
+            Some(UiEvent::Stopped)
+        );
         assert_eq!(UiEvent::from_progress("  click \"Documents\" ok"), None);
     }
 

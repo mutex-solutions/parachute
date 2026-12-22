@@ -55,7 +55,15 @@ impl Mark {
     }
 
     /// Draw the mark at age `t` seconds into a pixmap that covers `surface()`.
-    pub fn paint(&self, px: &mut Pixmap, scale: f32, out: (i32, i32), t: f32, theme: &Theme, fonts: &mut Fonts) {
+    pub fn paint(
+        &self,
+        px: &mut Pixmap,
+        scale: f32,
+        out: (i32, i32),
+        t: f32,
+        theme: &Theme,
+        fonts: &mut Fonts,
+    ) {
         px.fill(Color::TRANSPARENT);
         let (sx, sy, _, _) = self.surface(out);
         let [x, y, w, h] = self.rect;
@@ -80,22 +88,59 @@ impl Mark {
             let (ox, oy) = ((x - sx) as f32 - 4.0 - grow, (y - sy) as f32 - 4.0 - grow);
             let (ow, oh) = (w as f32 + 8.0 + 2.0 * grow, h as f32 + 8.0 + 2.0 * grow);
             for (extra, a) in [(6.0, 0.10), (3.0, 0.22)] {
-                if let Some(p) = rounded((ox - extra / 2.0) * s, (oy - extra / 2.0) * s, (ow + extra) * s, (oh + extra) * s, (8.0 + extra / 2.0) * s) {
-                    px.stroke_path(&p, &color(accent, a * life), &stroke(extra * s), Transform::identity(), None);
+                if let Some(p) = rounded(
+                    (ox - extra / 2.0) * s,
+                    (oy - extra / 2.0) * s,
+                    (ow + extra) * s,
+                    (oh + extra) * s,
+                    (8.0 + extra / 2.0) * s,
+                ) {
+                    px.stroke_path(
+                        &p,
+                        &color(accent, a * life),
+                        &stroke(extra * s),
+                        Transform::identity(),
+                        None,
+                    );
                 }
             }
             if let Some(p) = rounded(ox * s, oy * s, ow * s, oh * s, 8.0 * s) {
-                px.stroke_path(&p, &color(accent, life), &stroke(2.0 * s), Transform::identity(), None);
+                px.stroke_path(
+                    &p,
+                    &color(accent, life),
+                    &stroke(2.0 * s),
+                    Transform::identity(),
+                    None,
+                );
             }
             // Caption chip above the target (below when there is no room).
             let m = fonts.mask(self.caption(), 11.5 * s, true, None, 1);
             let (cw, ch) = (m.w as f32 + 14.0 * s, 20.0 * s);
             let above = oy * s - ch - 4.0 * s;
-            let chip_y = if above >= 0.0 { above } else { (oy + oh) * s + 4.0 * s };
+            let chip_y = if above >= 0.0 {
+                above
+            } else {
+                (oy + oh) * s + 4.0 * s
+            };
             if let Some(p) = rounded(ox * s, chip_y, cw, ch, ch / 2.0) {
-                px.fill_path(&p, &color(accent, life), tiny_skia::FillRule::Winding, Transform::identity(), None);
+                px.fill_path(
+                    &p,
+                    &color(accent, life),
+                    tiny_skia::FillRule::Winding,
+                    Transform::identity(),
+                    None,
+                );
             }
-            blit(px, &m, ox * s + 7.0 * s, chip_y + (ch - m.h as f32) / 2.0, theme.surface, life, f32::MAX, 0.0);
+            blit(
+                px,
+                &m,
+                ox * s + 7.0 * s,
+                chip_y + (ch - m.h as f32) / 2.0,
+                theme.surface,
+                life,
+                f32::MAX,
+                0.0,
+            );
         }
         // The landing ring: two ripples from the centre.
         for (delay, a) in [(0.0, 0.9), (0.14, 0.5)] {
@@ -105,12 +150,30 @@ impl Mark {
             }
             let r = (5.0 + 21.0 * ease_out_cubic(k)) * s;
             if let Some(p) = PathBuilder::from_circle(cx, cy, r) {
-                px.stroke_path(&p, &color(theme.on_surface, a * (1.0 - k) * life), &stroke(2.0 * s), Transform::identity(), None);
-                px.stroke_path(&p, &color(accent, a * (1.0 - k) * life), &stroke(1.2 * s), Transform::identity(), None);
+                px.stroke_path(
+                    &p,
+                    &color(theme.on_surface, a * (1.0 - k) * life),
+                    &stroke(2.0 * s),
+                    Transform::identity(),
+                    None,
+                );
+                px.stroke_path(
+                    &p,
+                    &color(accent, a * (1.0 - k) * life),
+                    &stroke(1.2 * s),
+                    Transform::identity(),
+                    None,
+                );
             }
         }
         if let Some(p) = PathBuilder::from_circle(cx, cy, 3.2 * s) {
-            px.fill_path(&p, &color(accent, life), tiny_skia::FillRule::Winding, Transform::identity(), None);
+            px.fill_path(
+                &p,
+                &color(accent, life),
+                tiny_skia::FillRule::Winding,
+                Transform::identity(),
+                None,
+            );
         }
     }
 }

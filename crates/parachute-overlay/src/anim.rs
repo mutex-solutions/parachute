@@ -105,7 +105,11 @@ impl Anim {
     /// Advance to `now`. Returns the delay until the next frame is worth drawing,
     /// or `None` when nothing moves.
     pub fn step(&mut self, m: &Model, theme: &Theme, now: f64) -> Option<f32> {
-        let dt = if self.started { (now - self.last).clamp(0.0, 0.1) as f32 } else { 0.0 };
+        let dt = if self.started {
+            (now - self.last).clamp(0.0, 0.1) as f32
+        } else {
+            0.0
+        };
         self.last = now;
         if m.phase != self.phase {
             self.phase = m.phase;
@@ -188,7 +192,7 @@ impl Anim {
             self.prev = None;
         }
         let swapping = now - self.swap_at < 0.24;
-        let fading = (self.presence > 0.0 && self.presence < 1.0) || (!shown && self.presence > 0.0);
+        let fading = self.presence > 0.0 && (self.presence < 1.0 || !shown);
         let shaking = m.phase == Phase::Error && since < 0.4;
         if self.presence <= 0.0 && !shown {
             return None;
@@ -197,7 +201,11 @@ impl Anim {
             return Some(0.0);
         }
         if self.reduce_motion {
-            return if m.phase == Phase::Listening { Some(1.0 / 30.0) } else { None };
+            return if m.phase == Phase::Listening {
+                Some(1.0 / 30.0)
+            } else {
+                None
+            };
         }
         match m.phase {
             Phase::Listening | Phase::Heard | Phase::Working | Phase::Opening => Some(1.0 / 60.0),
@@ -217,7 +225,11 @@ impl Anim {
         } else {
             0.0
         };
-        let mut d = Drawn::centred(self.w.value.max(crate::layout::H), self.h.value.max(crate::layout::H), self.dy.value);
+        let mut d = Drawn::centred(
+            self.w.value.max(crate::layout::H),
+            self.h.value.max(crate::layout::H),
+            self.dy.value,
+        );
         d.x += shake;
         d
     }
@@ -307,7 +319,12 @@ mod tests {
         m.apply(&UiEvent::Level { level: 1.0 }, 1.0);
         run(&m, &mut a, 1.0, 1.0);
         let loud = a.params(&Theme::dusk(false));
-        assert!(loud.intensity > quiet.intensity + 0.4, "{} {}", loud.intensity, quiet.intensity);
+        assert!(
+            loud.intensity > quiet.intensity + 0.4,
+            "{} {}",
+            loud.intensity,
+            quiet.intensity
+        );
         assert!(loud.reach > quiet.reach + 0.5);
         assert!(a.l > 0.95);
     }

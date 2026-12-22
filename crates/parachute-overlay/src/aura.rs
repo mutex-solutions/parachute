@@ -43,8 +43,14 @@ impl Edge {
     pub fn cells(self, w: u32, h: u32) -> (u32, u32) {
         let (_, _, rw, rh) = self.rect(w, h);
         match self {
-            Self::Top | Self::Bottom => ((rw as f32 / ALONG).ceil() as u32, (rh as f32 / ACROSS).ceil() as u32),
-            Self::Left | Self::Right => ((rw as f32 / ACROSS).ceil() as u32, (rh as f32 / ALONG).ceil() as u32),
+            Self::Top | Self::Bottom => (
+                (rw as f32 / ALONG).ceil() as u32,
+                (rh as f32 / ACROSS).ceil() as u32,
+            ),
+            Self::Left | Self::Right => (
+                (rw as f32 / ACROSS).ceil() as u32,
+                (rh as f32 / ALONG).ceil() as u32,
+            ),
         }
     }
 }
@@ -111,7 +117,11 @@ impl AuraAnim {
             self.fade_from = self.fade;
             self.fast_out = stopped;
             if on && self.fade <= 0.0 {
-                self.pal = if want == Aura::Hold { theme.status_smoke(theme.warn) } else { theme.smoke };
+                self.pal = if want == Aura::Hold {
+                    theme.status_smoke(theme.warn)
+                } else {
+                    theme.smoke
+                };
                 self.hold = if want == Aura::Hold { 1.0 } else { 0.0 };
             }
         }
@@ -128,7 +138,11 @@ impl AuraAnim {
             let k = 1.0 - (-dt / 0.13).exp();
             let target = if want == Aura::Hold { 1.0 } else { 0.0 };
             self.hold += (target - self.hold) * k;
-            let pal = if want == Aura::Hold { theme.status_smoke(theme.warn) } else { theme.smoke };
+            let pal = if want == Aura::Hold {
+                theme.status_smoke(theme.warn)
+            } else {
+                theme.smoke
+            };
             for i in 0..4 {
                 self.pal[i] = mix(self.pal[i], pal[i], k);
             }
@@ -151,7 +165,11 @@ impl AuraAnim {
             base + amp * (std::f32::consts::TAU * self.breath_ph).sin()
         };
         // On the way out the glow swells once (the exhale) before it fades.
-        let exhale = if !on && !self.fast_out && t < 0.18 { (t / 0.18 * std::f32::consts::PI).sin() } else { 0.0 };
+        let exhale = if !on && !self.fast_out && t < 0.18 {
+            (t / 0.18 * std::f32::consts::PI).sin()
+        } else {
+            0.0
+        };
         let a_aura = if self.reduce_motion {
             0.8
         } else if theme.light {
@@ -163,7 +181,11 @@ impl AuraAnim {
             ph: self.ph,
             lap: self.lap,
             gain: breath * self.fade * a_aura * (1.0 + 0.15 * exhale),
-            reveal: if on && !self.reduce_motion { 1.18 * ease_out_cubic(t / 0.7) } else { 2.0 },
+            reveal: if on && !self.reduce_motion {
+                1.18 * ease_out_cubic(t / 0.7)
+            } else {
+                2.0
+            },
             reach: REACH * (1.0 + 0.35 * exhale),
             pal: self.pal,
         }
@@ -185,7 +207,9 @@ pub fn glow_at(x: f32, y: f32, w: f32, h: f32, f: &AuraFrame) -> (Rgb, f32) {
     let n1 = fbm(rx * 1.6 + 0.13 * f.ph, ry * 1.6 - 0.09 * f.ph, 2);
     let n2 = snoise(x * 0.011 + 0.07 * f.ph, y * 0.011 - 0.05 * f.ph);
     let reach = f.reach * (0.55 + 0.45 * (0.5 + 0.5 * n1));
-    let mut i = 0.90 * (-d_in / 2.0).exp() + 0.60 * (-d_in / (0.26 * reach)).exp() + 0.30 * (-d_in / (0.62 * reach)).exp();
+    let mut i = 0.90 * (-d_in / 2.0).exp()
+        + 0.60 * (-d_in / (0.26 * reach)).exp()
+        + 0.30 * (-d_in / (0.62 * reach)).exp();
     i *= smoothstep(f.reach * 1.6, f.reach * 0.6, d_in);
     // The sweep from the pill (top centre) both ways round to the bottom centre.
     let from_top = (th + std::f32::consts::FRAC_PI_2).rem_euclid(std::f32::consts::TAU);
@@ -221,7 +245,11 @@ mod tests {
     #[test]
     fn strips_tile_the_border_without_overlap() {
         let (w, h) = (1600u32, 1000u32);
-        let area: u32 = EDGES.iter().map(|e| e.rect(w, h)).map(|(_, _, rw, rh)| rw * rh).sum();
+        let area: u32 = EDGES
+            .iter()
+            .map(|e| e.rect(w, h))
+            .map(|(_, _, rw, rh)| rw * rh)
+            .sum();
         assert_eq!(area, w * h - (w - 2 * STRIP) * (h - 2 * STRIP));
         assert_eq!(Edge::Left.rect(w, h), (0, 48, 48, 904));
         assert_eq!(Edge::Bottom.rect(w, h), (0, 952, 1600, 48));
@@ -263,7 +291,10 @@ mod tests {
         a.step(Aura::Work, false, &theme, 1.0);
         assert_eq!(a.fade, 1.0);
         // Early in the reveal the bottom of the screen is still dark.
-        let early = AuraFrame { reveal: 0.3, ..a.frame(&theme, 1.0) };
+        let early = AuraFrame {
+            reveal: 0.3,
+            ..a.frame(&theme, 1.0)
+        };
         assert_eq!(glow_at(800.0, 999.0, 1600.0, 1000.0, &early).1, 0.0);
         assert!(glow_at(800.0, 1.0, 1600.0, 1000.0, &early).1 > 0.3);
         assert!(a.step(Aura::Off, false, &theme, 1.1));
@@ -296,6 +327,9 @@ mod tests {
         let mut buf = vec![0u8; (cols * rows * 4) as usize];
         render_strip(&mut buf, Edge::Top, 1600, 1000, &f);
         assert!(buf.chunks_exact(4).any(|p| p[3] > 100));
-        assert!(buf.chunks_exact(4).all(|p| p[0] <= p[3] && p[1] <= p[3] && p[2] <= p[3]));
+        assert!(
+            buf.chunks_exact(4)
+                .all(|p| p[0] <= p[3] && p[1] <= p[3] && p[2] <= p[3])
+        );
     }
 }

@@ -59,7 +59,9 @@ impl Fonts {
                 .fs
                 .db()
                 .faces()
-                .filter(|f| f.style == cosmic_text::Style::Normal && f.families.iter().any(|(n, _)| n == name))
+                .filter(|f| {
+                    f.style == cosmic_text::Style::Normal && f.families.iter().any(|(n, _)| n == name)
+                })
                 .map(|f| f.weight.0)
                 .collect(),
             None => Vec::new(),
@@ -78,7 +80,14 @@ impl Fonts {
 
     /// Rasterise `text` at `size` physical pixels. With `wrap`, lines break at that width
     /// (physical pixels) and at most `max_lines` are kept.
-    pub fn mask(&mut self, text: &str, size: f32, bold: bool, wrap: Option<f32>, max_lines: usize) -> Rc<TextMask> {
+    pub fn mask(
+        &mut self,
+        text: &str,
+        size: f32,
+        bold: bool,
+        wrap: Option<f32>,
+        max_lines: usize,
+    ) -> Rc<TextMask> {
         let key = Key {
             text: text.to_string(),
             size: (size * 64.0) as u32,
@@ -94,13 +103,22 @@ impl Fonts {
         }
         let line = line_height(size);
         let mut buf = Buffer::new(&mut self.fs, Metrics::new(size, line));
-        buf.set_wrap(&mut self.fs, if wrap.is_some() { Wrap::WordOrGlyph } else { Wrap::None });
+        buf.set_wrap(
+            &mut self.fs,
+            if wrap.is_some() {
+                Wrap::WordOrGlyph
+            } else {
+                Wrap::None
+            },
+        );
         buf.set_size(&mut self.fs, wrap, None);
         let family = match &self.family {
             Some(f) => Family::Name(f),
             None => Family::SansSerif,
         };
-        let attrs = Attrs::new().family(family).weight(if bold { self.bold } else { self.normal });
+        let attrs = Attrs::new()
+            .family(family)
+            .weight(if bold { self.bold } else { self.normal });
         buf.set_text(&mut self.fs, text, attrs, Shaping::Advanced);
         buf.shape_until_scroll(&mut self.fs, false);
         let (mut w, mut lines) = (0.0f32, 0usize);
@@ -112,20 +130,25 @@ impl Fonts {
         }
         let (w, h) = (w.ceil() as u32 + 1, (lines.max(1) as f32 * line) as u32);
         let mut alpha = vec![0u8; (w * h) as usize];
-        buf.draw(&mut self.fs, &mut self.swash, Color::rgba(255, 255, 255, 255), |x, y, gw, gh, c| {
-            let a = c.a();
-            if a == 0 {
-                return;
-            }
-            for yy in y..y + gh as i32 {
-                for xx in x..x + gw as i32 {
-                    if xx >= 0 && yy >= 0 && (xx as u32) < w && (yy as u32) < h {
-                        let i = (yy as u32 * w + xx as u32) as usize;
-                        alpha[i] = alpha[i].max(a);
+        buf.draw(
+            &mut self.fs,
+            &mut self.swash,
+            Color::rgba(255, 255, 255, 255),
+            |x, y, gw, gh, c| {
+                let a = c.a();
+                if a == 0 {
+                    return;
+                }
+                for yy in y..y + gh as i32 {
+                    for xx in x..x + gw as i32 {
+                        if xx >= 0 && yy >= 0 && (xx as u32) < w && (yy as u32) < h {
+                            let i = (yy as u32 * w + xx as u32) as usize;
+                            alpha[i] = alpha[i].max(a);
+                        }
                     }
                 }
-            }
-        });
+            },
+        );
         let mask = Rc::new(TextMask { w, h, alpha });
         self.masks.insert(key, mask.clone());
         mask
@@ -147,6 +170,15 @@ impl Measure for Scaled<'_> {
     }
 
     fn wrapped_height(&mut self, text: &str, size: f32, width: f32, max_lines: usize) -> f32 {
-        self.fonts.mask(text, size * self.scale, false, Some(width * self.scale), max_lines).h as f32 / self.scale
+        self.fonts
+            .mask(
+                text,
+                size * self.scale,
+                false,
+                Some(width * self.scale),
+                max_lines,
+            )
+            .h as f32
+            / self.scale
     }
 }
