@@ -153,16 +153,18 @@ class AndroidHost : Host {
         fun isButton(n: UiNode) = n.clickable || n.checkable || n.editable || n.className?.endsWith("Button") == true ||
             sameWindow.any { it.clickable && it.path.size < n.path.size && under(n, it.path) && (it.bounds.bottom - it.bounds.top) < screenH / 8 && it.children.size <= 2 }
         var words = emptyList<String>()
-        for (depth in t.path.size - 1 downTo 0) {
+        // First plain text only; then also text that can be tapped itself (a timer's label opens its editor).
+        search@ for (strict in listOf(true, false)) for (depth in t.path.size - 1 downTo 0) {
             val root = t.path.subList(0, depth)
             val group = sameWindow.firstOrNull { it.path == root } ?: continue
-            if ((group.bounds.bottom - group.bounds.top) > screenH * 45 / 100) break
+            if ((group.bounds.bottom - group.bounds.top) > screenH * 3 / 4) break
             words = sameWindow.asSequence()
-                .filter { it !== t && under(it, root) && !under(it, t.path) && it.visibleToUser && !isButton(it) }
+                .filter { it !== t && under(it, root) && !under(it, t.path) && it.visibleToUser }
+                .filter { if (strict) !isButton(it) else it.className?.endsWith("Button") != true && !it.checkable && !it.editable && !it.text.isNullOrBlank() }
                 .map { labelOf(it).replace(Regex("\\s+"), " ") }
-                .filter { it.length in 1..60 && !it.equals(want, true) }
-                .distinct().take(3).toList()
-            if (words.isNotEmpty()) break
+                .filter { it.length in 1..60 && !it.equals(want, true) && it.any { c -> c.isLetter() } }
+                .distinct().take(2).toList()
+            if (words.isNotEmpty()) break@search
         }
         Subject(words.firstOrNull().orEmpty(), words.drop(1).joinToString(" · "), t.uncovered ?: t.bounds, app)
     }.getOrNull()

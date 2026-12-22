@@ -79,7 +79,7 @@ internal class PillView(context: Context) : ViewGroup(context) {
     private var palette = Palette(context)
     private val dp = resources.displayMetrics.density
     private val sp = dp * resources.configuration.fontScale
-    private var topInset = 0
+    private var topInset = runCatching { screenTopInset() }.getOrDefault(0)
 
     private val titlePaint = text(15f, MEDIUM)
     private val subPaint = text(13f, REGULAR)
@@ -160,6 +160,16 @@ internal class PillView(context: Context) : ViewGroup(context) {
         invalidate()
     }
 
+    /**
+     * The height of the status bar or the cutout, whichever is larger. Taken from the screen, not from this window:
+     * the window may sit lower (see Overlay.setDrop), where it has no insets, and the value is needed before the
+     * first layout.
+     */
+    private fun screenTopInset(): Int {
+        val screen = (context.getSystemService(Context.WINDOW_SERVICE) as android.view.WindowManager).currentWindowMetrics.windowInsets
+        return maxOf(screen.getInsetsIgnoringVisibility(WindowInsets.Type.statusBars()).top, screen.displayCutout?.safeInsetTop ?: 0)
+    }
+
     fun reloadPalette() {
         palette = Palette(context)
         drift.palette = palette
@@ -173,8 +183,7 @@ internal class PillView(context: Context) : ViewGroup(context) {
         setMeasuredDimension(MeasureSpec.getSize(widthMeasureSpec), MeasureSpec.getSize(heightMeasureSpec))
 
     override fun onApplyWindowInsets(insets: WindowInsets): WindowInsets {
-        val bars = insets.getInsetsIgnoringVisibility(WindowInsets.Type.statusBars()).top
-        setTopInset(maxOf(bars, insets.displayCutout?.safeInsetTop ?: 0))
+        setTopInset(screenTopInset())
         return insets
     }
 
@@ -341,7 +350,8 @@ internal class PillView(context: Context) : ViewGroup(context) {
     private fun build(state: UiState): Scene? {
         val screen = measuredWidthOrStage().toFloat()
         // One width for everything that has Stop in it, so Stop never moves during a task.
-        val busy = min(screen - 40 * dp, 352 * dp)
+        // On a phone the pill reaches to 12 dp from the sides, so an app bar's icons under it are covered whole, never halved.
+        val busy = if (screen <= 440 * dp) screen - 24 * dp else 352 * dp
         return when (state) {
             is UiState.Idle ->
                 if (idleSince != 0L && phase == 0) row(Kind.IDLE, state, "Still listening", null, Glyph.CANOPY, Control.CLOSE, UiAction.Dismiss, UiAction.TapToTalk, IDLE_W_DP * dp, busy, 1, DriftPreset.IDLE, variant = 1)

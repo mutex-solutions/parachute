@@ -27,8 +27,9 @@ import kotlinx.coroutines.withContext
  *  - the **pill window**: a band across the top of the screen, as tall as the pill and its halo need;
  *  - the **glow strips**: four thin windows along the screen edges, only while the agent is in charge ([Aura]);
  *  - the **mark window**: a small window round the place where the agent acts, for under a second;
- *  - the **touch window**: invisible, exactly over the pill's final rectangle. Only here does Parachute take
- *    touches, and it steps aside when the agent itself has to tap under it.
+ *  - the **touch windows**: invisible, one over each control of the pill (the mark, Stop or Close, each answer
+ *    button). Only here does Parachute take touches; a touch on the pill's text goes to the app under it. A control
+ *    steps aside when the agent itself has to tap under it (Stop moves to the bottom instead of going away).
  * Nothing of Parachute lies over the middle of the screen, so apps there get every touch and are composited as
  * without Parachute.
  */
