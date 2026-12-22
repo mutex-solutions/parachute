@@ -349,7 +349,9 @@ fn main() -> Result<()> {
             }
             let mut platform = LinuxBackend::new(None)?;
             platform.on_effect = ui::effect_hook();
-            run_task(
+            // For the bar item: this task shows there also when no pill is up.
+            let mark = shell::state::RunMark::start(&task);
+            let result = run_task(
                 &mut platform,
                 &task,
                 &mode,
@@ -359,7 +361,9 @@ fn main() -> Result<()> {
                 verbose,
                 json,
                 plan,
-            )?;
+            );
+            mark.finish(result.is_ok());
+            result?;
         }
         Cmd::Terminal => parachute_linux::terminal::show()?,
         Cmd::Windows => print!("{}", mcp::linux_windows()?),
