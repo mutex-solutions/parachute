@@ -11,6 +11,7 @@ mod listen;
 mod mcp;
 mod report;
 mod shell;
+mod stoppable;
 
 #[derive(Parser)]
 #[command(
@@ -69,6 +70,10 @@ enum Cmd {
         /// Print the outcome as JSON
         #[arg(long)]
         json: bool,
+        /// Plan check: say what is about to be done and wait for a yes before acting
+        /// (also PARACHUTE_PLAN_CHECK=1, or start the task with "plan first:")
+        #[arg(long)]
+        plan: bool,
     },
     /// Run a program (JSON, see SPEC.md) against the desktop
     Do {
@@ -95,9 +100,18 @@ enum Cmd {
         /// Push-to-talk hold: ignore the end-of-speech detector and record until `--stop`
         #[arg(long)]
         hold: bool,
-        /// Stop the recording of the running `parachute listen` (a key release), then exit
+        /// Stop the recording of the running `parachute listen` (a key release), or the
+        /// work it is doing (Esc), then exit
         #[arg(long)]
         stop: bool,
+        /// Send a message to the running `parachute listen` and print its answer:
+        /// toggle, stop, cancel, dismiss, approve, reject or status
+        #[arg(long, value_name = "MESSAGE")]
+        send: Option<String>,
+        /// Plan check: say what is about to be done and wait for a yes before acting
+        /// (also PARACHUTE_PLAN_CHECK=1, or say "plan first, ...")
+        #[arg(long)]
+        plan: bool,
         /// Microphone: a device name or part of one (default: the default input)
         #[arg(long, env = "PARACHUTE_MIC")]
         mic: Option<String>,
@@ -181,6 +195,8 @@ fn main() -> Result<()> {
         play_audio,
         hold,
         stop,
+        send,
+        plan,
         mic,
         list_mics,
         quiet,
@@ -201,6 +217,8 @@ fn main() -> Result<()> {
             play_audio,
             hold,
             stop,
+            send,
+            plan,
             mic,
             list_mics,
             quiet,
@@ -283,6 +301,7 @@ fn main() -> Result<()> {
             max_turns,
             verbose,
             json,
+            plan,
         } => {
             let mut platform = LinuxBackend::new(None)?;
             run_task(
@@ -294,6 +313,7 @@ fn main() -> Result<()> {
                 max_turns,
                 verbose,
                 json,
+                plan,
             )?;
         }
         Cmd::Terminal => parachute_linux::terminal::show()?,
@@ -315,6 +335,7 @@ fn run_task<P: parachute_core::agent::Platform>(
     max_turns: u32,
     verbose: bool,
     json: bool,
+    plan: bool,
 ) -> Result<()> {
     use parachute_core::agent::policy;
     let mut ask = TtyApprover;
@@ -327,7 +348,22 @@ fn run_task<P: parachute_core::agent::Platform>(
     } else {
         &mut deny
     };
-    let out = run_agent(platform, task, mode, model, approver, max_turns, verbose)?;
+    // The plan is put to whoever sits at the terminal; without one, a plan check
+    // has nobody to ask and the run is refused rather than done unseen.
+    let mut tty_plan = TtyPlanApprover;
+    let mut no_plan = RefusePlans;
+    let plan_approver: &mut dyn parachute_core::agent::plan::PlanApprover =
+        if std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+            &mut tty_plan
+        } else {
+            &mut no_plan
+        };
+    let extras = Extras {
+        plan: Some(plan_approver),
+        plan_always: plan || plan_check_from_env(),
+        ..Extras::default()
+    };
+    let (out, _) = run_agent(platform, task, mode, model, approver, max_turns, verbose, extras)?;
     if json {
         println!("{}", serde_json::to_string_pretty(&out)?);
     } else {
@@ -347,8 +383,28 @@ fn run_task<P: parachute_core::agent::Platform>(
     Ok(())
 }
 
-/// Build the model and done-checkers from the environment and run the agent loop to the end.
-/// Progress goes to stderr; the outcome is also appended to the run log.
+/// `PARACHUTE_PLAN_CHECK=1` (or `on`, `true`, `yes`) turns the plan check on for every task.
+pub(crate) fn plan_check_from_env() -> bool {
+    std::env::var("PARACHUTE_PLAN_CHECK")
+        .map(|v| matches!(v.trim().to_lowercase().as_str(), "1" | "on" | "true" | "yes"))
+        .unwrap_or(false)
+}
+
+/// What a front end adds to a run: the user's Stop, and the plan check.
+#[derive(Default)]
+pub(crate) struct Extras<'a> {
+    /// Set to stop the run within one step.
+    pub cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    /// Who answers a plan. `None`: the "plan first" phrase is dropped and the task runs.
+    pub plan: Option<&'a mut dyn parachute_core::agent::plan::PlanApprover>,
+    /// Check the plan of every task, not only of those that ask for it.
+    pub plan_always: bool,
+}
+
+/// Build the model and done-checkers from the environment and run the agent loop to the end,
+/// with the plan check in front when asked for. Progress goes to stderr; the outcome is also
+/// appended to the run log.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn run_agent<P: parachute_core::agent::Platform + ?Sized>(
     platform: &mut P,
     task: &str,
@@ -357,14 +413,18 @@ pub(crate) fn run_agent<P: parachute_core::agent::Platform + ?Sized>(
     approver: &mut dyn parachute_core::agent::policy::Approver,
     max_turns: u32,
     verbose: bool,
-) -> Result<parachute_core::agent::Outcome> {
+    extras: Extras,
+) -> Result<(
+    parachute_core::agent::Outcome,
+    Option<parachute_core::agent::plan::PlanReport>,
+)> {
     use parachute_core::agent::model::{Fallback, Model, default_check_model};
     use parachute_core::agent::{self, Mode, Options, decider, model::HttpModel};
     let model = HttpModel::from_env(model)?;
     // The final check uses a faster model than the planner: PARACHUTE_CHECK_MODEL, else a known
     // fast model on the same endpoint (falling back to the planner if it is not served there).
     // PARACHUTE_CHECK_MODEL=planner checks with the planner itself.
-    let check_model: Option<Box<dyn Model>> = match std::env::var("PARACHUTE_CHECK_MODEL") {
+    let check_model: Option<Box<dyn Model + Send + Sync>> = match std::env::var("PARACHUTE_CHECK_MODEL") {
         Ok(m) if m.trim() == "planner" => None,
         Ok(m) if !m.trim().is_empty() => Some(Box::new(HttpModel::from_env(Some(m.trim()))?)),
         _ => match default_check_model(&model.base_url, &model.model) {
@@ -375,9 +435,18 @@ pub(crate) fn run_agent<P: parachute_core::agent::Platform + ?Sized>(
             None => None,
         },
     };
+    // In a session the user can stop the work: no call may outlast the stop.
+    let stoppable = |m: Box<dyn Model + Send + Sync>| -> Box<dyn Model> {
+        match &extras.cancel {
+            Some(c) => Box::new(stoppable::Stoppable::new(m, c.clone())),
+            None => m,
+        }
+    };
+    let check_model = check_model.map(&stoppable);
+    let planner = stoppable(Box::new(HttpModel::from_env(Some(&model.model))?));
     let mut jev = decider::Jev::from_env();
     let mut model_decider = decider::ModelDecider {
-        model: check_model.as_deref().unwrap_or(&model),
+        model: check_model.as_deref().unwrap_or(&*planner),
     };
     let mut deciders: Vec<&mut dyn decider::Decider> = Vec::new();
     if let Some(j) = jev.as_mut() {
@@ -394,6 +463,7 @@ pub(crate) fn run_agent<P: parachute_core::agent::Platform + ?Sized>(
         },
         max_turns,
         verbose,
+        cancel: extras.cancel.clone(),
         // PARACHUTE_STREAM=0 waits for each whole reply before running its steps.
         stream: std::env::var("PARACHUTE_STREAM").map_or(true, |v| v.trim() != "0"),
         // PARACHUTE_TARGET_MAPS=0 hides the maps of apps the task names.
@@ -411,11 +481,30 @@ pub(crate) fn run_agent<P: parachute_core::agent::Platform + ?Sized>(
         decider.name(),
         check_model.as_deref().map_or(model.model.clone(), |m| m.name())
     );
-    let out = agent::run_task(platform, &model, decider, approver, task, &opts, &mut |l| {
-        eprintln!("{l}")
-    });
+    // PARACHUTE_PLAN_MODEL: a (faster) model for the plan check's planning call.
+    let plan_model = match std::env::var("PARACHUTE_PLAN_MODEL") {
+        Ok(m) if !m.trim().is_empty() && extras.plan.is_some() => {
+            Some(stoppable(Box::new(HttpModel::from_env(Some(m.trim()))?)))
+        }
+        _ => None,
+    };
+    let plan_always = extras.plan_always;
+    let (out, plan) = agent::plan::run_task_checked(
+        platform,
+        &*planner,
+        decider,
+        approver,
+        extras.plan.map(|approver| agent::plan::PlanCheck {
+            approver,
+            always: plan_always,
+            model: plan_model.as_deref(),
+        }),
+        task,
+        &opts,
+        &mut |l| eprintln!("{l}"),
+    );
     log_outcome(task, &out);
-    Ok(out)
+    Ok((out, plan))
 }
 
 /// The same commands against an Android phone (host mode: the core runs here, the phone is reached over ADB).
@@ -491,6 +580,7 @@ fn android(cmd: Cmd, serial: Option<&str>) -> Result<()> {
             max_turns,
             verbose,
             json,
+            plan,
         } => {
             if let Some(e) = &b.read_error {
                 anyhow::bail!("cannot read the screen of {serial}: {e}");
@@ -504,6 +594,7 @@ fn android(cmd: Cmd, serial: Option<&str>) -> Result<()> {
                 max_turns,
                 verbose,
                 json,
+                plan,
             )?;
         }
         Cmd::Windows => print!("{}", mcp::android_apps(&b)),
@@ -524,6 +615,47 @@ impl parachute_core::agent::policy::Approver for TtyApprover {
         let _ = std::io::stderr().flush();
         let mut line = String::new();
         std::io::stdin().read_line(&mut line).is_ok() && line.trim().eq_ignore_ascii_case("y")
+    }
+}
+
+/// Prints the plan and reads yes, no or a change from the terminal.
+pub(crate) struct TtyPlanApprover;
+
+impl parachute_core::agent::plan::PlanApprover for TtyPlanApprover {
+    fn review(
+        &mut self,
+        r: &parachute_core::agent::plan::PlanRequest,
+    ) -> parachute_core::agent::plan::PlanDecision {
+        use parachute_core::agent::plan;
+        use std::io::Write;
+        eprint!(
+            "plan: {}\n{} [yes / no / say what to change] ",
+            r.plan,
+            plan::QUESTION
+        );
+        let _ = std::io::stderr().flush();
+        let mut line = String::new();
+        if std::io::stdin().read_line(&mut line).is_err() {
+            return plan::PlanDecision::Reject;
+        }
+        match line.trim() {
+            "y" | "Y" => plan::PlanDecision::Approve,
+            "n" | "N" => plan::PlanDecision::Reject,
+            other => plan::interpret(other),
+        }
+    }
+}
+
+/// For runs with nobody to ask: a plan check refuses instead of acting unseen.
+pub(crate) struct RefusePlans;
+
+impl parachute_core::agent::plan::PlanApprover for RefusePlans {
+    fn review(
+        &mut self,
+        r: &parachute_core::agent::plan::PlanRequest,
+    ) -> parachute_core::agent::plan::PlanDecision {
+        eprintln!("plan: {}\n(no terminal to ask at: not approved)", r.plan);
+        parachute_core::agent::plan::PlanDecision::Reject
     }
 }
 

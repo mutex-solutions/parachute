@@ -194,7 +194,13 @@ export SPEECH_BASE_URL=http://127.0.0.1:8000   # an OpenAI-compatible speech ser
 export ELEVENLABS_API_KEY=...                  # ElevenLabs Scribe and Flash
 parachute listen --once                        # speak; it stops when you stop talking
 parachute listen --audio command.wav           # the same, from a WAV file
+parachute listen                               # stays open: talk again after each task, say "stop" to stop
 ```
+
+It waits longer when your words are unfinished ("open the calculator and compute ...") and
+answers sooner after a whole sentence; `PARACHUTE_TURN=patient|normal|fast` tunes it. Begin a
+request with "plan first" (or set `PARACHUTE_PLAN_CHECK=on`) and it says what it will do and
+waits for your yes. Both are described in [docs/voice-turns.md](docs/voice-turns.md).
 
 Building with voice needs the ALSA headers (`alsa-lib`; `libasound2-dev` on Debian and Ubuntu).
 Key bindings for Omarchy and plain Hyprland, and every setting, are in [docs/omarchy.md](docs/omarchy.md).

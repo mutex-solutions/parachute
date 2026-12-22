@@ -10,10 +10,12 @@ records stops the recording.
 
 | Command | Does |
 |---|---|
-| `parachute listen --once` | Record until you stop talking (500 ms of silence), then do the task. Running it again while it records stops the recording now (toggle). |
+| `parachute listen --once` | Record until you stop talking (see [turn detection](voice-turns.md)), then do the task. Running it again while it records stops the recording now (toggle). |
 | `parachute listen --once --hold` | Record until `parachute listen --stop`. For a key you hold. |
 | `parachute listen --stop` | Stop the recording of the running instance. For the key release. Does nothing when none runs. |
-| `parachute listen` | Hands-free: after each task it listens again. A stop word ("stop", "cancel", "never mind") or an empty toggle ends it. |
+| `parachute listen` | The assistant that stays: after each task it listens for the next request, with no key press. See [A session](#a-session). |
+| `parachute listen --plan` | As above, with the [plan check](voice-turns.md#plan-check): it says what it will do and waits for your yes. |
+| `parachute listen --send MESSAGE` | Tell the running session `toggle`, `stop`, `cancel`, `dismiss`, `approve`, `reject` or `status`. Prints its answer. For keys and for the pill. |
 | `parachute listen --audio FILE.wav` | Hear a WAV file instead of the microphone, paced in real time. For tests. |
 | `parachute listen --list-mics` | The microphones, by ALSA name. Pick one with `--mic NAME` or `PARACHUTE_MIC`. |
 
@@ -45,6 +47,40 @@ and otherwise reads `$XDG_RUNTIME_DIR/parachute/state.json`
 (`{"state":"working","detail":"Opening Chromium","pid":1234,"at":1798000000}`).
 For another bar, run `parachute bar --watch` (Waybar JSON; `--format json` adds the theme
 colours, `--format plain` prints the state word).
+
+## A session
+
+`parachute listen` without `--once` keeps the microphone open until you close it.
+
+- **Next request:** when a task is done, just talk. Nothing is pressed.
+- **Talk over it (barge-in):** start talking while it speaks an answer and it stops
+  speaking and listens. It checks the words first, so its own voice from the
+  speakers is not taken for you.
+- **Stop:** say "stop" (or "cancel", "never mind") while it works, or press Esc
+  (`parachute listen --send stop`). It says "Okay, stopped." at once, no further
+  step runs, and it stays open. A model call in progress is abandoned.
+- **You were not finished:** if it started too early and you go on talking within
+  2.5 s, it stops, joins both parts and starts again with the whole request.
+- **Close:** say "stop" while it listens, press the key again (`--send toggle`), or
+  the close button (`--send dismiss`).
+- Other speech while it works is ignored (and printed), so a conversation in the
+  room does not start tasks.
+
+What each message does in each state:
+
+| Message | Listening | Asking (plan check) | Working |
+|---|---|---|---|
+| `toggle` (the key again) | ends the recording; with nothing said, closes | rejects and closes | stops the work and closes |
+| `stop` (Esc) | as `toggle` | rejects the plan | stops the work, stays open |
+| `cancel` | nothing | rejects the plan | stops the work, stays open |
+| `dismiss` (close button) | closes | closes | stops and closes |
+| `approve` / `reject` | nothing | answers the plan | nothing |
+| `status` | `listening LEVEL` | `confirming LEVEL` | `working LEVEL` (LEVEL: microphone level in dBFS) |
+
+On open speakers (no headphones): its own voice is never taken for a request, and
+"stop" works. A whole request spoken over a loud answer is often lost, because
+there is no echo canceller in between; wait for the answer to end, lower the
+volume, use headphones, or set `PARACHUTE_BARGE_IN=off`.
 
 ## Settings
 
@@ -80,6 +116,10 @@ older `~/.config/parachute/env` file is still read (lowest precedence);
 | `SPEECH_BASE_URL`, `SPEECH_API_KEY` | The local speech server. |
 | `ELEVENLABS_API_KEY` | ElevenLabs. |
 | `PARACHUTE_MIC` | Microphone name or part of one (default: the default input, which PipeWire serves). |
+| `PARACHUTE_TURN` | When a request counts as finished: `patient`, `normal` (default) or `fast`. All `PARACHUTE_TURN_*` values are in [turn detection](voice-turns.md). |
+| `PARACHUTE_BARGE_IN` | `on` (default): talking over a spoken answer stops it. `off`: what is heard while Parachute speaks is dropped. |
+| `PARACHUTE_PLAN_CHECK` | `on`: say the plan and wait for a yes before every task. Default off; "plan first: ..." asks for one task. |
+| `PARACHUTE_PLAN_MODEL` | A (faster) model for the plan sentence. Default: the planner model. |
 
 The model settings are the same as for `parachute run` (`PARACHUTE_API`, `PARACHUTE_MODEL`, ...).
 `parachute` also reads all of these from `~/.config/parachute/env` (plain `NAME=value`
@@ -149,11 +189,15 @@ recording keeps going until you press the toggle key or run
 
 - **Microphone:** captured through cpal on ALSA, which PipeWire serves on Omarchy
   (`pipewire-alsa`). Building needs the ALSA headers (`alsa-lib`, on Debian or
-  Ubuntu `libasound2-dev`). The microphone is open only while recording.
+  Ubuntu `libasound2-dev`). With `--once` the microphone is open only while
+  recording; a session keeps it open until it is closed.
 - **Speech never sent for silence:** a recording without one 30 ms window above
   -55 dBFS is not transcribed.
-- **Endpointing:** freefall's energy VAD: 90 ms of voice opens, 500 ms of silence
-  closes, and a steady noise (a fan) 10 dB under the speech closes after 750 ms.
+- **Endpointing:** freefall's energy VAD (90 ms of voice opens; a steady noise such
+  as a fan 10 dB under the speech closes after 750 ms), with the closing silence
+  chosen per pause from the words heard so far: [turn detection](voice-turns.md).
+- **No clipped first word:** the recording starts 400 ms before the voice was
+  detected (`PARACHUTE_TURN_PRE_ROLL_MS`).
 - **A warm local server:** when the speech server is local, `parachute listen`
   sends it one tiny request of each kind when it starts, so models are loaded by
   the time you finish talking.

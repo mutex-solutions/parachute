@@ -455,6 +455,24 @@ pub const KEYS: &[Key] = &[
         "1500",
     ),
     k(
+        "turn.merge_ms",
+        Kind::Int { min: 0, max: 30_000 },
+        "2500",
+        Some("PARACHUTE_TURN_MERGE_MS"),
+        "Join a late continuation",
+        "If it started too early and you go on talking within this long, in ms, both parts are joined into one request. 0: never join.",
+        "4000",
+    ),
+    k(
+        "turn.barge_in",
+        Kind::Bool,
+        "true",
+        Some("PARACHUTE_BARGE_IN"),
+        "Talk over it",
+        "Start talking while it speaks and it stops speaking and listens. Off: it ignores what it hears while it speaks.",
+        "false",
+    ),
+    k(
         "turn.sensitivity_db",
         Kind::Float {
             min: -70.0,

@@ -249,6 +249,8 @@ How Parachute decides you have finished speaking. Pick a preset; raw values over
 | `turn.silence_ms` | integer 100..20000 | (unset) | `PARACHUTE_TURN_SILENCE_MS` | Silence that ends a turn when nothing else is known, in ms. Empty: from the preset. | `silence_ms = 700` |
 | `turn.min_silence_ms` | integer 100..20000 | (unset) | `PARACHUTE_TURN_MIN_SILENCE_MS` | Silence that ends a turn when the request sounds finished, in ms. Empty: from the preset. | `min_silence_ms = 300` |
 | `turn.max_silence_ms` | integer 100..20000 | (unset) | `PARACHUTE_TURN_MAX_SILENCE_MS` | Silence that ends a turn when the request sounds unfinished, in ms. Empty: from the preset. | `max_silence_ms = 1500` |
+| `turn.merge_ms` | integer 0..30000 | `2500` | `PARACHUTE_TURN_MERGE_MS` | If it started too early and you go on talking within this long, in ms, both parts are joined into one request. 0: never join. | `merge_ms = 4000` |
+| `turn.barge_in` | boolean | `true` | `PARACHUTE_BARGE_IN` | Start talking while it speaks and it stops speaking and listens. Off: it ignores what it hears while it speaks. | `barge_in = false` |
 | `turn.sensitivity_db` | number -70..-10 | `-45` | `PARACHUTE_TURN_SENSITIVITY_DB` | The quietest level that counts as voice, in dBFS. Lower hears softer speech. | `sensitivity_db = -50` |
 | `turn.margin_db` | number 3..40 | `12` | `PARACHUTE_TURN_MARGIN_DB` | How far above the room's noise voice must be, in dB. | `margin_db = 12` |
 | `turn.max_s` | number 2..300 | `30` | `PARACHUTE_TURN_MAX_S` | The longest single request, in seconds. | `max_s = 30` |

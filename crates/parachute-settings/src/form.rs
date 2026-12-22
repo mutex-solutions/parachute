@@ -209,7 +209,12 @@ pub fn pages() -> Vec<Page> {
             "turns",
             section_help("turn"),
             vec![
-                group("", "", &["turn.preset", "turn.smart"], None),
+                group(
+                    "",
+                    "",
+                    &["turn.preset", "turn.smart", "turn.barge_in", "turn.merge_ms"],
+                    None,
+                ),
                 group(
                     "Raw values",
                     "Leave a field empty to take it from the preset.",
