@@ -92,6 +92,10 @@ class Loudness {
     @Volatile var peak = -120
         private set
 
+    /** How long before the end the last sound was, for the log. */
+    @Volatile var lag = -1L
+        private set
+
     fun add(rms: Double, at: Long = SystemClock.uptimeMillis()) = synchronized(lock) {
         if (rms > 0) peak = maxOf(peak, (20 * kotlin.math.log10(rms / 32768)).toInt())
         frames.addLast(at to rms)
@@ -106,6 +110,7 @@ class Loudness {
         val heard = frames.filter { it.first in maxOf(from, to - LAST_WORDS_MS)..to }
         // The words are the last thing before the end. A knock long before it says nothing about them.
         val sound = lastSound(heard.map { it.second })
+        if (sound.last >= 0) lag = to - heard[sound.last].first
         if (sound.last < 0 || heard[sound.last].first < to - END_NOTICED_MS) return false
         heard.slice(sound).map { it.second }.map { it >= ANSWER_RMS }.windowed(ANSWER_WINDOW, partialWindows = true).any { w -> w.count { it } >= ANSWER_FRAMES }
     }
@@ -140,7 +145,8 @@ class Loudness {
 
         /** An answer is short, and the end is noticed up to a second after it. */
         private const val LAST_WORDS_MS = 2_500L
-        private const val END_NOTICED_MS = 1_500L
+        /** Google's recognizer reports the end of speech 760 to 940 ms after the last sound (measured). */
+        private const val END_NOTICED_MS = 1_200L
         private const val KEPT = 500
 
         /** 6 dB over the quietest fifth. */

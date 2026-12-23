@@ -291,6 +291,8 @@ const PAYMENT: &[&str] = &[
     "transfer",
     "withdraw",
     "send money",
+    "transfers",
+    "payments",
     "top up",
     "mua",
     "đặt hàng",
@@ -563,7 +565,7 @@ pub fn on_payment_page(ui: &Ui) -> bool {
         && !id_parts(ui).iter().any(|p| DOCUMENT_APPS.contains(&p.as_str()))
         && !title_parts(ui)
             .iter()
-            .any(|p| DOCUMENT_SITES.contains(&p.as_str()))
+            .any(|p| DOCUMENT_EDITORS.contains(&p.as_str()))
         && has_any(&fold(ui.window.as_deref().unwrap_or("")), CHECKOUT_TITLES)
 }
 
@@ -573,8 +575,6 @@ pub fn is_address_bar(node: &Node) -> bool {
     name.contains("address bar") || name.contains("search bar") || name.contains("search or enter address")
 }
 
-/// Everyday words that name a bank or a shop's till only as the name of the site, which stands last.
-const MONEY_WORDS: &[&str] = &["bank", "banking", "wallet", "momo", "stripe"];
 /// Titles of pages that move money, wherever they are.
 const MONEY_TITLES: &[&str] = &[
     "send money",
@@ -589,18 +589,21 @@ const MONEY_TITLES: &[&str] = &[
     "chuyển tiền",
     "chuyển khoản",
 ];
-/// Sites whose titles name a document.
-const DOCUMENT_SITES: &[&str] = &[
+/// Sites whose titles name a document, and not what the page does.
+const DOCUMENT_EDITORS: &[&str] = &[
     "google docs",
     "google sheets",
     "google slides",
-    "google drive",
     "google keep",
-    "notion",
     "overleaf",
-    "github",
-    "gitlab",
+];
+/// Sites where the word "bank" in a title is what somebody wrote.
+const LETTERS: &[&str] = &[
     "gmail",
+    "outlook",
+    "proton mail",
+    "google drive",
+    "google calendar",
 ];
 
 /// The parts of the window's title without the browser's name: "Your order", "Demo Shop".
@@ -620,7 +623,7 @@ fn title_parts(ui: &Ui) -> Vec<String> {
 }
 
 /// Whether the app or the site in front is one where any risky press can move money. A site is a
-/// part of the title: "Accounts | Bank of America" is one, "Bank holiday plans - Gmail" is not.
+/// part of the title: "Accounts | Bank of America". "Bank holiday plans - Gmail" is a letter.
 fn money_place(ui: &Ui) -> bool {
     let names_money = |p: &str| {
         MONEY_APPS
@@ -635,14 +638,13 @@ fn money_place(ui: &Ui) -> bool {
         return false;
     }
     let parts = title_parts(ui);
-    let last = parts.len().saturating_sub(1);
-    parts.iter().enumerate().any(|(i, part)| {
-        has_any(part, MONEY_TITLES)
-            || part
-                .split(|c: char| !c.is_alphanumeric())
-                .filter(|w| names_money(w))
-                .any(|w| i == last || !MONEY_WORDS.iter().any(|m| w.starts_with(m) || w.ends_with(m)))
-    })
+    let written = parts
+        .iter()
+        .any(|p| DOCUMENT_EDITORS.contains(&p.as_str()) || LETTERS.contains(&p.as_str()));
+    !written
+        && parts
+            .iter()
+            .any(|p| has_any(p, MONEY_TITLES) || p.split(|c: char| !c.is_alphanumeric()).any(names_money))
 }
 
 /// Whether a command line spends money.

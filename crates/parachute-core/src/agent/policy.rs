@@ -703,6 +703,10 @@ mod tests {
         for title in [
             "Send money with Zelle - Bank of America - Chromium",
             "Accounts - Bank of America - Chromium",
+            "Citibank | Payments - Chromium",
+            "Bank of America | Online Banking | Transfers - Chromium",
+            "Checkout · GitHub - Chromium",
+            "Payment | Notion - Chromium",
             "Zelle | Your bank account overview - Chromium",
         ] {
             assert!(pays("chromium", title, send), "{title}");

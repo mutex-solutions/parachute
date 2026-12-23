@@ -17,6 +17,7 @@ pub mod prompt;
 pub mod risk;
 pub mod say;
 pub mod segment;
+mod shell_known;
 pub mod shell_line;
 mod shell_words;
 pub mod sse;

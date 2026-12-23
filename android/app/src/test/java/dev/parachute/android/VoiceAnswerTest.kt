@@ -132,6 +132,7 @@ class VoiceAnswerTest : AppTest() {
         val fan = dev.parachute.android.voice.Loudness()
         for (i in 0 until 140) fan.add(when (i) { in 5..12 -> 2000.0; in 45..64 -> 78.0; else -> 40.0 }, i * 20L)
         assertTrue("the knock is long over", !fan.loud(0, 2100))
+        assertTrue("the knock is over", !fan.loud(0, 1680))
         val clicks = dev.parachute.android.voice.Loudness()
         for (i in 0 until 100) clicks.add(if (i % 12 == 0) 9000.0 else 80.0, i * 20L)
         assertTrue("clicks far apart", !clicks.loud(0, 2000))

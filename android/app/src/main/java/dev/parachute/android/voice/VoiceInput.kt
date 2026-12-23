@@ -227,7 +227,7 @@ class VoiceInput(
                     confidence >= 0f && confidence < ANSWER_CONFIDENCE -> "unsure"
                     else -> ""
                 }
-                Diag.log(TAG, "heard: final=$final loudest=${feed?.loudness?.peak} confidence=$confidence ${doubt.ifEmpty { "clear" }}")
+                Diag.log(TAG, "heard: final=$final loudest=${feed?.loudness?.peak} ended=${feed?.loudness?.lag} confidence=$confidence ${doubt.ifEmpty { "clear" }}")
                 deliver(id, text, VoiceTiming(engine, if (lastVoiceAt > 0) minOf(lastVoiceAt, end) else end, end, now, doubt))
             }
 

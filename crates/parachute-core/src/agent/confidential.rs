@@ -73,8 +73,6 @@ const WITH_NUMBER: &[&str] = &[
     "код",
     "combination",
 ];
-/// How many words may stand between "code" and its number.
-const NEAR: usize = 8;
 /// "The key is …", "login: …": what follows is the secret, whatever it looks like.
 const NAMED: &[&str] = &["key", "login", "code", "código", "codice", "код"];
 /// After "the key is", these begin where it is or how it is, and not what.
@@ -99,20 +97,39 @@ pub fn holds_secret(text: &str) -> bool {
             .windows(2)
             .any(|w| w[0].strip_suffix(':').is_some_and(|n| NAMED.contains(&n)) && !NO_VALUE.contains(&w[1]))
         || text.split_whitespace().any(looks_generated)
+        || signs_in(&words)
         || long_number(text)
 }
 
-/// A word such as "code" at `i`, with three digits or more in the words around it. Not the program
-/// "Visual Studio Code".
+/// A word such as "code" at `i`, with three digits or more in the text. Not the program "Visual
+/// Studio Code".
 fn numbered(words: &[String], i: usize) -> bool {
-    let near = &words[i.saturating_sub(NEAR)..words.len().min(i + NEAR + 1)];
     WITH_NUMBER.contains(&words[i].as_str())
         && !(i > 0 && matches!(words[i - 1].as_str(), "studio" | "vs" | "claude"))
-        && near
+        && words
             .iter()
-            .map(|w| w.chars().filter(char::is_ascii_digit).count())
-            .sum::<usize>()
+            .flat_map(|w| w.chars())
+            .filter(char::is_ascii_digit)
+            .count()
             >= 3
+}
+
+/// "Use 482913 to sign in."
+fn signs_in(words: &[String]) -> bool {
+    let joined = format!(" {} ", words.join(" "));
+    [
+        " sign in ",
+        " log in ",
+        " signing in ",
+        " verify ",
+        " verification ",
+        " einloggen ",
+    ]
+    .iter()
+    .any(|p| joined.contains(p))
+        && words
+            .iter()
+            .any(|w| (4..=8).contains(&w.len()) && w.chars().all(|c| c.is_ascii_digit()))
 }
 
 /// "key is sunshine", "key for the Wi-Fi is sunshine".
@@ -129,7 +146,11 @@ fn named(words: &[String]) -> bool {
         .iter()
         .take(reach)
         .position(is)
-        .and_then(|at| words.get(at + 1))
+        .and_then(|at| {
+            words[at + 1..]
+                .iter()
+                .find(|w| !matches!(w.as_str(), "still" | "now" | "already"))
+        })
         .is_some_and(|v| !NO_VALUE.contains(&v.as_str()))
 }
 
@@ -204,6 +225,9 @@ mod tests {
             "Your code is 12 34 56.",
             "The key for the Wi-Fi is sunshine.",
             "La clave es girasol.",
+            "Your code for signing in to your Example account on this new device is 4821.",
+            "The Wi-Fi key is still sunshine.",
+            "Use 482913 to sign in.",
             "Das Kennwort ist sonnenblume.",
             "Tu código es 204913.",
             "The key is AKIAIOSFODNN7EXAMPLE.",
