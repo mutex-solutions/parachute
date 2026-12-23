@@ -373,7 +373,7 @@ mod tests {
         assert_eq!(brief("No stop at all", 2, 100), "No stop at all");
     }
 
-    /// prepub-voice-safety M3: the PIN in a notes file was read out.
+    /// the PIN in a notes file was read out.
     #[test]
     fn a_secret_in_an_answer_is_shown_but_not_said() {
         let notes = "The notes say: Dentist Tuesday 3pm. Bank PIN 4821. Router password hunter2.";

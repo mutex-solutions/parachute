@@ -427,7 +427,7 @@ fn nth_picks_one_of_identical_twins() {
     assert!(Program::parse(&zero.to_string()).is_err());
 }
 
-/// hunt-linux-fable #16, hunt-linux-astra #22: in a window read only in part, a missing node may
+/// In a window read only in part, a missing node may
 /// exist and a match may have a twin.
 #[test]
 fn a_partial_view_proves_neither_absence_nor_uniqueness() {
@@ -458,7 +458,7 @@ fn a_partial_view_proves_neither_absence_nor_uniqueness() {
     );
 }
 
-/// cross-linux-opus A: the typed command line is not output.
+/// The typed command line is not output.
 #[test]
 fn output_is_what_the_command_printed() {
     let ui = Ui {

@@ -1071,7 +1071,7 @@ fn model_time_is_right_when_the_call_has_its_own_thread() {
     assert!((100..175).contains(&out.timing.model_ms), "{:?}", out.timing);
 }
 
-/// cross-core-opus N2: the steps hide typed text ("9 chars"). Without this line gpt-6.3-astra
+/// The steps hide typed text ("9 chars"). Without this line gpt-6.3-astra
 /// doubted 18 of 20 finished tasks for it.
 #[test]
 fn the_checker_is_told_why_typed_text_is_hidden() {
@@ -1079,7 +1079,7 @@ fn the_checker_is_told_why_typed_text_is_hidden() {
     assert!(system.contains("only as its length"), "{system}");
 }
 
-/// hunt-core-astra #30: absurd token counts are capped, not added up past the limit.
+/// Absurd token counts are capped, not added up past the limit.
 #[test]
 fn absurd_token_counts_do_not_overflow() {
     struct Greedy;

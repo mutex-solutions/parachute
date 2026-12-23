@@ -6,7 +6,9 @@ Thanks for helping. Before you open a pull request:
 cargo fmt --all
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
-shellcheck -s sh install.sh scripts/*.sh android/build.sh    # when you touched a script
+# when you touched a script:
+shellcheck -s sh install.sh $(grep -L "^#!/usr/bin/env bash" scripts/*.sh) android/build.sh
+shellcheck -s bash $(grep -l "^#!/usr/bin/env bash" scripts/*.sh)
 ```
 
 When you add or change a setting (`crates/parachute-config/src/schema.rs`), a command or an MCP tool, run `scripts/gen-config-docs.sh`: it rewrites `docs/reference/`, and a test fails while a page there is stale. The user docs are at <https://mutex.solutions/docs/parachute/>; `docs/README.md` says what stays in this repository and `docs/maintainers/README.md` how a docs change reaches the site.

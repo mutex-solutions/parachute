@@ -58,7 +58,7 @@ awk '
     exit bad
   }' "$FLOW" >"$WORK/secrets" || fail "signing secrets: $(cat "$WORK/secrets")"
 [ -s "$WORK/secrets" ] || pass "only the signing step sees the signing secrets"
-if job_of publish | grep -Eq '^    needs: .*sign'; then pass "publishing waits for the approved signing job"
+if job_of publish | grep -Eq '^    needs: .*sign'; then pass "publishing waits for the signing job"
 else fail "publish does not wait for the job sign"; fi
 
 # 4. Docs and scripts show example addresses, never one of a private network.

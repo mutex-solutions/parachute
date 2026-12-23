@@ -23,7 +23,8 @@ Adapted, not copied: the recognizer flow in android/app/src/main/java/dev/parach
 Overlay.kt uses the accessibility-overlay window type as overlay/OverlayManager.kt does.
 
 Changed by Parachute:
-  - service/IdleWaiter.kt: OWN_PACKAGE is dev.parachute.android.
+  - service/IdleWaiter.kt: OWN_PACKAGE is dev.parachute.android; an edited text field counts
+    as a change of the screen.
   - service/AccessibilityDeviceController.kt: overlay hand-off members and imports removed;
     the settings-panel check moved to model/SettingsPanel.kt (same regular expression).
   - service/AccessibilityTreeReader.kt: OWN_PACKAGE is dev.parachute.android; the text of password

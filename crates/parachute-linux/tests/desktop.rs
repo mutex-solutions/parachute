@@ -1,6 +1,5 @@
-//! Regression tests for the Linux backend against a scripted desktop (see `fake`). Each names
-//! the finding it came from: `hunt-linux-fable` / `hunt-linux-astra` and the `cross-linux-*`
-//! checks of them.
+//! Regression tests for the Linux backend against a scripted desktop (see `fake`). Each
+//! covers a bug that was found and fixed.
 mod fake;
 
 use fake::{ACTIVE, Act, Desktop, EDITABLE, desktop, window};
@@ -242,7 +241,7 @@ fn the_accessibility_key_route_sends_hardware_codes() {
     assert_eq!(d.world().log, expected);
 }
 
-/// cross-linux-astra new #6: nothing was sent, so the planner may repair the step.
+/// Nothing was sent, so the planner may repair the step.
 #[test]
 fn a_key_that_does_not_exist_is_a_plain_refusal() {
     let d = desktop!("bad-key");
@@ -359,7 +358,7 @@ fn an_app_that_never_answers_does_not_block() {
     assert!(r.elapsed < Duration::from_secs(12), "{:?}", r.elapsed);
 }
 
-/// cross-linux-opus B: a GTK 3 field's only action is "activate", which is Enter.
+/// A GTK 3 field's only action is "activate", which is Enter.
 #[test]
 fn a_click_on_a_text_field_focuses_it() {
     let d = desktop!("click-input");
@@ -367,7 +366,7 @@ fn a_click_on_a_text_field_focuses_it() {
     assert_eq!(d.world().log, ["focus /new"]);
 }
 
-/// cross-linux-opus C: GTK 4 answers "done" and does nothing.
+/// GTK 4 answers "done" and does nothing.
 #[test]
 fn a_field_that_did_not_take_the_focus_is_reported() {
     let d = desktop!("gtk4-input");
@@ -431,7 +430,7 @@ fn a_hung_app_does_not_hide_the_window_in_front() {
     assert!(r.ok(), "{}", r.json);
 }
 
-/// cross-linux-astra new #2: the list of other windows has a limit too.
+/// The list of other windows has a limit too.
 #[test]
 fn a_hung_app_does_not_block_the_window_list() {
     let mut d = desktop!("hung-list");
@@ -797,7 +796,6 @@ fn gio_gets_a_file_and_the_accessibility_environment() {
     );
 }
 
-/// cross-linux-opus D.
 #[test]
 fn a_silent_accessibility_service_is_an_error_not_a_hang() {
     let d = desktop!("startup");

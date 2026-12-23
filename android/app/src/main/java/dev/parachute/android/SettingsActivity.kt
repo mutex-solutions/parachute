@@ -13,7 +13,7 @@ import dev.parachute.android.app.SetupForm
 import dev.parachute.android.assist.AssistService
 
 /**
- * Settings (LAB/design/spec.md §6.3). The first page is the setup form ([SetupForm], the same as on the welcome
+ * Settings. The first page is the setup form ([SetupForm], the same as on the welcome
  * screen) and, below it, a short list; each row opens its own page of this same activity (the "page" extra):
  * Safety, Listening, Appearance, Access and shortcuts. Any other page name shows the first page. Everything is saved
  * when a page is left (and before a test). Keys are shown as dots and stored sealed

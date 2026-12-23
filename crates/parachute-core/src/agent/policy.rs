@@ -854,7 +854,7 @@ mod tests {
         }
     }
 
-    /// sec-deps-fable #2: programs that can start other programs are not read-only.
+    /// Programs that can start other programs are not read-only.
     #[test]
     fn shell_commands_that_can_run_other_programs_ask() {
         for cmd in [
@@ -881,7 +881,7 @@ mod tests {
         }
     }
 
-    /// sec-deps-fable #3: flags are checked as the shell will see them.
+    /// Flags are checked as the shell will see them.
     #[test]
     fn shell_flags_are_seen_through_quotes_escapes_and_expansions() {
         for cmd in [
@@ -935,7 +935,7 @@ mod tests {
         }
     }
 
-    /// sec-deps-fable #4: control characters are key presses for the shell's line editor.
+    /// Control characters are key presses for the shell's line editor.
     #[test]
     fn shell_control_characters_are_refused_even_with_a_yes() {
         struct Screen(Ui, usize);
@@ -982,7 +982,7 @@ mod tests {
         assert_eq!(deliver("printf 'a\tb'\nls"), (Ok(()), 0, 1));
     }
 
-    /// sec-deps-fable #5: read-only commands with an option that writes a file.
+    /// Read-only commands with an option that writes a file.
     #[test]
     fn shell_read_only_commands_that_write_a_file_ask() {
         for cmd in [

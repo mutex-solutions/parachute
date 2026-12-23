@@ -182,7 +182,7 @@ mod tests {
         assert!(decide(&before, &seen(&["a", "b"], Some("b"))));
     }
 
-    /// hunt-linux-astra #33, hunt-linux-fable #20: focus on another app's old window is no launch.
+    /// Focus on another app's old window is no launch.
     #[test]
     fn a_reused_window_counts_only_if_it_is_the_apps() {
         let before = seen(&["a", "files", "chat"], Some("a"));

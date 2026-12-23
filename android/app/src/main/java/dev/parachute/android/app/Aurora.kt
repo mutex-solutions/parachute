@@ -11,7 +11,7 @@ import dev.parachute.android.R
 import kotlin.math.sin
 
 /**
- * The app's still-life of Drift, the smoky gradient of the pill (LAB/design/tokens.md §4): four soft clouds, one per
+ * The app's still-life of Drift, the smoky gradient of the pill: four soft clouds, one per
  * smoke colour, wandering on Lissajous paths (the spec's tier C, "blobs", §4.8). It is the backdrop of the home
  * hero and the welcome steps. [level] (0..1, the microphone) makes it swell; with reduced motion it stands still.
  * Redraws at about 30 frames a second and only while attached and visible.
@@ -84,7 +84,7 @@ class Aurora(context: Context) : View(context) {
 
     companion object {
         /**
-         * Drift's "hero" look (LAB/design/spec.md §6.3): slow, folded smoke in the four smoke colours over the
+         * Drift's "hero" look: slow, folded smoke in the four smoke colours over the
          * surface colour, calm in the middle where the canopy sits and full at the edges. The microphone level
          * pulls the plume inward. Written for this app; the pill has its own, richer Drift.
          */
