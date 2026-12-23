@@ -21,9 +21,9 @@ import kotlin.math.pow
 import kotlin.math.sin
 
 /**
- * Aura: the glow that runs round the whole screen while Parachute is in charge of the phone (design/tokens.md
- * section 5). It follows the display's rounded corners, sweeps in from the pill, travels slowly round the screen
- * and breathes out when the work ends; while a step waits for approval it turns amber and slow.
+ * Aura: the glow that runs round the whole screen while Parachute is in charge of the phone. It follows
+ * the display's rounded corners, sweeps in from the pill, travels slowly round the screen and breathes out when
+ * the work ends; while a step waits for approval it turns amber and slow.
  *
  * It is drawn in four thin strips along the screen edges, each its own small window that never takes touches
  * ([Overlay] adds and removes them through [host]). The middle of the screen has no Parachute window over it at

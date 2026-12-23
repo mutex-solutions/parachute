@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: MIT
+// Origin: OpenPhoneUse (https://github.com/joungminsung/OpenPhoneUse), commit 1230431,
+// app/src/main/java/com/phoneuse/service/IdleWaiter.kt. Copyright (c) 2026 joungminsung.
+// Changed by Parachute: OWN_PACKAGE; an edited text field counts as a change of the screen.
 package com.phoneuse.service
 
 import com.phoneuse.screen.TreeCompressor

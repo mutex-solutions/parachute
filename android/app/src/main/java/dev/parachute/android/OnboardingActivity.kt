@@ -26,7 +26,7 @@ import dev.parachute.android.assist.AssistantService
 import dev.parachute.android.assist.ParachuteTile
 
 /**
- * The welcome screen (LAB/design/spec.md §6.3), built to get from a fresh install to a listening assistant in under
+ * The welcome screen, built to get from a fresh install to a listening assistant in under
  * a minute: a hero with the live smoke, a progress line ("1 of 3 done"), then the three needed steps as rows
  * (microphone, accessibility, key), and, optional, the assistant role and the Quick Settings tile.
  *

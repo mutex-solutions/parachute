@@ -155,7 +155,7 @@ pub fn css(t: &Theme, shape: Shape, reduce_motion: bool) -> String {
     } else {
         ""
     };
-    // Design tokens (LAB/design/tokens.md): supporting text at 76 % (88 % on light themes, to
+    // Design tokens: supporting text at 76 % (88 % on light themes, to
     // keep 4.5:1), hints at 55 %, hairline 12 %, fills 9/15/22 %.
     out.push_str(&format!(
         r#"

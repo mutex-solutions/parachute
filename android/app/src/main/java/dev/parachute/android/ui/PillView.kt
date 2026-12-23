@@ -33,7 +33,7 @@ import kotlin.math.sin
 
 /**
  * The pill: Parachute's one object on screen, at the top centre under the status bar. It draws every [UiState]
- * and grows in place between them on springs (design/tokens.md sections 3, 6 and 7). The view is the root of a
+ * and grows in place between them on springs. The view is the root of a
  * window across the top of the screen that never takes touches (so the pill can move and glow freely without the
  * window resizing every frame); touches reach it through the small touch window that [Overlay] keeps exactly
  * over the pill and that asks [hitAt] what was tapped.
@@ -345,7 +345,7 @@ internal class PillView(context: Context) : ViewGroup(context) {
 
     val visible: Boolean get() = shown
 
-    /** A light touch of the motor for the moments that matter (design/spec.md section 8). */
+    /** A light touch of the motor for the moments that matter. */
     private fun haptic(s: Scene, first: Boolean) {
         val tick = { c: Int -> performHapticFeedback(c) }
         when {
@@ -954,7 +954,7 @@ internal class PillView(context: Context) : ViewGroup(context) {
     }
 
     /**
-     * The mark: a parachute canopy in a 24 x 24 box (design/spec.md section 1.1). The dome never changes; the
+     * The mark: a parachute canopy in a 24 x 24 box. The dome never changes; the
      * lower half and the motion say what the pill is doing.
      */
     private fun drawGlyph(canvas: Canvas, s: Scene, cx: Float, cy: Float, alpha: Float, now: Long) {

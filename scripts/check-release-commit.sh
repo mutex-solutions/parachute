@@ -1,6 +1,6 @@
 #!/bin/sh
-# Fails unless the commit is on origin/main, where changes need a reviewed pull
-# request. A tag can be put on any commit, so the release workflow asks first.
+# Fails unless the commit is on origin/main. A tag can be put on any commit, so
+# the release workflow asks first.
 #   scripts/check-release-commit.sh COMMIT     (needs the full history of main)
 set -eu
 COMMIT=${1:?usage: check-release-commit.sh COMMIT}

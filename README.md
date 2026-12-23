@@ -62,7 +62,7 @@ parachute doctor && parachute demo   # check the desktop and watch it act; no mo
 Then follow [Getting started on Omarchy](https://mutex.solutions/docs/parachute/start/omarchy/).
 
 **Android** (11 or newer): download
-[`parachute-0.4.0.apk`](https://github.com/mutex-solutions/parachute/releases/latest) from the latest release
+`parachute-X.Y.Z.apk` from the [latest release](https://github.com/mutex-solutions/parachute/releases/latest)
 and open it on the phone. The app walks you through the rest;
 [Getting started on Android](https://mutex.solutions/docs/parachute/start/android/) has every step.
 
@@ -121,7 +121,8 @@ assistant gesture, the Quick Settings tile or a long-press on the app icon.
 One setup screen on both platforms: paste a key, and Parachute finds the provider's models and picks one. For
 speech it starts with what the device has: the phone's own speech recognition and voice, or the dictation tool
 Omarchy uses. ElevenLabs, your own speech server and TypeSafe Jev (it double-checks that a task is done) are
-optional. **Save and test** says what works and what to fix; `parachute setup check` does the same in a terminal.
+optional. On a fresh Omarchy voice out is off: questions and answers are shown, not spoken, until you choose one.
+**Save and test** says what works and what to fix; `parachute setup check` does the same in a terminal.
 
 Use any Anthropic Messages or OpenAI-compatible endpoint, including a local one. Every key is in the [configuration reference](https://mutex.solutions/docs/parachute/reference/configuration/).
 
@@ -173,11 +174,11 @@ OpenAI Skydive is a voice agent for the Mac that is part of a ChatGPT plan. Para
 | | Parachute | OpenAI Skydive |
 |---|---|---|
 | Platforms | Linux (Omarchy/Hyprland first, GNOME) and Android | macOS |
-| On the phone | Runs on the phone itself, no computer needed | — |
+| On the phone | Runs on the phone itself, no computer needed | No |
 | Models | Any Anthropic Messages or OpenAI-compatible endpoint, including local ones | OpenAI's, with a ChatGPT plan |
 | How it sees apps | The accessibility tree, read fresh before every step | Screen recording |
-| Before risky steps | Asks you first (Buy, Pay, Send, Call, Delete, system-changing shell commands) | — |
-| After the task | An independent check that the task is really done | — |
+| Before risky steps | Asks first when it recognises one (Buy, Pay, Send, Call, Delete, system-changing shell commands) | Reviews some actions and can ask you to approve |
+| After the task | An independent check that the task is really done | Not documented |
 | Source | Open, Apache-2.0 | Closed |
 
 Parachute is not affiliated with OpenAI. Skydive is OpenAI's product; the comparison describes public behaviour at the time of writing.
@@ -209,8 +210,9 @@ Issues and pull requests are welcome. Start with [CONTRIBUTING.md](CONTRIBUTING.
 
 ## Security
 
-Report a vulnerability in private, as the [security policy](SECURITY.md) describes. Please do not open a public
-issue for one.
+Report a vulnerability in private with GitHub's
+[Report a vulnerability](https://github.com/mutex-solutions/parachute/security/advisories/new) form, as the
+[security policy](SECURITY.md) describes. Please do not open a public issue for one.
 
 ## License
 

@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: MIT
+// Origin: OpenPhoneUse (https://github.com/joungminsung/OpenPhoneUse), commit 1230431,
+// app/src/main/java/com/phoneuse/screen/UiNode.kt. Copyright (c) 2026 joungminsung.
+// Changed by Parachute: withoutPasswordText added.
 package com.phoneuse.screen
 
 data class Bounds(val left: Int, val top: Int, val right: Int, val bottom: Int) {

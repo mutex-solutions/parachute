@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Origin: the shaders are an AGSL port of Parachute's reference effects (design/mock/effect.js, MIT OR Apache-2.0).
+// Origin: the shaders are an AGSL port of Parachute's own reference effects, drawn for this project (MIT OR Apache-2.0).
 // The simplex noise function `snoise` is from "webgl-noise" by Ian McEwan (Ashima Arts) and Stefan Gustavson,
 // https://github.com/ashima/webgl-noise, MIT licence (see NOTICE).
 package dev.parachute.android.ui
@@ -234,7 +234,7 @@ internal object Smoke {
         if (tau <= 0f) target else cur + (target - cur) * (1f - exp(-dt / tau))
 }
 
-/** The smoke presets of the states (design/tokens.md section 4.6). */
+/** The smoke presets of the states. */
 internal enum class DriftPreset { OPEN, LISTEN, HEARD, THINK, ASK, APPROVE, WORK, ERROR, DONE, IDLE, CLOSE }
 
 /** Which of the palettes a preset uses. */

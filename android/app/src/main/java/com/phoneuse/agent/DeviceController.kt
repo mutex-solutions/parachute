@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Origin: OpenPhoneUse (https://github.com/joungminsung/OpenPhoneUse), commit 1230431,
+// app/src/main/java/com/phoneuse/agent/DeviceController.kt. Copyright (c) 2026 joungminsung.
 package com.phoneuse.agent
 
 import com.phoneuse.screen.Bounds

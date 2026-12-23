@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: MIT
+// Origin: OpenPhoneUse (https://github.com/joungminsung/OpenPhoneUse), commit 1230431,
+// app/src/main/java/com/phoneuse/service/AccessibilityDeviceController.kt. Copyright (c) 2026 joungminsung.
+// Changed by Parachute: overlay hand-off removed; the settings-panel check moved to model/SettingsPanel.kt.
 package com.phoneuse.service
 
 import android.accessibilityservice.AccessibilityService

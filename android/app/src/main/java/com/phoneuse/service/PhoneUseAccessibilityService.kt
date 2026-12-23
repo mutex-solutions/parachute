@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: MIT
+// Origin: OpenPhoneUse (https://github.com/joungminsung/OpenPhoneUse), commit 1230431,
+// app/src/main/java/com/phoneuse/service/PhoneUseAccessibilityService.kt. Copyright (c) 2026 joungminsung.
+// Changed by Parachute: rewritten; it keeps the members the copied files use.
 package com.phoneuse.service
 
 import android.accessibilityservice.AccessibilityService

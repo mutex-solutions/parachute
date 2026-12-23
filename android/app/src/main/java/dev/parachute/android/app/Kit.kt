@@ -26,8 +26,8 @@ import dev.parachute.android.AppSettings
 import dev.parachute.android.R
 
 /**
- * The app's small widget kit: Material You shapes and colours on plain Views (no AndroidX, no Compose; why is in
- * LAB/reports/android-app.md). Colours come from the colors.xml files under res/, which map to the phone's dynamic
+ * The app's small widget kit: Material You shapes and colours on plain Views (no AndroidX, no Compose, to
+ * keep the app small). Colours come from the colors.xml files under res/, which map to the phone's dynamic
  * palette on Android 12+ and to the brand's Dusk palette before it. Sizes are in dp.
  */
 object Kit {

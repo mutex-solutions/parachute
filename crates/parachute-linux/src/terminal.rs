@@ -340,7 +340,7 @@ mod tests {
         }
     }
 
-    /// sec-deps-fable #20: the shell gets exactly the approved text.
+    /// The shell gets exactly the approved text.
     #[test]
     fn the_shell_receives_the_command_unchanged() {
         let Some(bash) = Bash::start("exact") else { return };
@@ -360,7 +360,7 @@ mod tests {
         );
     }
 
-    /// sec-deps-fable #2: a pager left open by `git log` does not run what is typed next.
+    /// A pager left open by `git log` does not run what is typed next.
     #[test]
     fn a_pager_in_the_session_starts_no_program() {
         let has_less = command("less").arg("-V").stdout(Stdio::null()).status();
@@ -380,7 +380,7 @@ mod tests {
         assert!(bash.wait_for("not available"), "{}", screen());
     }
 
-    /// hunt-linux-fable #1: a session whose name only starts with ours is not ours.
+    /// A session whose name only starts with ours is not ours.
     #[test]
     fn another_session_with_our_name_as_prefix_is_left_alone() {
         let Some(bash) = Bash::start("prefix") else { return };
@@ -417,7 +417,7 @@ mod tests {
         assert!(pane(&server).is_ok());
     }
 
-    /// cross-linux-opus E: scrolled up (copy mode), and with a second window in front.
+    /// Scrolled up (copy mode), and with a second window in front.
     #[test]
     fn a_scrolled_or_covered_pane_still_gets_the_command() {
         let Some(bash) = Bash::start("scrolled") else {
@@ -431,7 +431,6 @@ mod tests {
         assert_eq!(bash.output_of("echo two > out"), "two\n");
     }
 
-    /// cross-linux-astra new #4.
     #[test]
     fn capture_returns_no_more_lines_than_asked() {
         let Some(bash) = Bash::start("lines") else { return };
@@ -442,7 +441,7 @@ mod tests {
         assert!(text.contains("line-150") && !text.contains("line-080"), "{text}");
     }
 
-    /// cross-linux-opus A: the marker in the typed line is not the marker in the output.
+    /// The marker in the typed line is not the marker in the output.
     #[test]
     fn a_typed_marker_is_not_output() {
         let typed = ["sleep 4; echo DONE-1".to_string()];
@@ -485,7 +484,7 @@ mod tests {
         assert!(seen, "{}", read());
     }
 
-    /// sec-deps-fable #4: nothing that acts as a key press reaches the shell.
+    /// Nothing that acts as a key press reaches the shell.
     #[test]
     fn control_characters_never_reach_the_shell() {
         for command in [
