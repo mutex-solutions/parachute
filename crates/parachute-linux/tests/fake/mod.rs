@@ -118,7 +118,7 @@ pub fn window(address: &str, title: &str, class: &str, pid: u32) -> Value {
 }
 
 pub struct Desktop {
-    dir: PathBuf,
+    pub dir: PathBuf,
     daemon: Child,
     address: String,
     pub world: Arc<Mutex<World>>,
