@@ -181,7 +181,7 @@ class VoiceInput(
      * instead does not work: Google's service then sends a final without text. When ours hears nothing, the yes is
      * "faint" and the step needs a tap.
      */
-    private fun system(id: Int, onDevice: Boolean, testAudio: File?, answer: Boolean, again: Boolean = false) {
+    private fun system(id: Int, onDevice: Boolean, testAudio: File?, answer: Boolean) {
         if (!onDevice && !SpeechRecognizer.isRecognitionAvailable(context)) {
             fail(id, "Voice input isn't available on this device. Add an ElevenLabs key in Settings.")
             return
@@ -226,17 +226,6 @@ class VoiceInput(
                 .putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
                 .putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_SAMPLING_RATE, Capture.SAMPLE_RATE)
         }
-        // Now and then a recognizer that starts right after another one ended never answers: no "ready", no error, and
-        // a "stop" said into it is lost. Then a new one is started, once. A test file cannot be read twice.
-        val deaf = Runnable {
-            if (id != session || recognizer !== r || speech) return@Runnable
-            Log.w(TAG, "the recognizer does not answer ($engine)")
-            if (again) { fail(id, "Voice input did not start. Try again in a moment."); return@Runnable }
-            recognizer = null
-            runCatching { r.cancel(); r.destroy() }
-            feed?.on = false
-            system(id, onDevice, null, answer, again = true)
-        }
         r.setRecognitionListener(object : RecognitionListener {
             private var partial = ""
             private var lastVoiceAt = 0L
@@ -244,11 +233,7 @@ class VoiceInput(
             private var startedAt = SystemClock.uptimeMillis()
 
             /** Of this turn and of this engine: the on-device one may have been replaced by the default service. */
-            private fun current(block: () -> Unit) {
-                if (id != session || recognizer !== r) return
-                main.removeCallbacks(deaf) // It answers.
-                block()
-            }
+            private fun current(block: () -> Unit) { if (id == session && recognizer === r) block() }
             private fun texts(b: Bundle?) = b?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
             /** [final]: the recognizer's last word, with its [confidence] (0..1, below 0 when it has none). */
             private fun finish(text: String, final: Boolean = false, confidence: Float = -1f) {
@@ -264,7 +249,7 @@ class VoiceInput(
                 deliver(id, text, VoiceTiming(engine, if (lastVoiceAt > 0) minOf(lastVoiceAt, end) else end, end, now, doubt))
             }
 
-            override fun onReadyForSpeech(params: Bundle?) = current { Log.d(TAG, "ready") }
+            override fun onReadyForSpeech(params: Bundle?) { Log.d(TAG, "ready") }
             override fun onBeginningOfSpeech() = current { Log.d(TAG, "speech began"); speech = true; startedAt = SystemClock.uptimeMillis(); lastVoiceAt = startedAt }
             override fun onRmsChanged(rmsdB: Float) = current {
                 if (rmsdB >= VOICE_RMS_DB && endpointAt == 0L) lastVoiceAt = SystemClock.uptimeMillis()
@@ -318,7 +303,6 @@ class VoiceInput(
         })
         try {
             r.startListening(intent)
-            if (testAudio == null) main.postDelayed(deaf, if (again) READY_AGAIN_MS else READY_MS)
         } catch (e: RuntimeException) {
             fail(id, "Voice input could not start.")
         }
@@ -373,10 +357,6 @@ class VoiceInput(
 
         private const val TAG = "ParachuteVoice"
         private const val FINAL_WAIT_MS = 1_500L
-
-        /** How long a recognizer may take to say that it listens (normally under a second), and the second one. */
-        private const val READY_MS = 2_000L
-        private const val READY_AGAIN_MS = 5_000L
         /** Ten seconds of 20 ms frames. */
         private const val FEED_FRAMES = 500
         private const val ANSWER_FINAL_WAIT_MS = 4_000L
