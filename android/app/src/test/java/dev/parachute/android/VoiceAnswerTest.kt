@@ -602,6 +602,27 @@ class VoiceAnswerTest : AppTest() {
         assertEquals(listOf("first", "first"), started)
     }
 
+    /** A recognizer that never answers is replaced, so that a "stop" during a task is heard (first-run bug M3). */
+    @Test fun aRecognizerThatNeverAnswersIsReplacedDuringATask() {
+        val s = session(); working(s, "first")
+        until("it listens for a stop") { idle(100); mic(s) }
+        val deaf = org.robolectric.shadows.ShadowSpeechRecognizer.getLatestSpeechRecognizer()
+        idle(2_100)
+        assertTrue("a new one listens", deaf !== org.robolectric.shadows.ShadowSpeechRecognizer.getLatestSpeechRecognizer() && mic(s))
+        say("stop")
+        assertTrue("the task is told to stop", TaskRunner.stopping)
+        finishTask()
+    }
+
+    @Test fun aRecognizerThatAnswersIsKept() {
+        val s = session(); working(s, "first")
+        until("it listens for a stop") { idle(100); mic(s) }
+        val first = org.robolectric.shadows.ShadowSpeechRecognizer.getLatestSpeechRecognizer()
+        recognizer().triggerOnReadyForSpeech(android.os.Bundle())
+        idle(4_000)
+        assertTrue(first === org.robolectric.shadows.ShadowSpeechRecognizer.getLatestSpeechRecognizer() && mic(s))
+    }
+
     /** "I can't do that": nothing is asked, and "try again" still runs the same task (first-run bug M4). */
     @Test fun tryAgainAlsoWorksWhenNothingWasAsked() {
         offered("retry", ""); say("yes"); idle(500)
