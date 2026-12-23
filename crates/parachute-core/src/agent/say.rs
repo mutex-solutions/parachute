@@ -243,6 +243,10 @@ fn gave_up(why: &str) -> String {
     if why.is_empty() {
         return "I can't do that.".into();
     }
+    // A question to the user ("Which Anna?") is no refusal: it waits for the answer.
+    if why.ends_with(['?', '？']) {
+        return sentence(&why);
+    }
     let low = why.to_lowercase();
     // A reason that already speaks in the first person needs no second "I can't".
     if ["i ", "i'", "i’", "sorry"].iter().any(|p| low.starts_with(p)) {
@@ -384,6 +388,10 @@ mod tests {
             "I cannot see any Wi-Fi switch here."
         );
         assert_eq!(outcome(End::GaveUp, " ").user_text(), "I can't do that.");
+        assert_eq!(
+            outcome(End::GaveUp, "there are two Tea timers. Which one?").user_text(),
+            "There are two Tea timers. Which one?"
+        );
     }
 
     #[test]

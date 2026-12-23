@@ -79,7 +79,7 @@ class VoiceAnswerTest : AppTest() {
         settings { it.copy(voiceOut = "phone") }
         riskyStep(allowed)
         val s = session(); type(s, "delete the timer")
-        until("the question is spoken") { Speaker.speaking == ASKED }
+        until("the question is spoken") { Speaker.lastSaid == ASKED && StepAsk.current != null }
         idle(2_000)
         // The phone's voice of the tests ends a line at once or never: hold it here.
         setField(Speaker, "speaking", ASKED)

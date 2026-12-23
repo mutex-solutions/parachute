@@ -479,7 +479,8 @@ pub fn heard(request: &Value) -> Value {
     };
     let next = [Offer::TryAgain, Offer::DidItWork, Offer::Tell]
         .into_iter()
-        .find(|o| o.name() == part("offer"))
+        // "That's all, thanks" ends the session; it is no answer, whatever was asked.
+        .find(|o| o.name() == part("offer") && !is_goodbye(text))
         .map_or(Next::Request, |o| ask::after_offer(o, text));
     let mut out = json!({
         "ok": true, "answer": answer, "stop": is_stop(text), "goodbye": is_goodbye(text),
@@ -732,6 +733,13 @@ mod tests {
         };
         assert_eq!(offered("try_again", "yes")["next"], "again");
         assert_eq!(offered("did_it_work", "no")["next"], "no");
+        for offer in ["try_again", "did_it_work", "tell"] {
+            assert_eq!(
+                offered(offer, "That's all, thanks.")["next"],
+                "request",
+                "{offer}: it closes"
+            );
+        }
         let told = offered("tell", "Anna Schmidt");
         assert_eq!(told["next"], "told");
         assert!(

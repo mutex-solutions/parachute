@@ -188,6 +188,8 @@ fn command(cmd: &str) -> String {
     let has = |w: &str| words.contains(&w);
     if ["rm", "rmdir", "shred", "-delete"].iter().any(|w| has(w)) {
         "Run a command that deletes files?"
+    } else if has("trash") || has("trash-put") {
+        "Move it to the trash?"
     } else if has("shutdown") || has("reboot") || has("poweroff") {
         "Shut down or restart the computer?"
     } else if has("sudo") {
@@ -488,6 +490,7 @@ mod tests {
             (r#"click "Empty Trash""#, "", "Empty Trash?"),
             ("press Enter in Slack (may send a message)", "", "Send it?"),
             ("run `rm -rf ~/old`", "", "Run a command that deletes files?"),
+            ("run `gio trash ~/old`", "", "Move it to the trash?"),
             ("run `make install`", "", "Run this command?"),
         ] {
             assert_eq!(question(what, subject), said);

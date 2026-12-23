@@ -386,9 +386,10 @@ pub fn run(a: ListenArgs) -> Result<i32> {
             continue;
         }
         let mut task = heard.text.clone();
-        let offer = standing
-            .take()
-            .filter(|o| heard.speech_start.unwrap_or(heard.text_at) < o.until);
+        // "That's all, thanks" ends the session; it is no answer, whatever was asked.
+        let offer = standing.take().filter(|o| {
+            heard.speech_start.unwrap_or(heard.text_at) < o.until && !utterance::is_goodbye(&heard.text)
+        });
         match offer.map(|o| (ask::after_offer(o.offer, &heard.text), o)) {
             Some((Next::Again, o)) => task = o.task,
             Some((Next::Told, o)) => task = ask::told(&o.task, &o.asked, &heard.text),
