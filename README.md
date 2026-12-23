@@ -95,9 +95,9 @@ While it works, the screen edge glows and a mark shows where it clicks and types
 ### It asks before anything risky
 
 Buy, Pay, Send, Call, Delete, or a shell command that changes the system: Parachute stops and asks in the pill.
-With the plan check on, it also shows its plan before it starts. In a voice session you can just say yes or no:
-only a clear yes counts, and no answer means no. A payment always needs a tap on the pill. It also asks aloud
-("Delete Tea?") when Voice out is set; on a fresh Omarchy it is off, so the question is only shown.
+With the plan check on, it also shows its plan before it starts. When you started it by voice, it asks aloud
+too ("Send it?"), and you can just say yes or no: only a clear, clearly heard yes counts, and no answer means no.
+Payments and money transfers always need a tap on the pill. What looks private is shown there and not read out.
 
 <p align="center">
   <img src="docs/images/pill-approval.png" alt="The pill asking for approval before a risky step" width="49%">
@@ -121,7 +121,8 @@ assistant gesture, the Quick Settings tile or a long-press on the app icon.
 One setup screen on both platforms: paste a key, and Parachute finds the provider's models and picks one. For
 speech it starts with what the device has: the phone's own speech recognition and voice, or the dictation tool
 Omarchy uses. ElevenLabs, your own speech server and TypeSafe Jev (it double-checks that a task is done) are
-optional. **Save and test** says what works and what to fix; `parachute setup check` does the same in a terminal.
+optional. On a fresh Omarchy voice out is off: questions and answers are shown, not spoken, until you choose one.
+**Save and test** says what works and what to fix; `parachute setup check` does the same in a terminal.
 
 Use any Anthropic Messages or OpenAI-compatible endpoint, including a local one. Every key is in the [configuration reference](https://mutex.solutions/docs/parachute/reference/configuration/).
 
