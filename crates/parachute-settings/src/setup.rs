@@ -4,6 +4,7 @@
 
 use parachute_config::Config;
 use parachute_config::speech::{DICTATION, Places};
+use parachute_core::agent::model::{Api, HttpModel, vendor_of};
 
 pub const TITLE: &str = "Set up Parachute";
 pub const HELP: &str = "One key is enough. Everything else has a working default.";
@@ -125,17 +126,15 @@ pub struct Endpoint {
 
 impl Endpoint {
     pub fn of(cfg: &Config) -> Self {
-        let env = |names: &[&str]| {
-            names
-                .iter()
-                .find_map(|n| std::env::var(n).ok().filter(|v| !v.trim().is_empty()))
-                .unwrap_or_default()
-        };
+        // As runs do: a vendor's own key counts only for that vendor's address.
+        let vendor = |api| HttpModel::vendor_key(api, |n| cfg.var(n)).map_or(String::new(), |(_, key)| key);
         let eff = |k: &str| cfg.effective(k).0.trim().to_string();
-        let anthropic = env(&["ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY"]);
-        let openai = env(&["OPENAI_API_KEY"]);
+        let anthropic = vendor(Api::Anthropic);
+        let openai = vendor(Api::OpenAi);
         let (key, address) = (eff("secrets.api_key"), eff("model.base_url"));
-        let openai_only = key.is_empty() && anthropic.is_empty() && !openai.is_empty();
+        // A server of one's own without a key is spoken to in the OpenAI style.
+        let own_server = !address.is_empty() && vendor_of(&address).is_none();
+        let openai_only = key.is_empty() && anthropic.is_empty() && (own_server || !openai.is_empty());
         let provider = Provider::of(&eff("model.provider"), &address, openai_only);
         let key = match provider {
             _ if !key.is_empty() => key,
@@ -365,6 +364,15 @@ mod tests {
         assert_eq!(Anthropic.saved_address("https://api.anthropic.com/v1/"), "");
         assert_eq!(OpenAi.saved_address("https://api.openai.com/v1"), "");
         assert_eq!(Other.saved_address(" http://h:1/v1/ "), "http://h:1/v1");
+    }
+
+    #[test]
+    fn a_server_without_a_key_is_shown_as_other() {
+        let c = cfg("own-server", &[("model.base_url", "http://localhost:11434/v1")]);
+        let e = Endpoint::of(&c);
+        assert_eq!((e.provider, e.key.as_str()), (Provider::Other, ""));
+        let c = cfg("vendor", &[("model.base_url", "https://api.anthropic.com")]);
+        assert_eq!(Endpoint::of(&c).provider, Provider::Anthropic);
     }
 
     #[test]

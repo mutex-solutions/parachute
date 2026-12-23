@@ -587,7 +587,11 @@ fn model() -> Vec<Line> {
         " (the standard one)"
     };
     let host = host_of(&m.base_url).to_string();
-    let settings = Line::ok("model", format!("{}{default}, {api} API.", m.model));
+    let mut detail = format!("{}{default}, {api} API.", m.model);
+    if let Some(name) = HttpModel::withheld_key(env) {
+        detail.push_str(&format!(" No key: {name} is not sent to {host}."));
+    }
+    let settings = Line::ok("model", detail);
     let (url, headers) = m.models_request();
     let endpoint = match get(&url, &headers) {
         Ok(r) => {

@@ -196,3 +196,75 @@ fn the_agents_shell_does_not_get_the_keys() {
     let leaked: Vec<&str> = seen.lines().filter(|l| l.contains(KEY)).collect();
     assert!(leaked.is_empty(), "{leaked:?}");
 }
+
+/// A stand-in model server: answers every request with an empty model list and keeps what it got.
+fn model_server() -> (String, std::sync::Arc<std::sync::Mutex<String>>) {
+    use std::io::{Read, Write};
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/v1", server.local_addr().unwrap());
+    let got = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let seen = got.clone();
+    std::thread::spawn(move || {
+        for mut c in server.incoming().flatten() {
+            let _ = c.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+            let mut head = Vec::new();
+            let mut byte = [0];
+            while !head.ends_with(b"\r\n\r\n") && matches!(c.read(&mut byte), Ok(1)) {
+                head.push(byte[0]);
+            }
+            seen.lock().unwrap().push_str(&String::from_utf8_lossy(&head));
+            let _ = c.write_all(
+                b"HTTP/1.1 200 OK\r\ncontent-length: 11\r\nconnection: close\r\n\r\n{\"data\":[]}",
+            );
+        }
+    });
+    (url, got)
+}
+
+/// astra-web-update-2 #1: `config show` said there is no key, and the local server got one.
+#[test]
+fn a_cloud_key_in_the_environment_is_not_sent_to_a_local_server() {
+    let home = Home::new("local");
+    let (url, got) = model_server();
+    let config =
+        |base: &str| format!("[model]\nprovider = \"openai\"\nbase_url = \"{base}\"\nname = \"qwen3:32b\"\n");
+    home.write("config.toml", &config(&url));
+    for name in ["OPENAI_API_KEY", "ANTHROPIC_API_KEY"] {
+        for args in [&["doctor"][..], &["setup", "check"]] {
+            got.lock().unwrap().clear();
+            let text = printed(&home.command(args).env(name, KEY).output().unwrap());
+            let request = got.lock().unwrap().clone();
+            assert!(request.contains("/v1/"), "{args:?} asked nothing: {text}");
+            assert!(!request.contains(KEY), "{args:?} sent {name}: {request}");
+            assert!(!text.contains(KEY), "{text}");
+            // The report is wrapped to the terminal.
+            let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            assert!(
+                args != ["doctor"] || words.contains(&format!("{name} is not sent to 127.0.0.1")),
+                "{text}"
+            );
+        }
+        let show = printed(&home.command(&["config", "show"]).env(name, KEY).output().unwrap());
+        let row = show.lines().find(|l| l.starts_with("api_key ")).unwrap();
+        assert!(
+            row.contains("(unset)") && row.contains(&format!("{name} is set too, but is not sent")),
+            "{row}"
+        );
+    }
+    // The vendor's own address: the key is used, and the row says so.
+    home.write("config.toml", &config("https://api.openai.com/v1"));
+    let show = |args: &[&str]| {
+        let out = home.command(args).env("OPENAI_API_KEY", KEY).output();
+        printed(&out.unwrap())
+    };
+    let text = show(&["config", "show"]);
+    let row = text.lines().find(|l| l.starts_with("api_key ")).unwrap();
+    assert!(
+        !row.contains("(unset)") && row.contains("environment; OPENAI_API_KEY is used"),
+        "{row}"
+    );
+    let json = show(&["config", "show", "--json"]);
+    assert!(!text.contains(KEY) && !json.contains(KEY), "{text}{json}");
+    let json: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(json["secrets.api_key"]["source"], "environment");
+}

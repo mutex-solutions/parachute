@@ -100,7 +100,17 @@ fn model() -> Found {
     let start = Instant::now();
     match model.complete("You are a connection test.", &[ask]) {
         Ok(_) => works(&model.model, start),
-        Err(e) => (Some(false), plain(&format!("{e:#}"), &model.model)),
+        Err(e) => {
+            let error = format!("{e:#}");
+            let refused = ["HTTP 401", "HTTP 403"].iter().any(|s| error.contains(s));
+            match HttpModel::withheld_key(|n| std::env::var(n).ok()).filter(|_| refused) {
+                Some(name) => (
+                    Some(false),
+                    format!("This address wants a key. {name} is not sent there: paste the key in Settings."),
+                ),
+                None => (Some(false), plain(&error, &model.model)),
+            }
+        }
     }
 }
 
