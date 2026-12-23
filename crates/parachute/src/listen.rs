@@ -706,10 +706,14 @@ fn stt_failed(error: &str) -> &'static str {
 }
 
 /// What `text` means while `offer` stands. A stop comes before everything else: as the answer to
-/// "Which Anna?" it would start the task again.
+/// "Which Anna?" it would start the task again. When nothing was asked it closes the session.
 fn after_offer(offer: Offer, text: &str) -> Next {
     if utterance::stops_work(text, true) {
-        Next::Stopped
+        if offer.asks() {
+            Next::Stopped
+        } else {
+            Next::Request
+        }
     } else {
         ask::after_offer(offer, text)
     }
@@ -975,6 +979,11 @@ mod tests {
             outcome(End::GaveUp, "Which Anna should I write to?").offer(),
             Some(Offer::Tell)
         );
+        // Bug M4 of the first-run test: "try again" was a new request after this end.
+        assert_eq!(
+            outcome(End::GaveUp, "The app called Zebra Planner was not found.").offer(),
+            Some(Offer::Retry)
+        );
         // Never after a no, a stop, or a key that is refused again.
         assert_eq!(outcome(End::Refused, "x").offer(), None);
         assert_eq!(outcome(End::Stopped, "x").offer(), None);
@@ -999,6 +1008,11 @@ mod tests {
         assert_eq!(after_offer(Offer::Tell, "The next bus stop."), Next::Told);
         assert_eq!(after_offer(Offer::TryAgain, "yes"), Next::Again);
         assert_eq!(after_offer(Offer::DidItWork, "no"), Next::No);
+        // Nothing was asked: a stop closes the session, as without an offer.
+        for stop in ["Stop.", "Cancel.", "Never mind."] {
+            assert_eq!(after_offer(Offer::Retry, stop), Next::Request, "{stop}");
+        }
+        assert_eq!(after_offer(Offer::Retry, "Try again."), Next::Again);
     }
 
     #[test]

@@ -175,8 +175,62 @@ const FIRST_THINGS: &[&str] = &[
     "steps", "lesson", "draft", "semester",
 ];
 
+/// Nouns that make "plan 1 …" one, besides [`FIRST_THINGS`] ("plan one hour for sport").
+const ONE_THINGS: &[&str] = &[
+    "hour", "minute", "night", "evening", "morning", "weekend", "lunch", "dinner", "party", "event",
+    "session", "call", "visit", "workout", "walk", "route", "task", "thing", "more", "of", "for",
+];
+
+/// Words that begin a command. After "plan 1" they show that "first" was said.
+const COMMANDS: &[&str] = &[
+    "open", "close", "start", "stop", "launch", "quit", "delete", "remove", "erase", "clear", "empty",
+    "clean", "rename", "move", "copy", "create", "make", "add", "send", "write", "type", "reply", "turn",
+    "switch", "set", "change", "enable", "disable", "install", "update", "download", "upload", "go", "find",
+    "search", "show", "tell", "read", "check", "play", "pause", "press", "click", "tap", "select", "buy",
+    "order", "pay", "book", "save", "print", "run", "restart", "reboot", "then", "and",
+];
+
+/// How a phrase of [`PHRASES`] was heard.
+#[derive(Clone, Copy, PartialEq)]
+enum Match {
+    /// Word for word, or "1st" for "first".
+    Exact,
+    /// "1" or "one" for "first".
+    Number,
+}
+
+/// Compares the words of `phrase` with the start of `heard`. Speech recognition writes "first" as
+/// "1st" or "1", for the same recording and only because the silence around it was different.
+fn match_phrase(phrase: &[&str], heard: &[(String, usize)]) -> Option<Match> {
+    if heard.len() < phrase.len() {
+        return None;
+    }
+    let mut how = Match::Exact;
+    for (want, (got, _)) in phrase.iter().zip(heard) {
+        match (*want, got.as_str()) {
+            (w, g) if w == g => {}
+            ("first", "1st") => {}
+            ("first", "1" | "one") => how = Match::Number,
+            _ => return None,
+        }
+    }
+    Some(how)
+}
+
+/// Whether `rest`, what follows a phrase, goes on inside the same word or number ("first-aid",
+/// "1:1", "1.5").
+fn goes_on(rest: &str, how: Match) -> bool {
+    let mut chars = rest.chars();
+    let mark = chars.next().filter(|c| !c.is_whitespace());
+    mark.is_some_and(|m| m == '-' || how == Match::Number) && chars.next().is_some_and(char::is_alphanumeric)
+}
+
 /// Does the request itself ask for a plan check ("Plan first: rename the folder
 /// …", "Okay, plan first, open …")? Returns whether, and the request without the phrase.
+///
+/// "Plan 1 …" is the same phrase when a pause or a command follows. When that is not clear, the
+/// plan is asked for with the request as it was heard: a question too many does no harm, and a run
+/// without the plan the user asked for does.
 pub fn wants_plan(task: &str) -> (bool, String) {
     let words = word_ends(task);
     let lead = ["hey", "ok", "okay", "please", "parachute", "and", "so"];
@@ -184,30 +238,43 @@ pub fn wants_plan(task: &str) -> (bool, String) {
         .iter()
         .take_while(|(w, _)| lead.contains(&w.as_str()))
         .count();
+    let whole = task.trim().to_string();
     for phrase in PHRASES {
         let p: Vec<&str> = phrase.split(' ').collect();
-        let has = words.len() > skip + p.len() - 1
-            && p.iter().zip(&words[skip..]).all(|(want, (got, _))| want == got);
-        if has {
-            let end = words[skip + p.len() - 1].1;
-            let next = words.get(skip + p.len()).map(|(w, _)| w.as_str());
-            let paused = !task[end..].starts_with(char::is_whitespace);
-            if *phrase == "plan first" && !paused && next.is_some_and(|w| FIRST_THINGS.contains(&w)) {
+        let Some(how) = match_phrase(&p, &words[skip..]) else {
+            continue;
+        };
+        let end = words[skip + p.len() - 1].1;
+        let next = words.get(skip + p.len()).map(|(w, _)| w.as_str());
+        let next_is = |list: &[&str]| next.is_some_and(|w| list.contains(&w));
+        let paused = !task[end..].starts_with(char::is_whitespace);
+        if goes_on(&task[end..], how) {
+            continue;
+        }
+        if !paused {
+            if *phrase == "plan first" && next_is(FIRST_THINGS) {
                 continue;
             }
-            let rest = task[end..].trim_start_matches(|c: char| !c.is_alphanumeric());
-            let lower = rest.to_lowercase();
-            let rest = ["and then ", "then "]
-                .iter()
-                .find(|p| lower.starts_with(**p))
-                .map_or(rest, |p| &rest[p.len()..]);
-            if rest.trim().is_empty() {
-                return (false, task.trim().to_string());
+            if how == Match::Number && !next_is(COMMANDS) {
+                let asks = *phrase == "plan first" && next.is_some() && !next_is(ONE_THINGS);
+                return (asks, whole);
             }
-            return (true, rest.trim().to_string());
+        } else if how == Match::Number && next.is_some_and(|w| w.starts_with(char::is_numeric)) {
+            // "Plan 1, 2 and 3".
+            continue;
         }
+        let rest = task[end..].trim_start_matches(|c: char| !c.is_alphanumeric());
+        let lower = rest.to_lowercase();
+        let rest = ["and then ", "then "]
+            .iter()
+            .find(|p| lower.starts_with(**p))
+            .map_or(rest, |p| &rest[p.len()..]);
+        if rest.trim().is_empty() {
+            return (false, whole);
+        }
+        return (true, rest.trim().to_string());
     }
-    (false, task.trim().to_string())
+    (false, whole)
 }
 
 const YES: &[&str] = &[
@@ -974,6 +1041,46 @@ mod tests {
             "plan my week",
             "Plan first.",
             "first plan the trip",
+        ] {
+            assert_eq!(wants_plan(said), (false, said.to_string()), "{said}");
+        }
+    }
+
+    /// Bug M2 of the first-run test: "Plan first: open Document Viewer." ran with no plan. The
+    /// first three are what Parakeet wrote for that one recording.
+    #[test]
+    fn plan_first_is_heard_as_a_number() {
+        for (said, task) in [
+            ("Plan 1 Open Document Viewer.", "Open Document Viewer."),
+            ("Plan 1st, Open Document Viewer.", "Open Document Viewer."),
+            ("Plan 1, Open Document Viewer.", "Open Document Viewer."),
+            ("plan one open the calculator", "open the calculator"),
+            (
+                "Plan 1. Delete the old logs folder.",
+                "Delete the old logs folder.",
+            ),
+            ("Okay, plan 1st open Files", "open Files"),
+            ("Show me the plan 1st, then open Files.", "open Files."),
+            ("Ask me 1st, delete the file", "delete the file"),
+            ("Ask me 1 delete the file", "delete the file"),
+            // Not clear: asked, and nothing of the request is lost.
+            ("Plan 1 archive my mail", "Plan 1 archive my mail"),
+        ] {
+            assert_eq!(wants_plan(said), (true, task.to_string()), "{said}");
+        }
+        for said in [
+            "Plan 1 day trip to Hue",
+            "Plan 1-day trip to Hue",
+            "Plan 1:1 with Anna",
+            "Plan 1.5 hours for sport",
+            "Plan one hour for sport",
+            "Plan 1, 2 and 3 are in the folder",
+            "Plan 1st aid training",
+            "Plan first-aid training",
+            "Plan 1.",
+            "Plan 10 meetings",
+            "Ask one question to Anna",
+            "Open plan 1",
         ] {
             assert_eq!(wants_plan(said), (false, said.to_string()), "{said}");
         }

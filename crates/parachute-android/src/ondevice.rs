@@ -491,14 +491,15 @@ pub fn heard(request: &Value) -> Value {
         Consent::No => "no",
         Consent::Unclear => "unclear",
     };
-    let next = [Offer::TryAgain, Offer::DidItWork, Offer::Tell]
+    let next = [Offer::TryAgain, Offer::DidItWork, Offer::Tell, Offer::Retry]
         .into_iter()
         // "That's all, thanks" ends the session; it is no answer, whatever was asked.
         .find(|o| o.name() == part("offer") && !is_goodbye(text))
         .map_or(Next::Request, |o| {
             // Before everything else: as the answer to "Which Anna?" a stop would run the task again.
+            // Where nothing was asked it closes the session.
             if stops_work(text, true) {
-                Next::Stopped
+                if o.asks() { Next::Stopped } else { Next::Request }
             } else {
                 ask::after_offer(o, text)
             }
@@ -800,6 +801,11 @@ mod tests {
                 "{offer}: it closes"
             );
         }
+        // "I can't do that": nothing was asked, so a stop closes, and "try again" runs it again.
+        assert_eq!(offered("retry", "Try again.")["next"], "again");
+        assert_eq!(offered("retry", "stop")["next"], "request");
+        assert_eq!(offered("retry", "stop")["stop"], true);
+        assert_eq!(offered("retry", "yes")["next"], "later");
         let told = offered("tell", "Anna Schmidt");
         assert_eq!(told["next"], "told");
         assert!(

@@ -117,7 +117,7 @@ abstract class AppTest {
         val text = q.optString("text")
         val stops = text == "stop" || text == "wait, stop"
         val answer = if (stops || text == "no") "no" else if (text == "yes") "yes" else "unclear"
-        val next = when { q.optString("offer").isEmpty() -> "request"; text == "stop" -> "stopped"; text == "um" -> "later"; q.optString("offer") == "tell" -> "told"; answer == "yes" -> if (q.optString("offer") == "did_it_work") "fine" else "again"; answer == "no" -> "no"; else -> "request" }
+        val next = when { q.optString("offer").isEmpty() -> "request"; q.optString("offer") == "retry" -> if (text == "try again") "again" else if (answer != "unclear" && text != "stop" || text == "um") "later" else "request"; text == "stop" -> "stopped"; text == "um" -> "later"; q.optString("offer") == "tell" -> "told"; answer == "yes" -> if (q.optString("offer") == "did_it_work") "fine" else "again"; answer == "no" -> "no"; else -> "request" }
         return JSONObject().put("ok", true).put("answer", answer).put("stop", text == "stop").put("goodbye", text == "that's all").put("stops_work", stops).put("only_answer", text in listOf("yes", "no", "um"))
             .put("next", next).put("task", "${q.optString("task")}\nTHE USER ANSWERED: $text").toString()
     }
