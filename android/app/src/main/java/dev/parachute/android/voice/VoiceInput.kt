@@ -114,10 +114,11 @@ class VoiceInput(
 
     /** Our own recording, then [transcribe] (ElevenLabs Scribe or your own speech server) turns the WAV into text. */
     private fun scribe(id: Int, engine: String, testAudio: File?, transcribe: (ByteArray) -> String) {
+        // Ours before its thread starts, so that [cancel] always finds it. It opens the microphone on that thread.
+        val c = Capture({ if (testAudio != null) FileSource(testAudio) else MicSource() }, endSilenceMs)
+        capture = c
         thread(name = "parachute-listen") {
             try {
-                val c = Capture(if (testAudio != null) FileSource(testAudio) else MicSource(), endSilenceMs)
-                main.post { if (id == session) capture = c else c.finish() }
                 var frames = 0
                 val heard = c.record(
                     onSpeech = { main.post { if (id == session) onState(State.LISTENING, "…") } },

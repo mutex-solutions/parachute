@@ -59,6 +59,8 @@ object PlanCheck {
         }
         // The microphone was open for this answer only.
         AssistantService.live?.answered()
+        // "Stop" may have begun before a tap said yes: the work waits for those words (a stop is told to the runner).
+        if (answer.optString("answer") == "approve") AssistantService.live?.hearOut()
         // The card goes the moment it is answered, before anything is done: after a yes the pill is back to
         // "Thinking…" with its Stop; a spoken answer shows as heard while the core reads it.
         if (UiBus.current is UiState.Plan) {

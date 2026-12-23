@@ -35,11 +35,11 @@ class PartsTest : AppTest() {
 
     @Test fun clicksDoNotCountAsSpeech() {
         // Two clicks long before 260 ms of sound: less than the 300 ms that make a sentence.
-        assertNull(Capture(Frames(setOf(20, 23) + (70 until 83), 200)).record())
+        assertNull(Capture({ Frames(setOf(20, 23) + (70 until 83), 200) }).record())
     }
 
     @Test fun aShortWordIsHeard() {
-        assertTrue(Capture(Frames((70 until 86).toSet(), 200)).record() != null)
+        assertTrue(Capture({ Frames((70 until 86).toSet(), 200) }).record() != null)
     }
 
     @Test fun aListenerThatLeftHearsNothing() {
