@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Ported to Rust from freefall 67d3757, src/freefall/audio/utterance.py,
 // Copyright (c) 2026 Freefall contributors. Changed: the polite words list
-// names Parachute instead of Freefall; NFD folding is limited to Latin accents
+// names Parachute instead of Freefall; numbers in brackets stay; NFD folding is limited to Latin accents
 // (no Unicode tables in std). See NOTICE at the repository root.
 
 //! What a recording asks for, before anything is planned.
@@ -12,6 +12,7 @@
 //!   (`[BLANK_AUDIO]`, `(coughing)`, `♪`).
 //! - [`is_stop`]: true when the whole utterance is a stop word ("stop", "arrête",
 //!   "توقف" ...). "stop the timer" stays a task.
+//! - [`stops_work`]: the looser test for what is said while Parachute works.
 
 use crate::pcm::rms_dbfs;
 
@@ -25,29 +26,45 @@ pub fn heard_speech(pcm: &[i16], rate: u32) -> bool {
     pcm.chunks(step).any(|w| rms_dbfs(w) > SILENCE_DBFS)
 }
 
+/// Whether `inside`, found between brackets or stars, is a tag for a noise
+/// ("BLANK_AUDIO", "laughs") and not something that was said ("415", "2 + 3").
+fn is_tag(inside: &str) -> bool {
+    !inside.chars().any(|c| {
+        c.is_numeric() || (c.is_ascii_punctuation() && !matches!(c, '.' | ',' | '\'' | '-' | '_' | '!' | '?'))
+    })
+}
+
 /// The spoken words only; "" when the transcript holds nothing but noise tags.
 pub fn clean_transcript(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
-    let mut close: Option<char> = None;
-    for ch in text.chars() {
-        if let Some(c) = close {
-            if ch == c {
-                close = None;
-                out.push(' ');
-            }
+    let mut rest = text;
+    while let Some(ch) = rest.chars().next() {
+        let after = &rest[ch.len_utf8()..];
+        let close = match ch {
+            '[' => Some(']'),
+            '(' => Some(')'),
+            '*' => Some('*'),
+            _ => None,
+        };
+        // An unclosed bracket is not a tag, nor is one that touches the word before
+        // it ("print(x)"), nor are stars with space inside ("2 * n * m").
+        let tag = close
+            .and_then(|c| after.split_once(c))
+            .filter(|(inside, _)| is_tag(inside))
+            .filter(|(inside, _)| {
+                if ch == '*' {
+                    !inside.is_empty() && inside.trim() == *inside
+                } else {
+                    !out.ends_with(char::is_alphanumeric)
+                }
+            });
+        if let Some((_, after_tag)) = tag {
+            out.push(' ');
+            rest = after_tag;
             continue;
         }
-        match ch {
-            '[' => close = Some(']'),
-            '(' => close = Some(')'),
-            '*' => close = Some('*'),
-            '♪' | '♫' => out.push(' '),
-            _ => out.push(ch),
-        }
-    }
-    if close.is_some() {
-        // An unclosed bracket is not a tag: keep the text as it was said.
-        out = text.replace(['♪', '♫'], " ");
+        out.push(if matches!(ch, '♪' | '♫') { ' ' } else { ch });
+        rest = after;
     }
     if !out.chars().any(char::is_alphanumeric) {
         return String::new();
@@ -73,10 +90,18 @@ fn fold(ch: char) -> char {
 
 /// Lower case, no punctuation except ' and -, no accents, single spaces.
 fn norm(text: &str) -> String {
-    let s: String = text
-        .replace('’', "'")
-        .to_lowercase()
+    let lower = text.replace('’', "'").to_lowercase();
+    let mut latin = false;
+    let s: String = lower
         .chars()
+        .filter(|c| {
+            // An accent written as a mark of its own after a Latin letter.
+            if ('\u{0300}'..='\u{036F}').contains(c) {
+                return !latin;
+            }
+            latin = c.is_ascii_alphabetic();
+            true
+        })
         .map(fold)
         .filter(|&c| c != '\u{0}')
         .map(|c| {
@@ -166,7 +191,69 @@ const STOP_WORDS: &[&str] = &[
     "остановись",
     "хватит",
     "отмена",
+    // Vietnamese
+    "dừng",
+    "dừng lại",
+    "dừng ngay",
+    "ngừng",
+    "ngừng lại",
+    "thôi",
+    "hủy",
+    "huỷ",
+    "hủy bỏ",
 ];
+
+/// Words around a stop that do not change it: "wait, stop", "stop the task right now".
+const AROUND_STOP: &[&str] = &[
+    "wait",
+    "no",
+    "oh",
+    "hey",
+    "ok",
+    "okay",
+    "please",
+    "parachute",
+    "just",
+    "now",
+    "right",
+    "immediately",
+    "it",
+    "this",
+    "that",
+    "everything",
+    "all",
+    "the",
+    "task",
+    "work",
+    "working",
+    "doing",
+    "what",
+    "you're",
+    "you",
+    "are",
+    "attends",
+    "non",
+    "maintenant",
+    "nein",
+    "warte",
+    "jetzt",
+    "espera",
+    "ya",
+    "không",
+    "đi",
+    "ngay",
+    "lại",
+];
+
+/// Words that turn a stop around: "don't stop".
+const NOT_A_STOP: &[&str] = &["don't", "dont", "not", "never", "without", "đừng"];
+
+/// Stop words that begin or end ordinary sentences too ("para" is also "for"): they count only
+/// as a whole utterance.
+const WEAK_STOPS: &[&str] = &["para", "pare", "alto", "freeze", "thôi", "قف"];
+
+/// The most words a stop in the middle of the work may have.
+const STOP_WORDS_MAX: usize = 6;
 
 const POLITE: &[&str] = &[
     "hey",
@@ -210,6 +297,35 @@ pub fn is_stop(text: &str) -> bool {
     (2..=3).contains(&parts.len()) && parts.iter().all(|p| *p == parts[0]) && is_word(parts[0])
 }
 
+/// True when `text`, said while Parachute works, asks it to stop.
+///
+/// Looser than [`is_stop`], because there is no request it could be instead, and a stop that is
+/// not obeyed is worse than one too many: a short utterance that begins or ends with a stop word
+/// counts ("wait, stop", "stop, that is the wrong one"). With `may_go_on` the user may still be
+/// adding to the request ("... and stop the timer"), so only words that say nothing else may
+/// stand around the stop.
+pub fn stops_work(text: &str, may_go_on: bool) -> bool {
+    if is_stop(text) {
+        return true;
+    }
+    let n = norm(&clean_transcript(text));
+    let words: Vec<&str> = n.split(' ').collect();
+    if words.len() > STOP_WORDS_MAX || words.iter().any(|w| NOT_A_STOP.contains(w)) {
+        return false;
+    }
+    let is_stop_word =
+        |w: &str| STOP_WORDS.iter().any(|x| norm(x) == w) && !WEAK_STOPS.iter().any(|x| norm(x) == w);
+    let only_a_stop = words.iter().any(|w| is_stop_word(w))
+        && words
+            .iter()
+            .all(|w| is_stop_word(w) || AROUND_STOP.iter().any(|x| norm(x) == *w));
+    let at_an_end = [words.first(), words.last()]
+        .into_iter()
+        .flatten()
+        .any(|w| is_stop_word(w));
+    only_a_stop || (!may_go_on && at_an_end)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -231,6 +347,14 @@ mod tests {
         assert_eq!(clean_transcript("open (the) files"), "open files");
         assert_eq!(clean_transcript("open files (unclosed"), "open files (unclosed");
         assert_eq!(clean_transcript("  Open the Files app. "), "Open the Files app.");
+        for said in [
+            "Call (415) 555-0123.",
+            "calculate 2 * 3 * 4",
+            "multiply n * m * k",
+            "type print(x) here",
+        ] {
+            assert_eq!(clean_transcript(said), said);
+        }
     }
 
     #[test]
@@ -241,6 +365,7 @@ mod tests {
             "Okay, cancel that!",
             "Never mind",
             "Arrête !",
+            "Arre\u{302}te !",
             "停止。",
             "Stop, please",
             "hey parachute stop",
@@ -256,5 +381,48 @@ mod tests {
         ] {
             assert!(!is_stop(s), "{s}");
         }
+    }
+
+    #[test]
+    fn natural_stop_phrases_stop_the_work() {
+        for s in [
+            "Wait stop",
+            "Wait, stop.",
+            "No, stop.",
+            "Stop right now.",
+            "Stop the task.",
+            "Stop working.",
+            "Stop, please stop.",
+            "Oh no, please stop it now!",
+            "Dừng lại.",
+            "Dừng lại đi",
+            "Non, arrête !",
+        ] {
+            assert!(stops_work(s, false), "{s}");
+            assert!(stops_work(s, true), "{s}");
+        }
+        // Not sure what it is about, but it begins or ends with a stop: better to stop.
+        for s in ["Stop, that is the wrong one", "that's the wrong file, stop"] {
+            assert!(stops_work(s, false), "{s}");
+        }
+        for s in [
+            "don't stop",
+            "Don’t stop.",
+            "do not stop",
+            "never stop",
+            "open the files app",
+            "and then stop the music in the living room please",
+            "I think the next bus stop is on the left",
+            "",
+        ] {
+            assert!(!stops_work(s, false), "{s}");
+        }
+        // Said right after the request, this is more of it, not a stop.
+        for s in ["stop the timer", "and stop the timer", "cancel my meeting"] {
+            assert!(!stops_work(s, true), "{s}");
+        }
+        // As a request, "stop the timer" stays a task.
+        assert!(!is_stop("Stop the timer."));
+        assert!(is_stop("Dừng lại."));
     }
 }

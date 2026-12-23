@@ -466,6 +466,23 @@ pub fn test_model(request: &Value) -> Value {
     }
 }
 
+/// `{"op":"test_jev","key":"..."}`: one tiny question to TypeSafe Jev, for "Save and test".
+pub fn test_jev(request: &Value) -> Value {
+    let key = request["key"].as_str().unwrap_or("").trim();
+    if key.is_empty() {
+        return json!({"ok": false, "error": "no Jev key"});
+    }
+    let mut jev = Jev {
+        key: key.into(),
+        model: "jev-latest".into(),
+    };
+    let start = std::time::Instant::now();
+    match jev.is_done("Say hello", "The screen shows: hello") {
+        Ok(_) => json!({"ok": true, "ms": u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX)}),
+        Err(e) => json!({"ok": false, "error": format!("{e:#}")}),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -525,7 +542,9 @@ mod tests {
         // The app is handed "Done.", not the planner's note for its segment.
         assert_eq!(out["user_text"], "Done.", "{out}");
         assert_eq!(out["spoken_text"], "Done.", "{out}");
-        assert_eq!(out["outcome"]["model_calls_ms"], json!([7]));
+        // One call of 7 ms, less what its streamed steps took to run (more on a busy machine).
+        let calls_ms: Vec<u64> = serde_json::from_value(out["outcome"]["model_calls_ms"].clone()).unwrap();
+        assert!(matches!(calls_ms[..], [0..=7]), "{calls_ms:?}");
         assert_eq!(
             out["outcome"]["turns"][0]["actions"].as_array().map(Vec::len),
             Some(1)
@@ -728,6 +747,13 @@ mod tests {
             "http://",
         ] {
             assert!(check_url(url).is_err(), "{url}");
+        }
+    }
+
+    #[test]
+    fn a_jev_test_needs_a_key() {
+        for request in [json!({}), json!({"key": "  "})] {
+            assert_eq!(test_jev(&request)["ok"], json!(false));
         }
     }
 }

@@ -189,6 +189,8 @@ const SAFE_SHELL: &[&str] = &[
     "rg",
     "find",
     "echo",
+    "printf",
+    "cal",
     "date",
     "whoami",
     "uname",
@@ -216,6 +218,12 @@ const SAFE_SHELL: &[&str] = &[
     "top",
     "btop",
     "htop",
+    "hyprctl clients",
+    "hyprctl activewindow",
+    "hyprctl monitors",
+    "hyprctl workspaces",
+    "hyprctl activeworkspace",
+    "hyprctl version",
 ];
 
 pub fn risky_shell(cmd: &str) -> bool {
@@ -286,6 +294,12 @@ fn safe_command(words: &[Word]) -> bool {
         "git branch" => !flag(&|w| !LISTS_BRANCHES.contains(&w)) || lists_matching_branches(args),
         // `history 20` prints; its options write files or delete entries.
         "history" => !flag(&|w| !w.chars().all(|c| c.is_ascii_digit())),
+        // `-v` sets a variable of the shell, which may be `PATH`.
+        "printf" => !args
+            .first()
+            .is_some_and(|w| w.may_become_flag || w.text.starts_with('-')),
+        // Only the plain question, also as JSON: more words could be another request.
+        n if n.starts_with("hyprctl ") => args.iter().all(|w| w.text == "-j" && !w.may_become_flag),
         "python3 --version" | "node --version" => args.is_empty(),
         _ => true,
     }
@@ -697,6 +711,50 @@ mod tests {
             "git log --oneline -5",
         ] {
             assert!(!risky_shell(cmd), "{cmd:?} only reads");
+        }
+    }
+
+    #[test]
+    fn harmless_commands_do_not_ask() {
+        for cmd in [
+            "printf 'Direct files: '; find \"$HOME/Pictures\" -maxdepth 1 -type f | wc -l; echo COUNT-DONE",
+            "printf '%s\\n' $((128*46))",
+            "echo $((128 * 46)); echo DONE-1",
+            "echo \"$(( (3+4) * 2 ))\"",
+            "cal",
+            "cal 12 2026",
+            "hyprctl clients",
+            "hyprctl activewindow -j",
+        ] {
+            assert!(!risky_shell(cmd), "{cmd}");
+        }
+        for cmd in [
+            // Arithmetic can run a command through a variable or a subscript, or change one.
+            "find $HOMEX/a",
+            "find -$HOME",
+            "cat \"$HOME/.ssh/id_ed25519\"",
+            "HOME=-delete; find $HOME",
+            "echo $((x))",
+            "echo $((a[$(touch PWN)]))",
+            "echo $((x=5))",
+            "echo $((1+1)",
+            "echo $((1+1) )",
+            "echo $(touch PWN)",
+            "printf -v PATH x",
+            "hyprctl dispatch exit",
+            "hyprctl --batch 'dispatch exit'",
+            "hyprctl clients dispatch exit",
+            "hyprctl",
+            "hyprctl $X",
+        ] {
+            assert!(risky_shell(cmd), "{cmd}");
+        }
+    }
+
+    #[test]
+    fn the_planner_is_told_which_commands_run_without_asking() {
+        for name in ["printf", "wc", "hyprctl clients", "$((1+2))"] {
+            assert!(crate::agent::prompt::SYSTEM.contains(name), "{name}");
         }
     }
 }

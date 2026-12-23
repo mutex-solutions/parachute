@@ -9,26 +9,32 @@
 //! |---|---|
 //! | [`Mode::Request`] | It is the next request: sent to the session. |
 //! | [`Mode::Reply`] | It is the answer to a question (a plan check): sent to the session. |
-//! | [`Mode::Work`] | A stop word ("stop", "cancel") sets the cancel flag. Speech that starts within the merge window after the request is a continuation of it ("… and turn on dark mode"): the run is cancelled and the session runs the joined request. Anything else is ignored. |
+//! | [`Mode::Work`] | A stop word ("stop", "wait, stop", "stop the task") sets the cancel flag. Speech that starts within the merge window after the request is a continuation of it ("… and turn on dark mode"): the run is cancelled and the session runs the joined request. Anything else is ignored. |
 //!
 //! In every mode a recording that holds only Parachute's own voice is dropped.
-//! The mode is read when an utterance ends, so a request begun while the answer
-//! is still being spoken is a request.
+//! The mode is read when an utterance ends, not when its transcript arrives, so what
+//! was said during the work never becomes the next request, and a request begun while
+//! the answer is still being spoken is a request. A reply must also begin after its
+//! question was asked.
 
-use crate::hear::{Ended, HearOptions, Heard, hear};
+use crate::hear::{Ended, HearOptions, Heard, Steer, record};
 use crate::stt::Stt;
-use crate::utterance::is_stop;
-use anyhow::Result;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
-use std::sync::{Arc, Mutex};
+use crate::utterance::stops_work;
+use anyhow::{Result, anyhow};
+use std::cell::Cell;
+use std::collections::VecDeque;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 /// What the session is doing, as far as hearing goes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[repr(u8)]
 pub enum Mode {
+    #[default]
     Request = 0,
     Reply = 1,
     Work = 2,
@@ -43,14 +49,49 @@ pub enum WorkVerdict {
     Continuation(String),
 }
 
+/// The mode, and which question or which work it is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct Moment {
+    mode: Mode,
+    question: u64,
+    work: u64,
+}
+
 #[derive(Default)]
 struct Shared {
-    mode: AtomicU8,
+    now: Mutex<Moment>,
     quit: AtomicBool,
+    /// With `once`: the request was recorded, no other is wanted.
+    got_one: AtomicBool,
     verdict: Mutex<Option<WorkVerdict>>,
     /// Speech starting before this instant continues the request being worked on.
     merge_until: Mutex<Option<Instant>>,
     ignored: Mutex<Vec<String>>,
+    /// Why the last recording made during work could not be transcribed.
+    failed: Mutex<Option<String>>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// A recording that waits for its transcript, and for those made before it.
+struct Slot {
+    ticket: u64,
+    /// The mode when speech began and when the recording ended.
+    began: Moment,
+    ended: Moment,
+    /// The talk key was pressed after the recording had ended by itself.
+    key: bool,
+    result: Option<Result<Heard>>,
+}
+
+/// Hands out what was heard in the order it was said.
+struct Desk {
+    shared: Arc<Shared>,
+    cancel: Arc<AtomicBool>,
+    line: Mutex<VecDeque<Slot>>,
+    tx: Sender<Result<Heard>>,
 }
 
 /// The listening thread of a session.
@@ -74,37 +115,13 @@ impl Ear {
     ) -> Self {
         let (tx, heard) = channel();
         let shared = Arc::new(Shared::default());
-        let (sh, cancel2) = (shared.clone(), cancel.clone());
-        let handle = std::thread::spawn(move || {
-            while !sh.quit.load(Ordering::SeqCst) {
-                let result = hear(&source, &interrupt, stt.clone(), &opts);
-                if sh.quit.load(Ordering::SeqCst) {
-                    break;
-                }
-                let h = match result {
-                    Ok(h) => h,
-                    Err(e) => {
-                        // A failed transcription: the session decides what to say.
-                        if sh.mode.load(Ordering::SeqCst) == Mode::Work as u8 || tx.send(Err(e)).is_err() {
-                            continue;
-                        }
-                        continue;
-                    }
-                };
-                if h.ended == Ended::Stopped {
-                    interrupt.store(false, Ordering::SeqCst);
-                }
-                let closed = h.ended == Ended::SourceClosed;
-                if sh.mode.load(Ordering::SeqCst) == Mode::Work as u8 {
-                    sh.at_work(&h, &cancel2);
-                } else if (!h.echo_only || closed) && tx.send(Ok(h)).is_err() {
-                    break;
-                }
-                if closed {
-                    break;
-                }
-            }
+        let desk = Arc::new(Desk {
+            shared: shared.clone(),
+            cancel: cancel.clone(),
+            line: Mutex::default(),
+            tx,
         });
+        let handle = std::thread::spawn(move || listen(&source, &stt, &opts, &interrupt, &desk));
         Self {
             heard,
             shared,
@@ -113,21 +130,37 @@ impl Ear {
         }
     }
 
-    /// Route what is heard from now on as a request or a reply.
+    /// Route what is heard from now on as a request or a reply. Each switch to
+    /// [`Mode::Reply`] is a new question: only an answer begun after it counts.
     pub fn set_mode(&self, mode: Mode) {
-        self.shared.mode.store(mode as u8, Ordering::SeqCst);
+        let mut now = lock(&self.shared.now);
+        now.mode = mode;
+        if mode == Mode::Reply {
+            now.question += 1;
+        }
+        self.shared.got_one.store(false, Ordering::SeqCst);
     }
 
     /// Parachute starts working. Speech that starts before `merge_until` continues
     /// the request; `None` turns merging off.
     pub fn work(&self, merge_until: Option<Instant>) {
-        if let Ok(mut m) = self.shared.merge_until.lock() {
-            *m = merge_until;
+        *lock(&self.shared.merge_until) = merge_until;
+        *lock(&self.shared.verdict) = None;
+        {
+            let mut now = lock(&self.shared.now);
+            // Starting again with more of the request is the same work.
+            if now.mode == Mode::Request {
+                now.work += 1;
+            }
+            now.mode = Mode::Work;
         }
-        if let Ok(mut v) = self.shared.verdict.lock() {
-            *v = None;
+        // Said after the request while its transcript was being made, and nobody has
+        // asked for it yet: it belongs to this work.
+        while let Ok(h) = self.heard.try_recv() {
+            if let Ok(h) = h {
+                self.shared.at_work(&h, &self.cancel);
+            }
         }
-        self.set_mode(Mode::Work);
     }
 
     /// What the user said during the work, if it stopped or continued it.
@@ -147,6 +180,12 @@ impl Ear {
             .lock()
             .map(|mut i| std::mem::take(&mut *i))
             .unwrap_or_default()
+    }
+
+    /// Why something said during the work could not be transcribed, once. It may
+    /// have been a stop word.
+    pub fn take_failure(&self) -> Option<String> {
+        lock(&self.shared.failed).take()
     }
 
     /// The flag set when the user stops or continues the work by voice.
@@ -181,47 +220,221 @@ impl WorkWatch {
             .lock()
             .is_ok_and(|v| matches!(*v, Some(WorkVerdict::Continuation(_))))
     }
+
+    /// See [`Ear::take_failure`].
+    pub fn take_failure(&self) -> Option<String> {
+        lock(&self.0.failed).take()
+    }
+}
+
+/// Record one utterance after the other until the source closes. Speech-to-text runs
+/// on threads of its own, so that a slow one does not keep a "stop" from being heard.
+fn listen(
+    source: &Receiver<Vec<i16>>,
+    stt: &Arc<dyn Stt>,
+    opts: &HearOptions,
+    interrupt: &AtomicBool,
+    desk: &Arc<Desk>,
+) {
+    let sh = &desk.shared;
+    let deaf = || {
+        opts.once
+            && match lock(&sh.now).mode {
+                Mode::Request => sh.got_one.load(Ordering::SeqCst),
+                Mode::Reply => false,
+                Mode::Work => true,
+            }
+    };
+    let mut noise_db = None;
+    let mut ticket = 0;
+    while !sh.quit.load(Ordering::SeqCst) {
+        if deaf() {
+            if let Err(RecvTimeoutError::Disconnected) = source.recv_timeout(Duration::from_millis(20)) {
+                break;
+            }
+            continue;
+        }
+        let began = Cell::new(*lock(&sh.now));
+        let steer = Steer {
+            quit: &|| sh.quit.load(Ordering::SeqCst) || deaf(),
+            request: &|| lock(&sh.now).mode == Mode::Request,
+            started: &|| began.set(*lock(&sh.now)),
+        };
+        let Some(rec) = record(source, interrupt, stt.clone(), opts, &steer, &mut noise_db) else {
+            continue;
+        };
+        let ended = *lock(&sh.now);
+        let closed = rec.ended == Ended::SourceClosed;
+        if rec.ended == Ended::Stopped {
+            interrupt.store(false, Ordering::SeqCst);
+            // The recording had already ended by itself: the key was meant for it.
+            if !rec.started
+                && let Some(slot) = lock(&desk.line).back_mut()
+            {
+                slot.key = true;
+                continue;
+            }
+        }
+        if ended.mode == Mode::Request {
+            sh.got_one.store(true, Ordering::SeqCst);
+        }
+        ticket += 1;
+        lock(&desk.line).push_back(Slot {
+            ticket,
+            began: began.get(),
+            ended,
+            key: false,
+            result: None,
+        });
+        let transcribe = {
+            let (stt, opts, desk) = (stt.clone(), opts.clone(), desk.clone());
+            let started = rec.started;
+            let run = move || {
+                if desk.shared.quit.load(Ordering::SeqCst) {
+                    return;
+                }
+                let result = catch_unwind(AssertUnwindSafe(|| rec.transcribe(stt.as_ref(), &opts)))
+                    .unwrap_or_else(|_| Err(anyhow!("the speech-to-text backend crashed")));
+                desk.finish(ticket, result);
+            };
+            (started, run)
+        };
+        match transcribe {
+            (true, run) => drop(std::thread::spawn(run)),
+            (false, run) => run(),
+        }
+        if closed {
+            break;
+        }
+    }
+}
+
+impl Desk {
+    /// The transcript of `ticket` is there: pass on everything whose turn it is.
+    fn finish(&self, ticket: u64, result: Result<Heard>) {
+        let mut line = lock(&self.line);
+        let Some(at) = line.iter().position(|s| s.ticket == ticket) else {
+            return;
+        };
+        // A stop does not wait for what was said before it.
+        if let Ok(h) = &result
+            && self.shared.during_work(&line[at])
+            && self.shared.meaning(h).0
+        {
+            self.shared.at_work(h, &self.cancel);
+            line.remove(at);
+        } else {
+            line[at].result = Some(result);
+        }
+        while line.front().is_some_and(|s| s.result.is_some()) {
+            if let Some(slot) = line.pop_front() {
+                self.route(slot);
+            }
+        }
+    }
+
+    fn route(&self, slot: Slot) {
+        let sh = &self.shared;
+        let now = *lock(&sh.now);
+        let work = sh.during_work(&slot);
+        let Some(result) = slot.result else { return };
+        let mut h = match result {
+            Ok(h) => h,
+            Err(e) if work => {
+                *lock(&sh.failed) = Some(format!("{e:#}"));
+                return;
+            }
+            // A failed transcription: the session decides what to say.
+            Err(e) => {
+                let _ = self.tx.send(Err(e));
+                return;
+            }
+        };
+        if slot.key && h.text.is_empty() {
+            h.ended = Ended::Stopped;
+        }
+        if work {
+            sh.at_work(&h, &self.cancel);
+        } else if slot.ended.mode != now.mode || slot.ended.question != now.question {
+            // The question it answered, or the work it was said in, is over.
+            sh.ignore(&h);
+        } else if !h.echo_only || matches!(h.ended, Ended::SourceClosed | Ended::Stopped) {
+            let _ = self.tx.send(Ok(h));
+        } else {
+            sh.got_one.store(false, Ordering::SeqCst);
+        }
+    }
 }
 
 impl Shared {
+    /// Whether a recording counts as said during the work going on now.
+    fn during_work(&self, slot: &Slot) -> bool {
+        let now = *lock(&self.now);
+        if now.mode == Mode::Request {
+            return false;
+        }
+        match slot.ended.mode {
+            Mode::Work => slot.ended.work == now.work,
+            // Begun before the question was asked: not an answer to it.
+            Mode::Reply => {
+                slot.ended.work == now.work
+                    && (slot.began.question != now.question || now.mode != Mode::Reply)
+            }
+            Mode::Request => true,
+        }
+    }
+
+    fn ignore(&self, h: &Heard) {
+        if !h.text.is_empty() {
+            lock(&self.ignored).push(h.text.clone());
+        }
+    }
+
+    /// What was said during work: (asks to stop, goes on with the request).
+    fn meaning(&self, h: &Heard) -> (bool, bool) {
+        let merge = *lock(&self.merge_until);
+        let may_go_on = h.speech_start.zip(merge).is_some_and(|(s, until)| s <= until);
+        (
+            stops_work(&h.text, may_go_on),
+            // Said wholly under "On it.": more likely those words, misheard.
+            may_go_on && !h.over_own_voice,
+        )
+    }
+
     fn at_work(&self, h: &Heard, cancel: &AtomicBool) {
         if h.text.is_empty() {
             return;
         }
-        let merge = self.merge_until.lock().ok().and_then(|m| *m);
-        let verdict = if is_stop(&h.text) {
-            Some(WorkVerdict::Stopped)
-        } else if h.speech_start.zip(merge).is_some_and(|(s, until)| s <= until) {
-            Some(WorkVerdict::Continuation(h.text.clone()))
-        } else {
-            None
-        };
-        match verdict {
-            Some(v) => {
-                // The verdict first: whoever sees the flag must find the reason.
-                if let Ok(mut slot) = self.verdict.lock() {
-                    // A stop outranks a continuation heard before it.
-                    if *slot != Some(WorkVerdict::Stopped) {
-                        *slot = Some(v);
-                    }
-                }
-                cancel.store(true, Ordering::SeqCst);
-            }
-            None => {
-                if let Ok(mut i) = self.ignored.lock() {
-                    i.push(h.text.clone());
-                }
-            }
+        let (stop, continues) = self.meaning(h);
+        if !stop && !continues {
+            self.ignore(h);
+            return;
         }
+        // The verdict first: whoever sees the flag must find the reason.
+        let mut slot = lock(&self.verdict);
+        *slot = Some(match slot.take() {
+            // A stop outranks a continuation heard before or after it.
+            _ if stop => WorkVerdict::Stopped,
+            Some(WorkVerdict::Stopped) => WorkVerdict::Stopped,
+            Some(WorkVerdict::Continuation(before)) => {
+                let before = before.trim_end_matches(['.', ',', '!', '?', ' ']);
+                WorkVerdict::Continuation(format!("{before} {}", h.text))
+            }
+            // Cancelled already, and not by a continuation: the user pressed stop.
+            None if cancel.load(Ordering::SeqCst) => WorkVerdict::Stopped,
+            None => WorkVerdict::Continuation(h.text.clone()),
+        });
+        cancel.store(true, Ordering::SeqCst);
     }
 }
 
 impl Drop for Ear {
     fn drop(&mut self) {
+        // The recording in progress is dropped, not transcribed.
         self.shared.quit.store(true, Ordering::SeqCst);
-        // The thread ends at its next utterance or when the source closes; do not
-        // wait for a microphone that may stay silent.
-        drop(self.handle.take());
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
     }
 }
 

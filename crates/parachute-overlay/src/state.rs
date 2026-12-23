@@ -98,7 +98,7 @@ pub const CLICK_GUARD: f64 = 0.5;
 pub const ESC_GRACE: f64 = 2.5;
 const DISMISS_TIME: f64 = 0.22;
 /// An opened pill with no event yet becomes the idle pill after this long.
-const OPEN_REST: f64 = 1.5;
+const OPEN_REST: f64 = 8.0;
 /// A pill nobody opened as an assistant leaves this long after the result.
 const LINGER: f64 = 1.0;
 
@@ -143,6 +143,12 @@ pub struct Model {
     pub ask_clipped: bool,
     /// The user said no (or did not answer): no sign of work until the agent's last word.
     pub refused: bool,
+    /// The question that was refused ran out of time: nobody answered it.
+    pub no_answer: bool,
+    /// What the refused question was about ("Delete"); empty when nothing was refused.
+    pub refused_verb: &'static str,
+    /// The microphone has been open since the pill was opened.
+    pub mic_open: bool,
 }
 
 impl Default for Model {
@@ -183,6 +189,9 @@ impl Model {
             paused: false,
             ask_clipped: false,
             refused: false,
+            no_answer: false,
+            refused_verb: "",
+            mic_open: false,
         }
     }
 
@@ -203,7 +212,34 @@ impl Model {
 
     /// Should the Escape key belong to Parachute right now?
     pub fn wants_escape(&self, now: f64) -> bool {
-        self.in_charge() || self.phase == Phase::PlanCheck || now < self.esc_grace_until
+        self.in_charge()
+            || self.phase == Phase::PlanCheck
+            // The task already runs while its words are still being read back.
+            || (self.phase == Phase::Heard && self.pending == Some(Phase::Working))
+            || now < self.esc_grace_until
+    }
+
+    /// What a refused question ends in, in plain words: it says who said no and claims nothing
+    /// about the steps before it, which may well have run.
+    pub fn refusal(&self) -> String {
+        let who = match (self.refused, self.no_answer) {
+            (true, true) => "No answer",
+            (true, false) => "You said no",
+            _ => "Not approved",
+        };
+        // What did not happen, for the one action that was asked about.
+        let what = match self.refused_verb {
+            "Delete" => "it was not deleted",
+            "Remove" => "it was not removed",
+            "Run" => "it did not run",
+            "Send" => "it was not sent",
+            "Post" => "it was not posted",
+            "Pay" => "nothing was paid",
+            "Call" => "no call was made",
+            "Install" => "it was not installed",
+            _ => "I stopped there",
+        };
+        format!("{who}, so {what}.")
     }
 
     /// Seconds since the work began.
@@ -220,10 +256,12 @@ impl Model {
         self.hold_until = now
             + match phase {
                 // A long request takes longer to read back.
-                Phase::Heard => HOLD_HEARD + (0.02 * self.heard.chars().count() as f64 - 1.0).clamp(0.0, 1.4),
+                Phase::Heard => HOLD_HEARD
+                    .max(0.12 * self.heard.split_whitespace().count() as f64 + 0.3)
+                    .min(2.6),
                 // Long enough to read: 4 s and 40 ms a character, at most 10 s.
                 Phase::Done => (HOLD_DONE + 0.04 * self.result.chars().count() as f64).min(10.0),
-                Phase::Error => HOLD_ERROR,
+                Phase::Error => (HOLD_ERROR + 0.04 * self.error.chars().count() as f64).min(10.0),
                 _ => 0.0,
             };
     }
@@ -239,11 +277,22 @@ impl Model {
 
     fn answer_ask(&mut self, yes: bool, out: &mut Vec<Out>) {
         if let Some(a) = self.ask.take() {
+            if !yes && !a.plan {
+                self.refused_verb = crate::layout::verb_of(&a.text);
+            }
             out.push(Out::Reply(if a.plan {
                 UiReply::PlanReply { id: a.id, ok: yes }
             } else {
                 UiReply::ApprovalReply { id: a.id, allow: yes }
             }));
+        }
+    }
+
+    /// The agent works, so its plan was answered (by voice, or in another window): take the card
+    /// down before its countdown ends the work on screen. The reply is a no nobody waits for.
+    fn plan_is_answered(&mut self, out: &mut Vec<Out>) {
+        if self.ask.as_ref().is_some_and(|a| a.plan) {
+            self.answer_ask(false, out);
         }
     }
 
@@ -266,7 +315,8 @@ impl Model {
                 );
             } else {
                 self.stopping = true;
-                if self.phase == Phase::Approval {
+                // "Stopping…" shows at once, also from a question or from the words just heard.
+                if self.phase == Phase::Approval || self.pending == Some(Phase::Working) {
                     self.enter(Phase::Working, now);
                 }
             }
@@ -301,12 +351,14 @@ impl Model {
         match ev {
             UiEvent::Open => {
                 self.persistent = true;
+                self.mic_open = false;
                 if matches!(self.phase, Phase::Hidden | Phase::Dismissing) {
                     self.enter(Phase::Opening, now);
                 }
             }
             UiEvent::Listening => {
                 self.level = 0.0;
+                self.mic_open = true;
                 self.go(Phase::Listening, now);
             }
             UiEvent::Level { level } => self.level = level.clamp(0.0, 1.0),
@@ -331,6 +383,7 @@ impl Model {
                 self.enter(Phase::PlanCheck, now);
             }
             UiEvent::Working { task } => {
+                self.plan_is_answered(&mut out);
                 self.task = task.clone();
                 // The task of a spoken request keeps the width the pill already has.
                 let spoken = self.fit_spoken && self.fit.chars().count() >= task.chars().count();
@@ -345,6 +398,8 @@ impl Model {
                 self.checking = false;
                 self.stopping = false;
                 self.refused = false;
+                self.no_answer = false;
+                self.refused_verb = "";
                 self.work_started = now;
                 self.progress_at = now;
                 // New work does not wait for an old result to be read: the result must
@@ -356,6 +411,7 @@ impl Model {
                 }
             }
             UiEvent::Step { index, title } => {
+                self.plan_is_answered(&mut out);
                 self.step_index = *index;
                 self.progress_at = now;
                 // The plan for a segment arrives while "Planning the next step" is on show.
@@ -416,7 +472,6 @@ impl Model {
                 let shown = if text.trim().is_empty() { summary } else { text };
                 let stopped = self.stopping || summary == parachute_core::agent::STOPPED;
                 self.stopping = false;
-                self.refused = false;
                 self.checking = false;
                 // A question nobody answered is a calm "nothing was done", not a failure.
                 let plan_refused = !*ok && summary.contains("plan was not approved");
@@ -424,11 +479,11 @@ impl Model {
                 if *ok || stopped || unapproved {
                     self.result_ok = *ok;
                     self.result = if stopped {
-                        "Stopped".into()
+                        "Stopped. I won’t do anything more.".into()
                     } else if plan_refused {
-                        "Plan not approved, so nothing was done.".into()
+                        "Plan cancelled, so nothing was done.".into()
                     } else if unapproved {
-                        "Not approved, so nothing was done.".into()
+                        self.refusal()
                     } else {
                         shown.clone()
                     };
@@ -437,6 +492,9 @@ impl Model {
                     self.error = shown.clone();
                     self.enter(Phase::Error, now);
                 }
+                self.refused = false;
+                self.no_answer = false;
+                self.refused_verb = "";
             }
             UiEvent::Error { message } => {
                 self.answer_ask(false, &mut out);
@@ -445,7 +503,10 @@ impl Model {
                 self.enter(Phase::Error, now);
             }
             UiEvent::Stopped => self.stopping = true,
-            UiEvent::Idle => self.go(Phase::Idle, now),
+            UiEvent::Idle => {
+                self.mic_open = true;
+                self.go(Phase::Idle, now);
+            }
             UiEvent::Dismiss => self.dismiss(now, &mut out),
             UiEvent::StopRequest { from_key } => self.stop(now, *from_key, &mut out),
             UiEvent::AgentKey { chord } => {
@@ -481,11 +542,16 @@ impl Model {
                 self.answer_ask(false, &mut out);
                 // A time-out is a no. The agent says what comes next.
                 self.refused = !plan;
+                self.no_answer = !plan;
                 self.enter(if plan { Phase::Idle } else { Phase::Working }, now);
             }
         }
         if self.ask.is_none() {
             self.paused = false;
+        }
+        // Someone is reading (the pointer rests on the card): the result stays.
+        if hover && matches!(self.phase, Phase::Done | Phase::Error) && self.pending.is_none() {
+            self.hold_until = self.hold_until.max(now + 1.0);
         }
         match self.phase {
             Phase::Done | Phase::Error if now >= self.hold_until && self.pending.is_none() => {
@@ -643,7 +709,7 @@ mod tests {
             1.0,
         );
         assert_eq!(m.phase, Phase::Done);
-        assert_eq!(m.result, "Not approved, so nothing was done.");
+        assert_eq!(m.result, "Not approved, so I stopped there.");
     }
 
     #[test]
@@ -751,7 +817,7 @@ mod tests {
             1.2,
         );
         assert_eq!(m.phase, Phase::Done);
-        assert_eq!(m.result, "Stopped");
+        assert_eq!(m.result, "Stopped. I won’t do anything more.");
         // Now the same control closes.
         assert_eq!(m.click(Control::End, 2.0), vec![Out::Reply(UiReply::Dismissed)]);
         assert_eq!(m.phase, Phase::Dismissing);
@@ -789,7 +855,7 @@ mod tests {
         assert!(m.refused);
         assert_eq!(m.aura(), Aura::Off);
         let c = crate::layout::Content::of(&m, 3.6);
-        assert_eq!(c.title, "Not approved, so nothing was done.");
+        assert_eq!(c.title, "You said no, so it did not run.");
         assert_eq!(c.end, crate::layout::End::Close);
     }
 
@@ -891,9 +957,10 @@ mod tests {
         assert_eq!(m.error, "The file is missing.");
         m.tick(4.0, false);
         assert_eq!(m.phase, Phase::Error);
-        m.tick(6.5, false);
+        // 4 s and 40 ms for each of the 20 characters, then a second more.
+        m.tick(7.0, false);
         assert_eq!(m.phase, Phase::Dismissing);
-        assert_eq!(m.tick(7.0, false), vec![Out::Quit]);
+        assert_eq!(m.tick(7.5, false), vec![Out::Quit]);
     }
 
     #[test]
@@ -940,6 +1007,65 @@ mod tests {
     }
 
     #[test]
+    fn a_question_nobody_answered_says_so_and_claims_nothing_about_earlier_steps() {
+        let mut m = Model::new();
+        working(&mut m, 0.0);
+        let ask = UiEvent::Approval {
+            id: 1,
+            what: "click \"Send\"".into(),
+            timeout_ms: 1000,
+        };
+        m.apply(&ask, 1.0);
+        for i in 0..20 {
+            m.tick(1.0 + f64::from(i) * 0.1, false);
+        }
+        assert_eq!(m.refusal(), "No answer, so it was not sent.");
+        m.apply(
+            &UiEvent::Done {
+                ok: false,
+                summary: "stopped before a risky action the user did not approve: click".into(),
+                text: String::new(),
+                ms: 1,
+            },
+            3.0,
+        );
+        assert_eq!(m.result, "No answer, so it was not sent.");
+        working(&mut m, 9.0);
+        assert!(!m.refused && !m.no_answer);
+    }
+
+    #[test]
+    fn escape_stops_a_task_whose_words_are_still_on_show() {
+        let mut m = Model::new();
+        m.apply(
+            &UiEvent::Heard {
+                text: "open files".into(),
+            },
+            0.0,
+        );
+        assert!(!m.wants_escape(0.1), "nothing runs yet: Esc belongs to the app");
+        working(&mut m, 0.2);
+        assert_eq!(m.phase, Phase::Heard);
+        assert!(m.wants_escape(0.3));
+        let out = m.apply(&UiEvent::StopRequest { from_key: true }, 0.4);
+        assert_eq!(out, vec![Out::Reply(UiReply::Stop)]);
+        assert!(m.stopping);
+        assert_eq!(m.phase, Phase::Working);
+    }
+
+    #[test]
+    fn a_result_stays_while_the_pointer_rests_on_it() {
+        let mut m = Model::new();
+        m.apply(&UiEvent::Error { message: "x".into() }, 0.0);
+        for i in 0..200 {
+            m.tick(f64::from(i) * 0.1, true);
+        }
+        assert_eq!(m.phase, Phase::Error);
+        m.tick(23.0, false);
+        assert_eq!(m.phase, Phase::Dismissing);
+    }
+
+    #[test]
     fn ping_reports_the_phase() {
         let mut m = Model::new();
         working(&mut m, 0.0);
@@ -977,5 +1103,57 @@ mod tests {
             now,
         );
         assert_eq!((m.phase, m.result.as_str()), (Phase::Done, "Done."));
+    }
+
+    /// A plan is up, and the answer comes by voice: the pill hears of it as new events.
+    fn plan_up() -> Model {
+        let mut m = Model::new();
+        m.apply(&UiEvent::Open, 0.0);
+        working(&mut m, 1.0);
+        m.apply(
+            &UiEvent::PlanCheck {
+                id: 7,
+                tldr: "Open Writer and write.".into(),
+                timeout_ms: 30_000,
+            },
+            3.0,
+        );
+        assert_eq!(m.phase, Phase::PlanCheck);
+        m
+    }
+
+    fn tick_until(m: &mut Model, from: f64, to: f64) {
+        let mut t = from;
+        while t < to {
+            m.tick(t, false);
+            t += 0.1;
+        }
+    }
+
+    #[test]
+    fn a_plan_answered_by_voice_does_not_time_out_during_the_work() {
+        let step = UiEvent::Step {
+            index: 1,
+            title: "Open Writer".into(),
+        };
+        let work = UiEvent::Working {
+            task: "Open Writer".into(),
+        };
+        for ev in [step, work] {
+            let mut m = plan_up();
+            m.apply(&ev, 6.0);
+            tick_until(&mut m, 6.0, 45.0);
+            assert_eq!(m.phase, Phase::Working, "{ev:?}");
+            assert!(m.wants_escape(45.0), "{ev:?}");
+            let out = m.apply(&UiEvent::StopRequest { from_key: true }, 45.0);
+            assert!(matches!(out[..], [Out::Reply(UiReply::Stop)]), "{ev:?}");
+        }
+    }
+
+    #[test]
+    fn a_plan_nobody_answers_still_times_out() {
+        let mut m = plan_up();
+        tick_until(&mut m, 3.0, 45.0);
+        assert_eq!(m.phase, Phase::Idle);
     }
 }

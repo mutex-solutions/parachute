@@ -3,6 +3,7 @@ use super::{http_error, sse};
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::sync::OnceLock;
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone)]
@@ -66,6 +67,13 @@ pub fn warm(url: &str, headers: &[(&str, String)]) -> u64 {
     start.elapsed().as_millis() as u64
 }
 
+/// How long a call may take in all, however lively it is.
+const CALL_LIMIT: Duration = Duration::from_secs(180);
+/// How long a call that is not streamed may take: a checker's verdict or a plan is short.
+const WHOLE_REPLY_LIMIT: Duration = Duration::from_secs(60);
+/// How long a streamed call may be silent (see [`HttpModel::silence`]).
+const SILENCE: [Duration; 2] = [Duration::from_secs(30), Duration::from_secs(90)];
+
 /// One HTTP agent for every model and checker call in the process, so connections (and TLS
 /// sessions) are reused across calls and tasks, and [`HttpModel::prewarm`] can open one early.
 pub fn http() -> ureq::Agent {
@@ -73,7 +81,8 @@ pub fn http() -> ureq::Agent {
     AGENT
         .get_or_init(|| {
             ureq::AgentBuilder::new()
-                .timeout(Duration::from_secs(180))
+                .timeout_connect(Duration::from_secs(10))
+                .timeout(CALL_LIMIT)
                 .max_idle_connections_per_host(4)
                 // A model API has no reason to redirect, and ureq would send `x-api-key` along
                 // to any host the answer names.
@@ -89,12 +98,17 @@ pub enum Api {
     OpenAi,
 }
 
+#[derive(Clone)]
 pub struct HttpModel {
     pub api: Api,
     pub base_url: String,
     pub key: String,
     pub model: String,
     pub max_tokens: u32,
+    /// How long the server may send nothing at all, for the first try of a streamed call and for
+    /// its retry. A network that went away is noticed after the first; a server that needs longer
+    /// before its first byte still gets the second. Keep-alive lines count as life.
+    pub silence: [Duration; 2],
 }
 
 /// The API style when none is chosen. A generic key with no endpoint could be anyone's: unless
@@ -183,7 +197,9 @@ impl HttpModel {
                 "gpt-6.3-astra",
             ),
         };
-        let key = key.context(
+        // A server of one's own (Ollama, llama.cpp) often wants no key.
+        let own_server = api == Api::OpenAi && get(&["PARACHUTE_BASE_URL", "OPENAI_BASE_URL"]).is_some();
+        let key = key.or_else(|| own_server.then(String::new)).context(
             "no model key: set PARACHUTE_API_KEY (and PARACHUTE_BASE_URL, PARACHUTE_MODEL), or ANTHROPIC_API_KEY, or OPENAI_API_KEY",
         )?;
         let model = model_override
@@ -201,6 +217,7 @@ impl HttpModel {
             key: key.trim().to_string(),
             model: model.trim().to_string(),
             max_tokens: 4096,
+            silence: SILENCE,
         }
     }
 
@@ -230,6 +247,7 @@ impl HttpModel {
                 bearer,
                 ("anthropic-version", "2023-06-01".to_string()),
             ],
+            Api::OpenAi if self.key.is_empty() => vec![],
             Api::OpenAi => vec![bearer],
         }
     }
@@ -279,8 +297,10 @@ impl HttpModel {
         }
     }
 
-    fn send(&self, url: &str, body: Value) -> Result<ureq::Response> {
-        let req = self.auth(http().post(url).set("content-type", "application/json"));
+    fn send(&self, url: &str, body: Value, limit: Duration) -> Result<ureq::Response> {
+        let req = self
+            .auth(http().post(url).set("content-type", "application/json"))
+            .timeout(limit);
         match req.send_json(body) {
             Ok(r) if r.status() < 300 => Ok(r),
             // A redirect, which is not followed (see [`http`]), comes back as `Ok`.
@@ -293,28 +313,85 @@ impl HttpModel {
         }
     }
 
-    /// One streamed call. `got_text` is set once any reply text was handed to `on_text`.
+    /// One streamed call that ends when the server is silent for `silence`. `got_text` is set once
+    /// any reply text was handed to `on_text`.
+    ///
+    /// The call runs on its own thread: ureq drops read timeouts on reused connections, so a
+    /// socket limit would miss just the connection that died. An abandoned call ends unseen.
     fn stream_once(
         &self,
         system: &str,
         messages: &[Msg],
+        silence: Duration,
         on_text: &mut dyn FnMut(&str) -> bool,
         got_text: &mut bool,
     ) -> Result<Reply> {
+        enum Piece {
+            Alive,
+            Text(String),
+            End(Result<Reply>),
+        }
+        let start = Instant::now();
+        let (tx, rx) = mpsc::channel();
+        let (me, system, messages) = (self.clone(), system.to_string(), messages.to_vec());
+        std::thread::Builder::new()
+            .name("parachute-model".into())
+            .spawn(move || {
+                let end = me.stream_here(
+                    &system,
+                    &messages,
+                    &|| {
+                        let _ = tx.send(Piece::Alive);
+                    },
+                    // False once nobody reads any more: the call then ends at its next text.
+                    &mut |t| tx.send(Piece::Text(t.to_string())).is_ok(),
+                );
+                let _ = tx.send(Piece::End(end));
+            })?;
+        let mut seen = Reply::default();
+        loop {
+            match rx.recv_timeout(silence) {
+                Ok(Piece::Alive) => {}
+                Ok(Piece::Text(t)) => {
+                    *got_text = true;
+                    seen.ms = start.elapsed().as_millis() as u64;
+                    seen.first_text_ms.get_or_insert(seen.ms);
+                    seen.text.push_str(&t);
+                    if !on_text(&t) {
+                        return Ok(seen);
+                    }
+                }
+                Ok(Piece::End(end)) => return end,
+                Err(RecvTimeoutError::Timeout) => {
+                    bail!("model call failed: no answer for {} s", silence.as_secs_f32())
+                }
+                Err(RecvTimeoutError::Disconnected) => bail!("model call failed: it ended without a reply"),
+            }
+        }
+    }
+
+    /// The streamed call itself. `alive` is called for every sign of life from the server.
+    fn stream_here(
+        &self,
+        system: &str,
+        messages: &[Msg],
+        alive: &dyn Fn(),
+        on_text: &mut dyn FnMut(&str) -> bool,
+    ) -> Result<Reply> {
         let start = Instant::now();
         let (url, body) = self.request(system, messages, true);
-        let resp = self.send(&url, body)?;
+        let resp = self.send(&url, body, CALL_LIMIT)?;
+        alive();
         if !resp.content_type().contains("event-stream") {
             // A server that ignores "stream" answers with one JSON body.
             let v: Value = resp.into_json()?;
             let mut reply = self.parse(&v, start.elapsed().as_millis() as u64);
             reply.first_text_ms = Some(reply.ms);
-            *got_text = true;
             on_text(&reply.text);
             return Ok(reply);
         }
         let mut reply = Reply::default();
-        let reader = std::io::BufReader::new(resp.into_reader());
+        let reader = std::io::BufReader::new(Beating(resp.into_reader(), alive));
         let api = self.api;
         let saw = sse::read(reader, |data| {
             let events = match api {
@@ -328,7 +405,6 @@ impl HttpModel {
                             .first_text_ms
                             .get_or_insert(start.elapsed().as_millis() as u64);
                         reply.text.push_str(&t);
-                        *got_text = true;
                         if !on_text(&t) {
                             return Ok(false);
                         }
@@ -387,6 +463,19 @@ impl HttpModel {
     }
 }
 
+/// A reader that reports each piece it reads, also the ones that carry no event.
+struct Beating<'a, R>(R, &'a dyn Fn());
+
+impl<R: std::io::Read> std::io::Read for Beating<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.0.read(buf)?;
+        if n > 0 {
+            (self.1)();
+        }
+        Ok(n)
+    }
+}
+
 impl Model for HttpModel {
     fn name(&self) -> String {
         self.model.clone()
@@ -402,18 +491,19 @@ impl Model for HttpModel {
     fn complete(&self, system: &str, messages: &[Msg]) -> Result<Reply> {
         let start = Instant::now();
         let (url, body) = self.request(system, messages, false);
-        let v: Value = self.send(&url, body)?.into_json()?;
+        let v: Value = self.send(&url, body, WHOLE_REPLY_LIMIT)?.into_json()?;
         Ok(self.parse(&v, start.elapsed().as_millis() as u64))
     }
 
     fn stream(&self, system: &str, messages: &[Msg], on_text: &mut dyn FnMut(&str) -> bool) -> Result<Reply> {
         let start = Instant::now();
         let mut got_text = false;
-        match self.stream_once(system, messages, on_text, &mut got_text) {
+        match self.stream_once(system, messages, self.silence[0], on_text, &mut got_text) {
             // One retry after a network blip, only while nothing of the reply has been used
             // (freefall's rule): a step that already ran must never run twice.
             Err(e) if !got_text && !rejected(&e) => {
-                let mut reply = self.stream_once(system, messages, on_text, &mut got_text)?;
+                let mut reply =
+                    self.stream_once(system, messages, self.silence[1], on_text, &mut got_text)?;
                 reply.ms = start.elapsed().as_millis() as u64;
                 Ok(reply)
             }
@@ -597,5 +687,61 @@ mod tests {
         let v = extract_json("Sure:\n```json\n{\"done\": \"saved\"}\n```\nthanks").unwrap();
         assert_eq!(v["done"], "saved");
         assert!(extract_json("no json here").is_none());
+    }
+
+    /// A server that accepts calls and never answers; counts them.
+    fn silent_server() -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", server.local_addr().unwrap());
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = calls.clone();
+        std::thread::spawn(move || {
+            let mut open = Vec::new();
+            for c in server.incoming() {
+                seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                open.push(c);
+            }
+        });
+        (url, calls)
+    }
+
+    #[test]
+    fn a_dead_connection_is_given_up_after_a_short_silence() {
+        let (url, calls) = silent_server();
+        let mut m = HttpModel::new(Api::OpenAi, &url, "made-up", "m");
+        // The real limits add up to two minutes at most.
+        assert!(m.silence.iter().sum::<Duration>() <= Duration::from_secs(120));
+        assert!(m.silence[0] <= Duration::from_secs(30));
+        m.silence = [Duration::from_millis(150), Duration::from_millis(300)];
+        let t = Instant::now();
+        let e = m.stream("", &[], &mut |_| true).unwrap_err();
+        assert!(t.elapsed() < Duration::from_secs(3), "{:?}", t.elapsed());
+        assert!(format!("{e:#}").contains("no answer"), "{e:#}");
+        // One try and one retry, on a new connection.
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn a_slow_reply_that_shows_signs_of_life_is_not_cut() {
+        use std::io::{Read, Write};
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", server.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let (mut c, _) = server.accept().unwrap();
+            let _ = c.read(&mut [0; 4096]);
+            let _ = c.write_all(
+                b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n",
+            );
+            // Keep-alive comments while the model thinks.
+            for _ in 0..8 {
+                std::thread::sleep(Duration::from_millis(100));
+                let _ = c.write_all(b": thinking\n\n");
+            }
+            let _ =
+                c.write_all(b"data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\ndata: [DONE]\n\n");
+        });
+        let mut m = HttpModel::new(Api::OpenAi, &url, "made-up", "m");
+        m.silence = [Duration::from_millis(400); 2];
+        assert_eq!(m.stream("", &[], &mut |_| true).unwrap().text, "hi");
     }
 }

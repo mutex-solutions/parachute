@@ -155,6 +155,12 @@ Ideas only, no code copied: ending a turn sooner when the early transcript is a 
 command (crates/parachute-voice/src/turn.rs) follows app/speech.js and app/complete.js.
 
 -------------------------------------------------------------------------------
+wtype — https://github.com/atx/wtype
+Copyright (c) 2019 Josef Gajdusek. MIT License.
+crates/parachute-linux/src/vkbd.rs: the way to type any text through the Wayland virtual
+keyboard (a keymap made for the text) and the list of key codes follow main.c.
+
+-------------------------------------------------------------------------------
 webgl-noise (https://github.com/ashima/webgl-noise, also stegu/webgl-noise)
 Copyright (C) 2011 Ashima Arts (Ian McEwan). Copyright (C) 2011-2016 Stefan
 Gustavson. MIT License.

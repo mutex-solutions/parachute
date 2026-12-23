@@ -28,8 +28,6 @@ pub struct Row {
 /// Something on a page that is not a plain setting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Extra {
-    /// "Test connection": asks the endpoint for its model list (no tokens).
-    ModelTest,
     /// Pick the microphone from the ones `parachute listen --list-mics` finds.
     MicList,
     /// A live level meter of the default microphone.
@@ -104,41 +102,30 @@ fn page(
     }
 }
 
-/// The pages, in sidebar order. Every schema key appears exactly once; API keys sit next to
-/// the service they belong to instead of on a page of their own. A key added to the schema
+/// The pages, in sidebar order. Every schema key appears exactly once: the ones a new user
+/// needs on the Setup page (built by `ui::setup`), the rest here. A key added to the schema
 /// later shows up at the end of its section's page without a change here.
 pub fn pages() -> Vec<Page> {
     let mut pages = vec![
+        page("setup", "Setup", "setup", crate::setup::HELP, vec![]),
         page(
             "model",
             "Model",
             "model",
-            "Parachute runs its own inference: the model that plans the work, and where it is served. Keys are stored in secrets.toml (0600).",
-            vec![
-                group(
-                    "",
-                    "",
-                    &[
-                        "model.provider",
-                        "model.base_url",
-                        "model.name",
-                        "secrets.api_key",
-                    ],
-                    Some(Extra::ModelTest),
-                ),
-                group(
-                    "Behaviour",
-                    "",
-                    &[
-                        "assistant.plan_check",
-                        "model.max_turns",
-                        "model.stream",
-                        "model.prewarm",
-                        "model.target_maps",
-                    ],
-                    None,
-                ),
-            ],
+            "How the model works on a task. Which model, its address and its key are on the Setup page.",
+            vec![group(
+                "",
+                "",
+                &[
+                    "assistant.plan_check",
+                    "model.plan_model",
+                    "model.max_turns",
+                    "model.stream",
+                    "model.prewarm",
+                    "model.target_maps",
+                ],
+                None,
+            )],
         ),
         page(
             "checker",
@@ -149,8 +136,8 @@ pub fn pages() -> Vec<Page> {
                 group("", "", &["checker.model", "checker.early_check"], None),
                 group(
                     "TypeSafe Jev",
-                    "A checker made for this one job. Optional.",
-                    &["secrets.typesafe_api_key", "checker.jev", "checker.jev_model"],
+                    "A checker made for this one job. Optional; its key is on the Setup page.",
+                    &["checker.jev", "checker.jev_model"],
                     None,
                 ),
             ],
@@ -159,24 +146,14 @@ pub fn pages() -> Vec<Page> {
             "voice",
             "Voice",
             "voice",
-            "How Parachute hears you and answers. It needs one speech service: your own server, or ElevenLabs.",
+            "The microphone and the details of speech. Who hears you and who speaks is on the Setup page.",
             vec![
-                group(
-                    "Speech service",
-                    "",
-                    &[
-                        "voice.speech_base_url",
-                        "secrets.speech_api_key",
-                        "secrets.elevenlabs_api_key",
-                    ],
-                    None,
-                ),
                 group("Microphone", "", &["voice.mic"], Some(Extra::MicList)),
                 group(
                     "Speech to text",
                     "",
                     &[
-                        "voice.stt",
+                        "voice.stt_command",
                         "voice.stt_model",
                         "voice.stt_language",
                         "voice.stt_early",
@@ -187,13 +164,14 @@ pub fn pages() -> Vec<Page> {
                     "Text to speech",
                     "",
                     &[
-                        "voice.tts",
+                        "voice.tts_command",
                         "voice.tts_model",
                         "voice.tts_voice",
                         "voice.tts_rate",
                     ],
                     None,
                 ),
+                group("Speech server", "", &["secrets.speech_api_key"], None),
             ],
         ),
         page(
@@ -296,6 +274,9 @@ pub fn pages() -> Vec<Page> {
     ];
     // Keys the lists above do not name yet.
     for key in schema::KEYS {
+        if crate::setup::KEYS.contains(&key.path) {
+            continue;
+        }
         if pages
             .iter()
             .flat_map(|p| &p.groups)
@@ -351,6 +332,7 @@ pub fn short(path: &std::path::Path) -> String {
 /// in for a value that is not set.
 pub fn cli_hint(page: &Page, cfg: &parachute_config::Config) -> Option<String> {
     match page.id {
+        "setup" => return Some("parachute setup check".into()),
         "selftest" => return Some("parachute demo".into()),
         "about" => return Some("parachute --help".into()),
         // launch.json is edited by hand; there is no command that does the same.
@@ -470,7 +452,8 @@ mod tests {
                 .flat_map(|p| &p.groups)
                 .flat_map(|g| &g.rows)
                 .filter(|r| r.key.path == key.path)
-                .count();
+                .count()
+                + usize::from(crate::setup::KEYS.contains(&key.path));
             assert_eq!(n, 1, "{} appears {n} times", key.path);
         }
     }
@@ -539,7 +522,7 @@ mod tests {
         let cfg = parachute_config::Config::load_from(none).unwrap();
         assert_eq!(
             cli_hint(&pages[0], &cfg).as_deref(),
-            Some("parachute config set model.provider openai")
+            Some("parachute setup check")
         );
         assert_eq!(
             cli_hint(pages.last().unwrap(), &cfg).as_deref(),

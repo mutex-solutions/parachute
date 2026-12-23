@@ -31,6 +31,11 @@ pub(crate) fn get(lookup: Lookup, key: &str) -> Option<String> {
         .filter(|v| !v.is_empty())
 }
 
+/// A backend choice; `auto` is the same as unset.
+pub(crate) fn choice(lookup: Lookup, key: &str) -> Option<String> {
+    get(lookup, key).map(|c| c.to_lowercase()).filter(|c| c != "auto")
+}
+
 /// The process environment as a [`Lookup`].
 pub fn env(key: &str) -> Option<String> {
     std::env::var(key).ok()
@@ -131,7 +136,7 @@ impl Stt for ElevenLabsStt {
             form = form.text("language_code", lang);
         }
         let (ct, body) = form.file("file", "audio.wav", "audio/wav", &wav).finish();
-        let url = format!("{}/v1/speech-to-text", self.base_url.trim_end_matches('/'));
+        let url = http::v1_url(&self.base_url, "speech-to-text");
         let req = self
             .agent
             .post(&url)
@@ -153,17 +158,21 @@ fn text_of(reply: &serde_json::Value) -> Result<String> {
 
 /// Build the backend named by `PARACHUTE_STT` (`local` or `elevenlabs`).
 ///
-/// Unset: `local` when `SPEECH_BASE_URL` is set, else `elevenlabs` when
+/// Unset or `auto`: `local` when `SPEECH_BASE_URL` is set, else `elevenlabs` when
 /// `ELEVENLABS_API_KEY` is set. Other settings: `PARACHUTE_STT_MODEL` (default
 /// `whisper-1` for local, `scribe_v2` for ElevenLabs), `PARACHUTE_STT_LANGUAGE`,
-/// `SPEECH_API_KEY`, `ELEVENLABS_BASE_URL`.
+/// `SPEECH_API_KEY`, `ELEVENLABS_BASE_URL`. `command` runs `PARACHUTE_STT_COMMAND` on a
+/// WAV file (see [`crate::cmd`]); it is also the choice when only that variable is set.
 pub fn from_lookup(lookup: Lookup) -> Result<Arc<dyn Stt>> {
-    let choice = match get(lookup, "PARACHUTE_STT") {
-        Some(c) => c.to_lowercase(),
+    let choice = match choice(lookup, "PARACHUTE_STT") {
+        Some(c) => c,
         None if get(lookup, "SPEECH_BASE_URL").is_some() => "local".into(),
         None if get(lookup, "ELEVENLABS_API_KEY").is_some() => "elevenlabs".into(),
+        None if get(lookup, "PARACHUTE_STT_COMMAND").is_some() => "command".into(),
         None => {
-            bail!("no speech-to-text configured: set SPEECH_BASE_URL (local server) or ELEVENLABS_API_KEY")
+            bail!(
+                "no speech-to-text configured: pick one in Settings, or set SPEECH_BASE_URL (local server), ELEVENLABS_API_KEY or PARACHUTE_STT_COMMAND"
+            )
         }
     };
     let model = get(lookup, "PARACHUTE_STT_MODEL");
@@ -189,7 +198,13 @@ pub fn from_lookup(lookup: Lookup) -> Result<Arc<dyn Stt>> {
             s.language = language;
             Ok(Arc::new(s))
         }
-        other => bail!("PARACHUTE_STT must be local or elevenlabs (got {other:?})"),
+        #[cfg(unix)]
+        "command" => {
+            let command = get(lookup, "PARACHUTE_STT_COMMAND")
+                .context("PARACHUTE_STT=command needs PARACHUTE_STT_COMMAND")?;
+            Ok(Arc::new(crate::cmd::CommandStt::new(&command)))
+        }
+        other => bail!("PARACHUTE_STT must be local, elevenlabs or command (got {other:?})"),
     }
 }
 
@@ -227,6 +242,10 @@ mod tests {
         let m = map(&[("PARACHUTE_STT", "local")]);
         assert!(from_lookup(&|k| m.get(k).cloned()).is_err());
         assert!(from_lookup(&|_| None).is_err());
+        let m = map(&[("PARACHUTE_STT_COMMAND", "superwhisper")]);
+        assert_eq!(from_lookup(&|k| m.get(k).cloned()).unwrap().name(), "command");
+        let m = map(&[("PARACHUTE_STT", "command")]);
+        assert!(from_lookup(&|k| m.get(k).cloned()).is_err());
         let m = map(&[("PARACHUTE_STT", "nope"), ("ELEVENLABS_API_KEY", "k")]);
         assert!(from_lookup(&|k| m.get(k).cloned()).is_err());
     }

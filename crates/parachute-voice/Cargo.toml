@@ -22,5 +22,8 @@ hound = "3"
 rubato = "0.16"
 cpal = { version = "0.15", optional = true }
 
+[dev-dependencies]
+parachute-config = { path = "../parachute-config" }
+
 [lints]
 workspace = true

@@ -12,7 +12,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 /// Where `parachute setup bindings` writes the keys.
-fn bindings_file() -> std::path::PathBuf {
+pub fn bindings_file() -> std::path::PathBuf {
     let home = std::env::var_os("HOME").unwrap_or_default();
     let config = std::env::var_os("XDG_CONFIG_HOME")
         .filter(|v| !v.is_empty())

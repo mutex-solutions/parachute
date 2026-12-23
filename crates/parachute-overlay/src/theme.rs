@@ -150,17 +150,18 @@ impl Theme {
     pub fn status_smoke(&self, status: Rgb) -> [Rgb; 4] {
         [
             status,
-            mix(status, self.smoke[0], 0.5),
+            mix(status, self.smoke[0], 0.25),
             mix(status, [1.0; 3], 0.25),
-            self.smoke[2],
+            // Only a hint of the theme: a question must read as amber all round, not as work.
+            mix(status, self.smoke[2], 0.2),
         ]
     }
 
     /// Body alpha: translucent when the compositor blurs behind us.
     pub fn surface_alpha(&self, blur: bool) -> f32 {
         match (blur, self.light) {
-            (true, false) => 0.72,
-            (true, true) => 0.78,
+            (true, false) => 0.82,
+            (true, true) => 0.92,
             (false, _) => 0.94,
         }
     }
@@ -202,6 +203,32 @@ pub fn load() -> Theme {
         }
     }
     Theme::dusk(false)
+}
+
+/// The colours the settings ask for: the live theme, or Dusk with `look.follow_theme` off.
+pub fn current() -> Theme {
+    if follows(std::env::var("PARACHUTE_FOLLOW_THEME").ok().as_deref()) {
+        load()
+    } else {
+        Theme::dusk(false)
+    }
+}
+
+fn follows(setting: Option<&str>) -> bool {
+    setting
+        .and_then(parachute_config::store::parse_bool)
+        .unwrap_or(true)
+}
+
+/// `look.reduce_motion`, in every way a switch can be written.
+pub fn reduce_motion() -> bool {
+    switched_on(std::env::var("PARACHUTE_REDUCE_MOTION").ok().as_deref())
+}
+
+fn switched_on(setting: Option<&str>) -> bool {
+    setting
+        .and_then(parachute_config::store::parse_bool)
+        .unwrap_or(false)
 }
 
 /// Read the theme under one Omarchy `current` directory.
@@ -381,7 +408,10 @@ color14 = "#a4ffff"
         let t = Theme::from_colors_toml("latte", latte, false);
         assert!(t.light);
         assert!(contrast(t.on_surface, t.surface) >= 7.0);
-        assert_eq!(t.surface_alpha(true), 0.78);
+        // Over a black window behind the glass the words still read at 4.5:1.
+        let k = t.surface_alpha(true);
+        let worst = t.surface.map(|c| c * k);
+        assert!(contrast(t.on_surface, worst) >= 4.5);
     }
 
     #[test]
@@ -429,5 +459,16 @@ color14 = "#a4ffff"
         let (a, b) = (Theme::dusk(false), Theme::dusk(true));
         assert_eq!(a.blend(&b, 1.0), b);
         assert_eq!(a.blend(&b, 0.0).surface, a.surface);
+    }
+
+    #[test]
+    fn the_look_settings_are_read_in_every_spelling() {
+        for on in ["1", "on", "true", " Yes "] {
+            assert!(switched_on(Some(on)) && follows(Some(on)), "{on}");
+        }
+        for off in ["0", "off", "false"] {
+            assert!(!switched_on(Some(off)) && !follows(Some(off)), "{off}");
+        }
+        assert!(!switched_on(None) && follows(None));
     }
 }

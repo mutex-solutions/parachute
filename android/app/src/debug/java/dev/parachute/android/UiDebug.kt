@@ -59,7 +59,7 @@ object UiDebug {
             "listening" -> UiBus.publish(UiState.Listening(intent.getFloatExtra("level", 0.3f), text))
             "voice" -> voice(text.ifEmpty { "Turn on dark theme" }, 4000) {}
             "heard" -> UiBus.publish(UiState.Heard(text))
-            "plan" -> UiBus.publish(UiState.Plan(text))
+            "plan" -> UiBus.publish(UiState.Plan(text, SystemClock.uptimeMillis() + 30_000))
             "working" -> UiBus.publish(
                 UiState.Working(text, intent.getStringExtra("step") ?: "", intent.getIntExtra("steps", 0), SystemClock.uptimeMillis()),
             )
@@ -121,7 +121,7 @@ object UiDebug {
         fun step(after: Long, block: () -> Unit) { at += after; main.postDelayed(block, at) }
         UiBus.publish(UiState.Idle)
         step(2500) { voice(task, 4000) { UiBus.publish(UiState.Heard(task)) } }
-        step(6500) { UiBus.publish(UiState.Plan("Open Settings, go to Display, and switch Dark theme on.")) }
+        step(6500) { UiBus.publish(UiState.Plan("Open Settings, go to Display, and switch Dark theme on.", SystemClock.uptimeMillis() + 30_000)) }
         val t0 = SystemClock.uptimeMillis() + at + 3500
         step(3500) { UiBus.publish(UiState.Working(task, "", 0, t0)) }
         step(1800) { UiBus.publish(UiState.Working(task, "Open Settings to find the display options.", 0, t0)) }
