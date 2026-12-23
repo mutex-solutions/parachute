@@ -2,6 +2,9 @@ use crate::{Action, Predicate, Query};
 use serde::Serialize;
 use std::collections::BTreeSet;
 
+/// State of a node whose text could not be read: its `value` is empty but not known to be.
+pub const UNREADABLE: &str = "unreadable";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Node {
     /// Generation-specific, never reused for a replacement node.
@@ -32,7 +35,9 @@ impl Node {
     pub fn matches(&self, q: &Query) -> bool {
         q.role.as_ref().is_none_or(|s| *s == self.role)
             && q.name.as_ref().is_none_or(|s| same_text(s, &self.name))
-            && q.value.as_ref().is_none_or(|s| same_text(s, &self.value))
+            && q.value
+                .as_ref()
+                .is_none_or(|s| !self.states.contains(UNREADABLE) && same_text(s, &self.value))
             && q.state.as_ref().is_none_or(|s| self.states.contains(s))
             && q.name_contains
                 .as_ref()
@@ -60,9 +65,15 @@ pub struct Ui {
     pub focus: Option<u64>,
     pub nodes: Vec<Node>,
     pub unavailable: bool,
+    /// Some of the window could not be read (deadline, size limit, an object that gave no
+    /// answer). What is in `nodes` is there; what is not may still exist.
+    pub partial: bool,
     pub files: BTreeSet<String>,
     /// Recent output of the agent's terminal session, if the platform has one.
     pub terminal: Option<String>,
+    /// `terminal` without the command lines the agent typed, for `output` tests: the line
+    /// `make; echo DONE-1` must not count as the output `DONE-1`. `None` = same as `terminal`.
+    pub terminal_output: Option<String>,
     /// Extra facts about the window from the platform, shown on the window
     /// line, e.g. a terminal's tty, foreground command and cwd, or a note
     /// that the tree was cut off at its deadline.
@@ -83,6 +94,24 @@ impl Ui {
         }
         let same = |s: Option<&str>| s.is_some_and(|s| s.eq_ignore_ascii_case(w));
         same(self.window.as_deref()) || same(self.app.as_deref())
+    }
+
+    /// Whether "no node matches `q`" (or the focused one does not) is proof that there is none.
+    fn can_rule_out(&self, q: &Query, focus: bool) -> bool {
+        let focused = self.focus.is_some_and(|id| self.nodes.iter().any(|n| n.id == id));
+        if self.partial && !(focus && focused) {
+            return false;
+        }
+        // A node that matches but for a value nobody could read.
+        q.value.is_none() || {
+            let rest = Query {
+                value: None,
+                ..q.clone()
+            };
+            !self.nodes.iter().any(|n| {
+                n.states.contains(UNREADABLE) && (!focus || self.focus == Some(n.id)) && n.matches(&rest)
+            })
+        }
     }
 }
 
@@ -133,7 +162,7 @@ impl Predicate {
                 return result;
             }
             Self::File(path) => (ui.files.contains(path).into(), None),
-            Self::Output(text) => match &ui.terminal {
+            Self::Output(text) => match ui.terminal_output.as_ref().or(ui.terminal.as_ref()) {
                 Some(t) => (t.contains(text.as_str()).into(), None),
                 None => (Truth::Unknown, None),
             },
@@ -146,7 +175,14 @@ impl Predicate {
                     .iter()
                     .find(|n| (!focus || ui.focus == Some(n.id)) && n.matches(q))
                     .map(|n| n.id);
-                (id.is_some().into(), id)
+                (
+                    if id.is_none() && !ui.can_rule_out(q, focus) {
+                        Unknown
+                    } else {
+                        id.is_some().into()
+                    },
+                    id,
+                )
             }
         };
         record(result, witness);

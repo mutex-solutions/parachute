@@ -10,5 +10,5 @@ pub mod ui_event;
 pub mod view;
 
 pub use language::{Action, MAX_PROGRAM_STEPS, Patch, Predicate, Program, Query, Step};
-pub use model::{Backend, DispatchError, Effect, Node, Truth, Ui};
+pub use model::{Backend, DispatchError, Effect, Node, Truth, UNREADABLE, Ui};
 pub use runtime::{Failure, Hit, Reason, Session, Stats};

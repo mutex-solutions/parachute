@@ -22,5 +22,9 @@ anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 
+[dev-dependencies]
+# The scripted desktop of tests/desktop.rs.
+tokio = { version = "1", features = ["rt-multi-thread", "time"] }
+
 [lints]
 workspace = true

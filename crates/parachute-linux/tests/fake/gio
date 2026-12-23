@@ -1,0 +1,4 @@
+#!/bin/sh
+# Stands in for `gio launch FILE`: like the real one it takes a file, not an id.
+[ "$1" = launch ] && [ -f "$2" ] || exit 1
+echo "$2 QT_ACCESSIBILITY=$QT_ACCESSIBILITY" >>"$HOME/gio.txt"
