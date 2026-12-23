@@ -22,6 +22,12 @@ import java.util.concurrent.TimeUnit
  */
 object PlanCheck {
     private const val WAIT_S = 30L
+
+    /**
+     * What is said after the plan. It holds no answer: with the core's "Shall I go ahead?" the user's "go ahead"
+     * could not be told from Parachute's own voice in the microphone, and was dropped as an echo.
+     */
+    private const val QUESTION = "Is that what you want?"
     private val lock = Any()
     private var latch: CountDownLatch? = null
     private var reply: JSONObject? = null
@@ -48,6 +54,8 @@ object PlanCheck {
             if (latch === mine) latch = null
             answer
         }
+        // The microphone was open for this answer only.
+        AssistantService.live?.planAnswered()
         // The card goes the moment it is answered, before anything is done: after a yes the pill is back to
         // "Thinking…" with its Stop; a spoken answer shows as heard while the core reads it.
         if (UiBus.current is UiState.Plan) {
@@ -70,16 +78,15 @@ object PlanCheck {
     /** A spoken answer, in the user's words: the core decides whether it is a yes, a no or a change to the plan. */
     fun said(text: String) = finish(JSONObject().put("said", text))
 
-    /** The host method: `plan {"summary","question","round"}` -> `{"ok":true,"result":{"answer":..} | {"said":..}}`. */
+    /** The host method: `plan {"summary","question","round"}` ([QUESTION] is said instead of the core's) -> `{"ok":true,"result":{"answer":..} | {"said":..}}`. */
     fun host(argsJson: String): String {
         val args = JSONObject(argsJson)
         val summary = args.optString("summary")
-        val question = args.optString("question", "Shall I go ahead?")
         // Said aloud too when replies are spoken (the session's echo check keeps Parachute from answering itself).
         val context: Context? = AssistantService.live ?: PhoneUseAccessibilityService.instance
         val settings = context?.let { SettingsStore(it).load() }
         val result = askBlocking(summary) {
-            if (context != null && settings != null && settings.speak) Speaker.say(context, "$summary $question", settings)
+            if (context != null && settings != null && settings.speak) Speaker.say(context, "$summary $QUESTION", settings)
         }
         Speaker.stop()
         return JSONObject().put("ok", true).put("result", result).toString()

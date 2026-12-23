@@ -256,6 +256,7 @@ impl<'p, B: Backend> Session<'p, B> {
         let end = start.saturating_add(timeout).min(self.deadline);
         let (mut previous, mut current) = (Vec::new(), Vec::new());
         let mut since = start;
+        let mut entry = true;
         loop {
             // Read first, then take the time: a slow read must not overshoot the wake-up.
             self.backend.refresh();
@@ -269,7 +270,9 @@ impl<'p, B: Backend> Session<'p, B> {
             });
             self.observed = Some(truth);
             let mut wake = now.saturating_add(POLL_MS).min(end);
-            if truth == Truth::True {
+            // What a slow read shows only after the deadline came too late. The read at entry
+            // counts however long it took.
+            if truth == Truth::True && (now <= end || entry) {
                 if current != previous {
                     since = now;
                 }
@@ -285,6 +288,7 @@ impl<'p, B: Backend> Session<'p, B> {
                     Reason::Timeout
                 });
             }
+            entry = false;
             std::mem::swap(&mut previous, &mut current);
             self.backend.advance(wake);
             if self.backend.now() <= now || self.backend.now() > wake {
@@ -427,7 +431,16 @@ fn resolve(ui: &Ui, step: &Step) -> Result<Effect, Reason> {
             } else {
                 Reason::Missing
             };
-            let mut hits = ui.nodes.iter().filter(|n| n.matches(target));
+            // A name that is on screen as given ("Open File…") is that node, not also every
+            // longer one that starts like it.
+            let exact = ui
+                .nodes
+                .iter()
+                .any(|n| n.matches(target) && n.has_exact_name(target));
+            let mut hits = ui
+                .nodes
+                .iter()
+                .filter(|n| n.matches(target) && (!exact || n.has_exact_name(target)));
             let node = match target.nth {
                 // The planner chose one of several identical nodes by its place in the view.
                 Some(n) => hits.nth(n as usize - 1).ok_or(missing)?,

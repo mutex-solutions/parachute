@@ -21,6 +21,12 @@ const ORDERS: [&str; 52] = [
     "activate", "change", "add", "remove", "delete", "send",
 ];
 
+/// Verbs that make the words before them a subject: "Search results show 3 flights".
+const STATES: [&str; 14] = [
+    "is", "are", "was", "were", "has", "had", "shows", "says", "costs", "starts", "ends", "opens", "closes",
+    "finished",
+];
+
 /// Starts of a plan in the first person ("I will open ...", "Let me check ...").
 const PLANS: [&str; 9] = [
     "i will ",
@@ -65,7 +71,7 @@ fn states_something(low: &str, first: &str) -> bool {
         _ => {}
     }
     // The subject and its verb, or a list, stand before anything the sentence adds.
-    for w in words.iter().take(5) {
+    for (i, w) in words.iter().enumerate().take(5) {
         if matches!(
             *w,
             "if" | "when" | "whether" | "that" | "and" | "until" | "so" | "to"
@@ -73,7 +79,9 @@ fn states_something(low: &str, first: &str) -> bool {
         {
             return false;
         }
-        if matches!(*w, "is" | "are" | "was" | "were" | "has" | "have") || w.ends_with(':') {
+        // "Search results show 3 flights".
+        let plural_before = i > 0 && words[i - 1].ends_with('s');
+        if STATES.contains(w) || w.ends_with(':') || plural_before && matches!(*w, "show" | "have" | "cost") {
             return true;
         }
     }
@@ -90,21 +98,32 @@ pub fn answer(text: &str) -> String {
     text
 }
 
+/// Words that end in a full stop in the middle of a sentence.
+const TITLES: [&str; 8] = ["dr", "mr", "mrs", "ms", "prof", "st", "vs", "approx"];
+/// The same, before a number only: "Mon. 4 Jan. 2027", "No. 5".
+const BEFORE_NUMBERS: [&str; 20] = [
+    "mon", "tue", "wed", "thu", "fri", "sat", "sun", "jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep",
+    "sept", "oct", "nov", "dec", "no",
+];
+
 /// The first `sentences` sentences of `text`, at most `max` characters, cut at a word. A full
-/// stop inside a number or right after one letter ("3.5", "p.m.") does not end a sentence.
+/// stop inside a number, right after one letter ("3.5", "p.m."), after a title ("Dr. Smith") or
+/// before a small letter does not end a sentence.
 pub fn brief(text: &str, sentences: usize, max: usize) -> String {
     let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let chars: Vec<char> = text.chars().collect();
     let mut end = chars.len();
     let mut seen = 0;
     for (i, c) in chars.iter().enumerate() {
-        let closes = matches!(c, '.' | '!' | '?') && chars.get(i + 1).is_none_or(|n| n.is_whitespace());
+        let closes = matches!(c, '.' | '!' | '?') && chars.get(i + 1).is_none_or(|n| n.is_whitespace())
+            || matches!(c, '。' | '！' | '？');
         // "p.m. today" and "e.g. this": one letter before the stop is an abbreviation.
         let abbreviation = *c == '.'
             && i >= 1
             && chars[i - 1].is_alphabetic()
             && (i < 2 || !chars[i - 2].is_alphabetic())
-            && i + 1 < chars.len();
+            && i + 1 < chars.len()
+            || *c == '.' && stops_short(&chars, i);
         if closes && !abbreviation {
             seen += 1;
             if seen == sentences {
@@ -123,6 +142,22 @@ pub fn brief(text: &str, sentences: usize, max: usize) -> String {
         out.push('…');
     }
     out
+}
+
+/// True when the full stop at `i` belongs to a short form, going by the word before it and by
+/// what follows.
+fn stops_short(chars: &[char], i: usize) -> bool {
+    let Some(next) = chars[i + 1..].iter().find(|c| !c.is_whitespace()) else {
+        return false;
+    };
+    let start = chars[..i]
+        .iter()
+        .rposition(|c| !c.is_alphabetic())
+        .map_or(0, |p| p + 1);
+    let word = chars[start..i].iter().collect::<String>().to_lowercase();
+    next.is_lowercase()
+        || TITLES.contains(&word.as_str())
+        || next.is_ascii_digit() && BEFORE_NUMBERS.contains(&word.as_str())
 }
 
 impl Outcome {
@@ -174,14 +209,29 @@ impl Outcome {
     }
 }
 
-/// `text` as a sentence: a capital first, a full stop last.
+/// `text` as a sentence: a capital first, a full stop last. A name that must stay as written
+/// ("myProject.rs", "/etc/hosts", "iPhone 15 …") gets no capital, and no full stop when it is all
+/// there is.
 fn sentence(text: &str) -> String {
+    let text = text.trim();
+    let first = text.split_whitespace().next().unwrap_or_default();
+    let literal = first
+        .trim_end_matches(['.', ',', '!', '?', ':', ';'])
+        .chars()
+        .skip(1)
+        .any(|c| c.is_uppercase() || c.is_ascii_digit() || "./\\_@:".contains(c));
+    if literal && first == text {
+        return text.to_string();
+    }
     let mut chars = text.chars();
     let mut out: String = match chars.next() {
+        Some(c) if literal => std::iter::once(c).chain(chars).collect(),
         Some(c) => c.to_uppercase().chain(chars).collect(),
         None => return String::new(),
     };
-    if !out.ends_with(['.', '!', '?', '…', '"', '”', ')']) {
+    if !out.ends_with([
+        '.', '!', '?', '…', '"', '”', ')', '。', '！', '？', '」', '』', '）',
+    ]) {
         out.push('.');
     }
     out
@@ -195,18 +245,7 @@ fn gave_up(why: &str) -> String {
     }
     let low = why.to_lowercase();
     // A reason that already speaks in the first person needs no second "I can't".
-    if [
-        "i can",
-        "i could not",
-        "i couldn't",
-        "i don't",
-        "i do not",
-        "i need",
-        "sorry",
-    ]
-    .iter()
-    .any(|p| low.starts_with(p))
-    {
+    if ["i ", "i'", "i’", "sorry"].iter().any(|p| low.starts_with(p)) {
         return sentence(&why);
     }
     format!("I can't do that. {}", sentence(&why))

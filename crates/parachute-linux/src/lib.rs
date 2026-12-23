@@ -93,6 +93,18 @@ fn expand(path: &str) -> PathBuf {
     PathBuf::from(path)
 }
 
+/// Was `path` created, written or moved there at or after `since`? By the change time: a copy or a
+/// download may keep an old modification time.
+fn changed_since(path: &std::path::Path, since: std::time::SystemTime) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(path).is_ok_and(|m| {
+        let (Ok(secs), Ok(nanos)) = (u64::try_from(m.ctime()), u32::try_from(m.ctime_nsec())) else {
+            return false;
+        };
+        std::time::UNIX_EPOCH + std::time::Duration::new(secs, nanos) >= since
+    })
+}
+
 /// Why an effect failed: what the runtime may conclude, and a note for the log.
 type Failure = (DispatchError, String);
 
@@ -860,6 +872,10 @@ impl parachute_core::agent::Platform for LinuxBackend {
         LinuxBackend::watch_files(self, files)
     }
 
+    fn changed_since(&mut self, path: &str, since: std::time::SystemTime) -> bool {
+        changed_since(&expand(path), since)
+    }
+
     fn set_cancel(&mut self, cancel: Option<Arc<AtomicBool>>) {
         self.cancel = cancel;
     }
@@ -916,6 +932,25 @@ fn switch_to(target: &str) -> anyhow::Result<String> {
         best_window(&clients, target).ok_or_else(|| anyhow::anyhow!("no open window matches {target:?}"))?;
     hypr::dispatch(&hypr_lua::Dispatch::Focus(found.selector()))?;
     Ok(format!("{} \"{}\"", found.class, found.title))
+}
+
+#[cfg(test)]
+mod file_tests {
+    use super::changed_since;
+    use std::time::{Duration, SystemTime};
+
+    #[test]
+    fn a_file_is_new_by_its_change_time() {
+        // The test binary itself: written before this test started, whatever its own dates say.
+        let file = std::env::current_exe().expect("the test binary");
+        let now = SystemTime::now();
+        assert!(!changed_since(&file, now + Duration::from_secs(1)));
+        assert!(changed_since(&file, SystemTime::UNIX_EPOCH));
+        assert!(!changed_since(
+            &file.with_extension("missing"),
+            SystemTime::UNIX_EPOCH
+        ));
+    }
 }
 
 /// The window `target` names: an exact class, then an exact title, then a part of a class, then

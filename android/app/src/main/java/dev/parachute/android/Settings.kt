@@ -149,8 +149,23 @@ class SettingsStore(context: Context, private val box: SecretBox = KeystoreSecre
         get() = prefs.getBoolean("foreign_key", false)
         set(v) = prefs.edit().putBoolean("foreign_key", v).apply()
 
-    fun save(s: AppSettings) {
+    /** Saves [s]. False when the Keystore refused a new key: that key keeps its old value, the rest is saved. */
+    fun save(s: AppSettings): Boolean {
         val old = load()
+        var sealed = true
+        fun seal(name: String, before: String, plain: String): String {
+            val stored = prefs.getString(name, null).orEmpty()
+            val value = plain.trim()
+            return when {
+                // Unchanged; also a value that cannot be opened right now and so was shown as empty: it is kept.
+                value == before -> stored
+                value.isEmpty() -> ""
+                else -> try { box.seal(value) } catch (_: Exception) { sealed = false; stored }
+            }
+        }
+        val key = seal("key", old.key, s.key)
+        val jevKey = seal("jev_key", old.jevKey, s.jevKey)
+        val elevenKey = seal("eleven_key", old.elevenKey, s.elevenKey)
         val sameModel = old.api == (if (s.api == "openai") "openai" else "anthropic") && old.key == s.key.trim() && old.model == s.model.trim() && old.baseUrl == s.baseUrl.trim()
         prefs.edit()
             .apply { if (!sameModel) putBoolean("model_tested", false) }
@@ -172,15 +187,14 @@ class SettingsStore(context: Context, private val box: SecretBox = KeystoreSecre
             .putBoolean("plan_check", s.planCheck)
             .putString("theme", s.theme)
             .putBoolean("reduce_motion", s.reduceMotion)
-            .putString("key", seal(s.key))
-            .putString("jev_key", seal(s.jevKey))
-            .putString("eleven_key", seal(s.elevenKey))
+            .putString("key", key)
+            .putString("jev_key", jevKey)
+            .putString("eleven_key", elevenKey)
             .apply()
+        return sealed
     }
 
-    private fun seal(plain: String): String = plain.trim().let { if (it.isEmpty()) "" else box.seal(it) }
-
-    /** A value that cannot be opened (the Keystore key was reset) reads as unset; the user enters it again. */
+    /** A value that cannot be opened (the Keystore is locked, or its key was reset) reads as unset. */
     private fun secret(name: String): String =
         prefs.getString(name, null)?.takeIf { it.isNotEmpty() }?.let { box.open(it) } ?: ""
 }

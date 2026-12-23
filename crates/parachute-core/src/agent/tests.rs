@@ -397,7 +397,7 @@ fn verbose_runs_log_the_planner_reply() {
 
 #[test]
 fn only_a_goal_that_needs_a_file_skips_the_checker() {
-    let needs = |goal: &str| requires_file(&crate::Predicate::parse(goal).unwrap());
+    let needs = |goal: &str| !required_files(&crate::Predicate::parse(goal).unwrap()).is_empty();
     assert!(needs(r#"{"file":"~/notes.txt"}"#));
     assert!(needs(r#"{"all":[{"window":"w"},{"file":"~/notes.txt"}]}"#));
     assert!(!needs(r#"{"exists":{"role":"button","name":"file"}}"#));
@@ -654,6 +654,86 @@ fn the_planner_is_told_what_a_done_sentence_is_for() {
     assert!(prompt::SYSTEM.contains("If the TASK is a question"));
 }
 
+#[test]
+fn a_file_goal_counts_only_for_a_file_this_run_changed() {
+    /// The mock with one file on disk, changed at `at`.
+    struct Disk(Phone, SystemTime);
+    impl Backend for Disk {
+        fn now(&self) -> u64 {
+            self.0.now()
+        }
+        fn snapshot(&self) -> &Ui {
+            self.0.snapshot()
+        }
+        fn advance(&mut self, until: u64) {
+            self.0.advance(until)
+        }
+        fn dispatch(&mut self, effect: Effect) -> Result<(), crate::DispatchError> {
+            self.0.dispatch(effect)
+        }
+    }
+    impl Platform for Disk {
+        fn platform(&self) -> &'static str {
+            "test"
+        }
+        fn other_windows(&mut self) -> String {
+            String::new()
+        }
+        fn watch_files(&mut self, _: Vec<String>) {}
+        fn drain_log(&mut self) -> Vec<String> {
+            Vec::new()
+        }
+        fn changed_since(&mut self, path: &str, since: SystemTime) -> bool {
+            assert_eq!(path, "~/n.txt");
+            self.1 >= since
+        }
+    }
+    let typing = |text: &str| {
+        format!(
+            r#"{{"program":{{"version":1,"steps":[{{"type":{{"window":"w","text":"{text}"}}}}],"goal":{{"file":"~/n.txt"}}}},"finishes_task":true}}"#
+        )
+    };
+    let hour = Duration::from_secs(3600);
+    // The word "shell" in typed text is not a shell step, which would need the checker.
+    for (at, text, ok) in [
+        (SystemTime::now() + hour, "shell", true),
+        (SystemTime::now() - hour, "shell", false),
+    ] {
+        let effects = Rc::new(Cell::new(0));
+        let mut phone = Phone::new(effects.clone());
+        phone.mock = Mock::new(
+            Ui {
+                files: ["~/n.txt".to_string()].into(),
+                ..phone.mock.snapshot().clone()
+            },
+            Vec::new(),
+        );
+        let model = Scripted {
+            reply: typing(text),
+            later: RefCell::default(),
+            cut: None,
+            effects,
+            seen: RefCell::default(),
+        };
+        let opts = Options {
+            max_turns: 1,
+            ..Options::default()
+        };
+        // This checker is never sure, so only the file can end the run well.
+        let mut unsure = EarlyJev(Verdict::Uncertain, Rc::default());
+        let out = run_task(
+            &mut Disk(phone, at),
+            &model,
+            &mut unsure,
+            &mut AllowAll,
+            "t",
+            &opts,
+            &mut |_| (),
+        );
+        assert_eq!(out.ok, ok, "{}", out.summary);
+    }
+}
+
 /// Keeps what it was asked and confirms.
 struct Asked(Vec<String>);
 
@@ -733,6 +813,38 @@ impl Platform for Leftover {
     fn watch_files(&mut self, _: Vec<String>) {}
     fn drain_log(&mut self) -> Vec<String> {
         std::mem::take(&mut self.1)
+    }
+}
+
+#[test]
+fn a_shell_step_is_found_at_any_depth() {
+    let steps = |src: &str| {
+        let src = format!(r#"{{"version":1,"steps":[{src}],"goal":{{"window":"w"}}}}"#);
+        runs_shell(Program::parse(&src).unwrap().steps())
+    };
+    assert!(steps(
+        r#"{"if":{"test":{"window":"w"},"then":[],"else":[{"shell":"ls"}]}}"#
+    ));
+    assert!(!steps(r#"{"type":{"window":"w","text":"shell"}}"#));
+}
+
+#[test]
+fn knows_a_question_from_a_request() {
+    for q in [
+        "What is the date?",
+        "How many files are in Downloads",
+        "Battery level?",
+        "Tell me the time",
+    ] {
+        assert!(is_question(q), "{q}");
+    }
+    for r in [
+        "Can you open Settings?",
+        "Do the dishes list",
+        "Tell Sam I am late",
+        "Open Settings",
+    ] {
+        assert!(!is_question(r), "{r}");
     }
 }
 

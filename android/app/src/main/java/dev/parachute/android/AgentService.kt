@@ -46,7 +46,9 @@ class AgentService : Service() {
 
     private fun end() {
         live = null
-        stopForeground(if (shared) STOP_FOREGROUND_DETACH else STOP_FOREGROUND_REMOVE)
+        // The session's notification stays with the session; closed meanwhile, nobody else would take it away.
+        val keep = shared && dev.parachute.android.assist.AssistantService.isOpen
+        stopForeground(if (keep) STOP_FOREGROUND_DETACH else STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
 
@@ -80,13 +82,15 @@ class AgentService : Service() {
         fun update(line: String) {
             val s = live ?: return
             // With the assistant session open, its own notification mirrors the pill; this one stays still.
-            if (dev.parachute.android.assist.AssistantService.isOpen) return
+            // A run that held the session's notification has none of its own to update, also once the session is closed.
+            if (s.shared || dev.parachute.android.assist.AssistantService.isOpen) return
             runCatching { manager(s).notify(RUNNING_ID, running(s, line)) }
         }
 
         /** Ends the service and leaves the result as a normal notification: [title] says how it ended. */
         fun finish(context: Context, title: String, result: String) {
             live?.end()
+            runCatching { manager(context).cancel(RUNNING_ID) }
             // The open session's notification already shows the result (one notification, not a log of them).
             if (dev.parachute.android.assist.AssistantService.isOpen) return
             runCatching {

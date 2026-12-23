@@ -128,6 +128,8 @@ class Capture(private val source: PcmSource, private val endSilenceMs: Int = END
                 lastVoiceAt = SystemClock.uptimeMillis()
             } else if (speechStarted) {
                 silenceMs += FRAME_MS
+            } else {
+                loudFrames = 0 // A click: neither the start of speech nor part of it.
             }
             if (speechStarted) {
                 pcm.write(bytes)

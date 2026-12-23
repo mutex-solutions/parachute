@@ -397,3 +397,66 @@ fn a_question_names_both_the_command_and_the_leak() {
         assert!(asked(&ui, key(chord)).is_some(), "{chord}");
     }
 }
+
+#[test]
+fn enter_asks_in_every_chat_and_in_no_other_app() {
+    use parachute_core::Action;
+    let ui = |app: &str, window: &str| {
+        let mut field = parachute_core::Node::new(1, "input", "Message");
+        field.states.insert("editable".into());
+        parachute_core::Ui {
+            app: Some(app.into()),
+            window: Some(window.into()),
+            focus: Some(1),
+            nodes: vec![field],
+            ..Default::default()
+        }
+    };
+    let effects = |ui: &parachute_core::Ui| {
+        let window = String::from("w");
+        [
+            Effect::Key {
+                window: window.clone(),
+                chord: "Enter".into(),
+            },
+            Effect::Type {
+                window: window.clone(),
+                text: "a\nb".into(),
+            },
+            // Where a value cannot be set, the platform types it.
+            Effect::Act {
+                window,
+                id: 1,
+                action: Action::SetValue("a\nb".into()),
+            },
+        ]
+        .map(|e| risky_label(ui, &e).is_some())
+    };
+    for (app, window) in [
+        ("slack", "general"),
+        ("TelegramDesktop", "Sam"),
+        ("com.whatsapp.w4b", "Sam"),
+        ("Element", "Room"),
+        ("im.element.Element", "Room"),
+        ("chrome-discord.com__channels_@me-Default", "x"),
+        ("Chromium", "Discord | #general | Team - Chromium"),
+        ("chromium", "(3) Discord | @Sam - Chromium"),
+        ("google-chrome", "(2) WhatsApp - Google Chrome"),
+        ("firefox", "general (Channel) - Team - Slack - Mozilla Firefox"),
+    ] {
+        assert_eq!(effects(&ui(app, window)), [true; 3], "{app}: {window}");
+    }
+    for (app, window) in [
+        ("io.elementary.code", "main.rs"),
+        ("io.elementary.files", "Home"),
+        ("Chromium", "discord - Google Search - Chromium"),
+        ("Chromium", "How to mute a Slack channel - Chromium"),
+        ("org.gnome.TextEditor", "Discord | notes"),
+    ] {
+        assert_eq!(effects(&ui(app, window)), [false; 3], "{app}: {window}");
+    }
+    // The address bar of a chat's tab.
+    let mut bar = ui("Chromium", "Discord | #general - Chromium");
+    bar.nodes[0].name = "Address and search bar".into();
+    assert!(!effects(&bar)[0]);
+}

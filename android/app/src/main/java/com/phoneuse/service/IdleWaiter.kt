@@ -149,7 +149,7 @@ class IdleWaiter(private val clock: () -> Long) {
         ) return
         // A new window or page always counts, and so does scrolling (a fling ends, and the list must have stopped
         // before it is read); content changes may be an animation.
-        if (eventType != TYPE_WINDOW_CONTENT_CHANGED) {
+        if (eventType != TYPE_WINDOW_CONTENT_CHANGED && eventType != TYPE_VIEW_TEXT_CHANGED) {
             changed(now)
             return
         }
@@ -257,11 +257,13 @@ class IdleWaiter(private val clock: () -> Long) {
         // AccessibilityEvent types (the values are part of the platform API).
         const val TYPE_VIEW_CLICKED = 0x1
         const val TYPE_VIEW_FOCUSED = 0x8
+        /** An edited field sends this and often nothing else. */
+        const val TYPE_VIEW_TEXT_CHANGED = 0x10
         const val TYPE_WINDOW_STATE_CHANGED = 0x20
         const val TYPE_WINDOW_CONTENT_CHANGED = 0x800
         const val TYPE_VIEW_SCROLLED = 0x1000
         const val TYPE_WINDOWS_CHANGED = 0x400000
         private const val CHANGE_TYPES =
-            TYPE_WINDOW_STATE_CHANGED or TYPE_WINDOW_CONTENT_CHANGED or TYPE_VIEW_SCROLLED or TYPE_WINDOWS_CHANGED
+            TYPE_VIEW_TEXT_CHANGED or TYPE_WINDOW_STATE_CHANGED or TYPE_WINDOW_CONTENT_CHANGED or TYPE_VIEW_SCROLLED or TYPE_WINDOWS_CHANGED
     }
 }

@@ -11,6 +11,7 @@ pub mod adb;
 #[cfg(target_os = "android")]
 mod jni_shell;
 pub mod ondevice;
+pub mod runs;
 pub mod tree;
 
 use parachute_core::{Action, Backend, DispatchError, Effect, Ui};
@@ -209,6 +210,18 @@ impl<T: Transport> AndroidPlatform<T> {
         }
     }
 
+    /// Changes the end of a field on the phone, from the field's own text: the read holds at most 400
+    /// characters of it, without the spaces round them. `Ok(true)` when the phone saw the text change.
+    fn edit(&mut self, method: &str, id: u64, text: Option<&str>) -> Result<bool, (DispatchError, String)> {
+        let (mut args, _) = self.handle_args(id)?;
+        if let Some(text) = text {
+            args["text"] = json!(text);
+        }
+        self.last_filled = Some(id);
+        self.act(method, args)
+            .map(|v| v["changed"].as_bool() == Some(true))
+    }
+
     fn set_text(&mut self, id: u64, text: &str) -> Result<String, (DispatchError, String)> {
         let (mut args, _) = self.handle_args(id)?;
         args["text"] = json!(text);
@@ -234,7 +247,10 @@ impl<T: Transport> AndroidPlatform<T> {
             "enter" | "return" => {
                 // Setting a field's text does not always give it the input focus; without it
                 // the keyboard's action key goes nowhere, or to another field.
-                let filled = self.last_filled.filter(|id| self.screen.ui.focus != Some(*id));
+                let filled = self
+                    .last_filled
+                    .take()
+                    .filter(|id| self.screen.ui.focus != Some(*id));
                 if let Some((args, _)) = filled.and_then(|id| self.handle_args(id).ok()) {
                     let _ = self.act("focus", args);
                 }
@@ -243,16 +259,7 @@ impl<T: Transport> AndroidPlatform<T> {
             }
             "backspace" => {
                 let id = self.typing_target()?;
-                let mut value = self
-                    .screen
-                    .ui
-                    .nodes
-                    .iter()
-                    .find(|n| n.id == id)
-                    .map(|n| n.value.clone())
-                    .unwrap_or_default();
-                value.pop();
-                self.set_text(id, &value)
+                self.edit("delete_last", id, None)
                     .map(|_| "removed the last character".into())
             }
             "pagedown" | "down" | "pageup" | "up" | "left" | "right" => {
@@ -286,7 +293,14 @@ impl<T: Transport> AndroidPlatform<T> {
         let app_before = self.screen.ui.app.clone();
         let mut settle = "action";
         let enter = matches!(effect, Effect::Key { chord, .. } if matches!(chord.trim().to_ascii_lowercase().as_str(), "enter" | "return"));
-        let typed = matches!(effect, Effect::Type { .. });
+        // Typing that the field itself was not seen to take; the settle wait then has the last word.
+        let mut typed_unseen = false;
+        // A step that picks another place: Enter is no longer meant for the field filled before it.
+        if matches!(effect, Effect::Open(_) | Effect::Switch(_))
+            || matches!(effect, Effect::Act { action, .. } if !matches!(action, Action::SetValue(_)))
+        {
+            self.last_filled = None;
+        }
         let long_click = matches!(
             effect,
             Effect::Act {
@@ -328,16 +342,10 @@ impl<T: Transport> AndroidPlatform<T> {
                     return Err(stale("app changed"));
                 }
                 let id = self.typing_target()?;
-                let old = self
-                    .screen
-                    .ui
-                    .nodes
-                    .iter()
-                    .find(|n| n.id == id)
-                    .map(|n| n.value.clone())
-                    .unwrap_or_default();
-                self.set_text(id, &format!("{old}{text}"))
-                    .map(|_| "appended with ACTION_SET_TEXT".to_string())
+                self.edit("append_text", id, Some(text)).map(|changed| {
+                    typed_unseen = !changed;
+                    "appended with ACTION_SET_TEXT".to_string()
+                })
             }
             Effect::Open(target) if is_uri(target) => {
                 settle = "link";
@@ -371,7 +379,7 @@ impl<T: Transport> AndroidPlatform<T> {
                 "Enter changed nothing on screen: this field has no keyboard action. Click the form's own button (Search, Go, Send, OK) instead".into(),
             ));
         }
-        if typed && how.starts_with("no_change") {
+        if typed_unseen && how.starts_with("no_change") {
             // The field refused the text (full, or not the one meant): do not go on as if typed.
             return Err((
                 DispatchError::Denied,
@@ -467,6 +475,16 @@ impl<T: Transport> Backend for AndroidPlatform<T> {
         } else {
             self.clock.set(self.clock.get() + 1);
         }
+    }
+
+    fn asking(&mut self, effect: &Effect) {
+        // The app names the thing in its question; two rows can both say "Delete". Best effort: without
+        // an answer the question names the control only.
+        let node = match effect {
+            Effect::Act { id, .. } => self.handle_args(*id).ok().map(|(args, _)| args),
+            _ => None,
+        };
+        let _ = self.transport.call("aim", node.unwrap_or_else(|| json!({})));
     }
 
     fn dispatch(&mut self, effect: Effect) -> Result<(), DispatchError> {
@@ -589,6 +607,9 @@ pub(crate) mod tests {
         generation: u64,
         pub(crate) dark: bool,
         query: String,
+        /// The field refuses text without saying so; the phone still reports the settle wait as quiet or not.
+        settle: Option<&'static str>,
+        deaf: bool,
         pub(crate) calls: Vec<String>,
         /// What the user answers when asked about a risky step.
         pub(crate) approve: bool,
@@ -624,7 +645,7 @@ pub(crate) mod tests {
                             {"id": 0, "depth": 0, "class": "android.widget.LinearLayout", "bounds": [0, 0, 1000, 200], "flags": ["clickable"]},
                             {"id": 1, "depth": 1, "class": "android.widget.TextView", "text": "Dark theme", "bounds": [0, 0, 500, 200], "flags": []},
                             {"id": 2, "depth": 1, "class": "android.widget.Switch", "bounds": [800, 0, 1000, 200], "flags": switch},
-                            {"id": 3, "depth": 0, "class": "android.widget.EditText", "text": p.query, "hint": "Search settings", "bounds": [0, 200, 1000, 300], "flags": ["editable", "focused"]},
+                            {"id": 3, "depth": 0, "class": "android.widget.EditText", "text": p.query.chars().take(400).collect::<String>(), "hint": "Search settings", "bounds": [0, 200, 1000, 300], "flags": ["editable", "focused"]},
                             {"id": 4, "depth": 0, "class": "android.widget.Button", "text": "Call", "bounds": [0, 300, 1000, 400], "flags": ["clickable"]},
                         ]}),
                     )
@@ -642,10 +663,17 @@ pub(crate) mod tests {
                     p.query = args["text"].as_str().unwrap().to_string();
                     Ok(json!({"done": true}))
                 }
+                "append_text" | "delete_last" if !p.deaf => {
+                    match args["text"].as_str() {
+                        Some(t) => p.query.push_str(t),
+                        None => drop(p.query.pop()),
+                    }
+                    Ok(json!({"done": true, "changed": true}))
+                }
                 "global" if args["action"] == "enter" => {
                     Err(CallError::Refused("no field has input focus".into()))
                 }
-                "settle" => Ok(json!({"how": "quiet"})),
+                "settle" => Ok(json!({"how": p.settle.unwrap_or("quiet")})),
                 "approve" => Ok(json!({"approved": p.approve})),
                 _ => Ok(json!({"done": true})),
             }
@@ -678,6 +706,80 @@ pub(crate) mod tests {
             {"key":{"window":"Settings","chord":"Backspace"}}
         ],"goal":{"exists":{"role":"input","value":"wifi"}}}"#).unwrap();
         assert_eq!(phone.0.borrow().query, "wifi");
+    }
+
+    const FIELD_GOAL: &str = r#""goal":{"window":"com.android.settings"}}"#;
+
+    #[test]
+    fn typing_and_backspace_keep_all_of_a_long_text_and_its_spaces() {
+        let phone = Fake::default();
+        phone.0.borrow_mut().query = "x".repeat(1000);
+        run(
+            &phone,
+            &format!(
+                r#"{{"version":1,"steps":[{{"type":{{"window":"Settings","text":" end"}}}}],{FIELD_GOAL}"#
+            ),
+        )
+        .unwrap();
+        assert_eq!(phone.0.borrow().query, format!("{} end", "x".repeat(1000)));
+        run(
+            &phone,
+            &format!(r#"{{"version":1,"steps":[{{"key":{{"window":"Settings","chord":"Backspace"}}}}],{FIELD_GOAL}"#),
+        )
+        .unwrap();
+        assert_eq!(phone.0.borrow().query.len(), 1003);
+        phone.0.borrow_mut().query = "hello ".into();
+        run(
+            &phone,
+            &format!(
+                r#"{{"version":1,"steps":[{{"type":{{"window":"Settings","text":"world"}}}}],{FIELD_GOAL}"#
+            ),
+        )
+        .unwrap();
+        assert_eq!(phone.0.borrow().query, "hello world");
+    }
+
+    #[test]
+    fn typing_is_refused_only_when_the_field_did_not_take_it() {
+        let program =
+            format!(r#"{{"version":1,"steps":[{{"type":{{"window":"Settings","text":"a"}}}}],{FIELD_GOAL}"#);
+        for deaf in [false, true] {
+            let phone = Fake::default();
+            phone.0.borrow_mut().settle = Some("no_change");
+            phone.0.borrow_mut().deaf = deaf;
+            assert_eq!(run(&phone, &program).is_err(), deaf);
+        }
+    }
+
+    #[test]
+    fn enter_goes_to_the_field_that_was_focused_last() {
+        let act = |id, action| Effect::Act {
+            window: "com.android.settings".into(),
+            id,
+            action,
+        };
+        let enter = Effect::Key {
+            window: "com.android.settings".into(),
+            chord: "Enter".into(),
+        };
+        let phone = Fake::default();
+        let mut p = AndroidPlatform::new(phone.clone());
+        let id = |p: &AndroidPlatform<Fake>, role: &str| {
+            p.snapshot().nodes.iter().find(|n| n.role == role).unwrap().id
+        };
+        let (field, other) = (id(&p, "input"), id(&p, "button"));
+        p.dispatch(act(field, Action::SetValue("first".into()))).unwrap();
+        p.dispatch(act(other, Action::Focus)).unwrap();
+        p.screen.ui.focus = Some(other);
+        let _ = p.dispatch(enter);
+        let focused = phone
+            .0
+            .borrow()
+            .calls
+            .iter()
+            .filter(|c| c.starts_with("focus"))
+            .count();
+        assert_eq!(focused, 1, "{:?}", phone.0.borrow().calls);
     }
 
     #[test]

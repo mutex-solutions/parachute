@@ -31,6 +31,13 @@ val appVersion = env("PARACHUTE_VERSION")?.removePrefix("v") ?: cargoVersion()
 // installs, and android/build.sh names the file "-debug-signed". See docs/releasing.md.
 val releaseKeystore = env("ANDROID_KEYSTORE_FILE")
 
+/** Android 14's framework classes for the unit tests (Robolectric), kept in Gradle's own cache. */
+val robolectricAndroid: Configuration by configurations.creating { isTransitive = false }
+val androidFramework = tasks.register<Sync>("androidFramework") {
+    from(robolectricAndroid)
+    into(layout.buildDirectory.dir("robolectric"))
+}
+
 android {
     namespace = "dev.parachute.android"
     compileSdk = 36
@@ -67,9 +74,25 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+    testOptions {
+        unitTests {
+            isIncludeAndroidResources = true
+            all { test ->
+                // Robolectric takes the Android framework from here, not from ~/.m2 or the network.
+                test.dependsOn(androidFramework)
+                test.systemProperty("robolectric.offline", "true")
+                test.systemProperty("robolectric.dependency.dir", androidFramework.get().destinationDir.path)
+                test.maxHeapSize = "1g"
+                test.maxParallelForks = 2
+                test.testLogging { exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL }
+            }
+        }
+    }
 }
 
 dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.robolectric:robolectric:4.16")
+    robolectricAndroid("org.robolectric:android-all-instrumented:14-robolectric-10818077-i7")
 }

@@ -109,6 +109,12 @@ object Problems {
         return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) || caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) || caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
     }
 
+    /** True for a model that runs on the phone itself (http://localhost:…, 127.0.0.1, [::1]): it needs no network. */
+    fun onThisPhone(baseUrl: String): Boolean {
+        val host = runCatching { java.net.URI(baseUrl.trim()).host }.getOrNull()?.lowercase() ?: return false
+        return host == "localhost" || host == "[::1]" || Regex("127(\\.\\d{1,3}){3}").matches(host)
+    }
+
     /**
      * The last failure that stands in the way of every task (the key was refused, no connection…), kept until a task
      * or a model test works again, so Home can say it and lead to the fix. Null when there is none.

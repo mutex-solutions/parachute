@@ -2,6 +2,7 @@ package dev.parachute.android.ui
 
 import android.content.Context
 import android.content.res.Configuration
+import android.graphics.BlendMode
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
@@ -20,9 +21,12 @@ import android.text.TextUtils
 import android.view.HapticFeedbackConstants
 import android.view.ViewGroup
 import android.view.WindowInsets
+import dev.parachute.android.assist.AssistantService
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.ceil
+import kotlin.math.exp
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
@@ -61,13 +65,18 @@ internal class PillView(context: Context) : ViewGroup(context) {
         /** Tells two layouts of the same kind apart (idle: with and without its word), so they cross-fade. */
         val variant: Int = 0,
         val hint: String = "",
-        /** The question does not fit in the card: it cannot be allowed unread. */
-        val yesOff: Boolean = false,
+        /** The height of the card's text as shown; less than the text's own when it [scrolls]. */
+        val bodyH: Float = 0f,
+        /** The question is longer than the card: it scrolls, and cannot be allowed before its end was on show. */
+        val scrolls: Boolean = false,
     ) {
         val born = SystemClock.uptimeMillis()
         var subBorn = 0L
         /** When the headline last changed within the same layout (it fades in again). */
         var titleBorn = 0L
+        /** The words before that, on their way out while the new ones come in. */
+        var oldTitle: StaticLayout? = null
+        var oldSub: StaticLayout? = null
         val titleText: String = title?.text?.toString().orEmpty()
     }
 
@@ -139,6 +148,11 @@ internal class PillView(context: Context) : ViewGroup(context) {
     private var openedAt = 0L
     private var shakeAt = 0L
     private var approvalShownAt = 0L
+    /** The long question on show: how far it is scrolled, how fast it still glides, and whether its end was seen. */
+    private var scrollId = 0L
+    private var scrollAt = 0f
+    private var glide = 0f
+    private var readAll = false
     private var lastFrame = 0L
     private var pressed = -1
     /** A state's second face: heard turns into "Thinking…", a step that takes long says so. */
@@ -263,17 +277,56 @@ internal class PillView(context: Context) : ViewGroup(context) {
             if (next.glyph == Glyph.CHECK && !reduce) glyphPop.snap(0.6f)
             glyphPop.target = 1f
         } else if (old != null) {
-            next.subBorn = if (old.subText != next.subText && phase == 0) now else old.subBorn
-            next.titleBorn = if (old.titleText != next.titleText && next.kind == Kind.WORKING) now else old.titleBorn
+            val subNew = old.subText != next.subText && phase == 0
+            next.subBorn = if (subNew) now else old.subBorn
+            next.oldSub = if (subNew) old.sub else old.oldSub
+            val titleNew = old.titleText != next.titleText && next.kind == Kind.WORKING
+            next.titleBorn = if (titleNew) now else old.titleBorn
+            next.oldTitle = if (titleNew) old.title else old.oldTitle
         }
         if ((next.kind == Kind.APPROVAL || next.kind == Kind.PLAN) && old?.state != state) approvalShownAt = SystemClock.uptimeMillis()
+        if (state is UiState.Approval && state.id != scrollId) { scrollId = state.id; scrollAt = 0f; glide = 0f; readAll = false }
         if (old?.kind != next.kind) haptic(next, first = old == null)
         scene = next
         wSpring.target = next.w; hSpring.target = next.h; corner.target = next.radius
+        // A card that closes is empty: it is gone in about 200 ms, without a bounce.
+        for (s in listOf(wSpring, hSpring, corner)) if (closing()) s.pace(700f, 0.95f) else s.pace(273f, 0.80f)
         if (reduce) { wSpring.snap(next.w); hSpring.snap(next.h); corner.snap(next.radius) }
         if (state is UiState.Listening) drift.driver.raw = state.level.coerceIn(0f, 1f) else drift.driver.raw = 0f
         if (old == null || old.w != next.w || old.h != next.h) onTargetChanged?.invoke()
         invalidate()
+    }
+
+    /** A card is on its way to a lower pill and still clearly taller than it. */
+    private fun closing() = hSpring.value > 1.1f * hSpring.target
+
+    /** The question is longer than its card and its end was not on show yet: no yes. */
+    private fun unread(s: Scene) = s.scrolls && !readAll
+
+    private fun scrollRange(s: Scene) = if (s.scrolls) max((s.body?.height ?: 0) - s.bodyH, 0f) else 0f
+
+    /** Moves the text of a long question by [dy] pixels. At its end the yes button comes on, and stays on. */
+    fun scrollBody(dy: Float) {
+        val s = scene?.takeIf { it.scrolls } ?: return
+        val end = scrollRange(s)
+        scrollAt = (scrollAt + dy).coerceIn(0f, end)
+        if (!readAll && scrollAt >= end - 2 * dp) {
+            readAll = true
+            performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        }
+        invalidate()
+    }
+
+    /** The finger left a long question at [speed] pixels a second: the text glides on. */
+    fun glideBody(speed: Float) { glide = if (Palette.reduceMotion(context)) 0f else speed; invalidate() }
+
+    /** A screen reader's double tap on a long question shows its next lines. */
+    fun pageBody() { scene?.let { scrollBody(it.bodyH * 0.8f) } }
+
+    /** The finger is on the text of a question ([on]) or left it: the time to answer stands still meanwhile. */
+    fun reading(on: Boolean) {
+        if (on) glide = 0f
+        (scene?.state as? UiState.Approval)?.clock?.hold(on, SystemClock.uptimeMillis())
     }
 
     /** Fades the pill away, then calls [gone]. */
@@ -299,19 +352,22 @@ internal class PillView(context: Context) : ViewGroup(context) {
     }
 
     /** False for the answer buttons of a question that has only just appeared: a tap meant for the app below must not answer it. */
-    fun accepts(hit: Hit): Boolean =
-        (hit.id != ID_YES && hit.id != ID_NO) || scene?.kind != Kind.APPROVAL || SystemClock.uptimeMillis() - max(approvalShownAt, guardFrom) >= SETTLE_MS
+    fun accepts(hit: Hit): Boolean = !(hit.id == ID_YES && scene?.let { unread(it) } == true) &&
+        ((hit.id != ID_YES && hit.id != ID_NO) || scene?.kind != Kind.APPROVAL || SystemClock.uptimeMillis() - max(approvalShownAt, guardFrom) >= SETTLE_MS)
+
+    /** [accepts] for the part of the pill that does [action] (a screen reader's double tap). */
+    fun accepts(action: UiAction): Boolean = scene?.hits?.firstOrNull { it.action == action }?.let { accepts(it) } ?: false
 
     /** The pill in words, for screen readers. */
     fun describe(): String {
         val s = scene ?: return "Parachute"
         val words = when (val st = s.state) {
-            is UiState.Idle -> "open and listening. Tap to talk"
+            is UiState.Idle -> if (AssistantService.hears) "open and listening. Tap to talk" else "open. Tap to talk"
             is UiState.Listening -> "listening. ${st.partial}"
             is UiState.Heard -> "heard: ${st.text}"
             is UiState.Plan -> "the plan: ${st.summary}. Buttons: Cancel, Start"
             is UiState.Working -> "working: ${st.title}. ${st.step}. Stop button at the right"
-            is UiState.Approval -> "asks: ${st.action}${if (st.subject.isBlank()) "" else ", for ${st.subject}"}? Two buttons: no on the left, yes on the right"
+            is UiState.Approval -> if (st.message.isNotBlank()) "asks: ${s.titleText} ${st.message}. Two buttons: no on the left, yes on the right" else "asks: ${st.action}${if (st.subject.isBlank()) "" else ", for ${st.subject}"}? Two buttons: no on the left, yes on the right"
             is UiState.Done -> if (st.ok) "done: ${st.result}" else st.result
             is UiState.Error -> "problem: ${st.message}"
             else -> ""
@@ -340,11 +396,12 @@ internal class PillView(context: Context) : ViewGroup(context) {
     }
 
     /** A part of the pill that takes touches: [rect] in pixels from the pill's top-left corner, its [label] for a screen reader. */
-    class Zone(val rect: Rect, val label: String, val action: UiAction?, val body: Boolean)
+    class Zone(val rect: Rect, val label: String, val action: UiAction?, val body: Boolean, val scroll: Boolean = false)
 
     /**
      * The parts of the pill that take touches: the mark at the left, the round control, the answer buttons. The
-     * text is not among them, so a touch on it goes to the app under the pill.
+     * text is not among them, so a touch on it goes to the app under the pill; only a question too long for its
+     * card takes touches on its text, to scroll it.
      */
     fun touchZones(): List<Zone> {
         val s = scene ?: return emptyList()
@@ -358,6 +415,10 @@ internal class PillView(context: Context) : ViewGroup(context) {
         control?.let { out.add(Zone(r(it.rect), if (it.action is UiAction.Stop) "Stop" else "Close Parachute", it.action, false)) }
         s.hits.firstOrNull { it.id == ID_NO }?.let { out.add(Zone(r(it.rect), s.buttons.getOrNull(0)?.first ?: "No", it.action, false)) }
         s.hits.firstOrNull { it.id == ID_YES }?.let { out.add(Zone(r(it.rect), s.buttons.getOrNull(1)?.first ?: "Yes", it.action, false)) }
+        if (s.scrolls) {
+            val box = Rect((16 * dp).toInt(), s.headerH.toInt(), (s.w - 16 * dp).toInt(), (s.headerH + s.bodyH + 24 * dp).toInt())
+            out.add(Zone(box, "${s.body?.text}. Double tap for the next lines. ${unreadHint(s)}", null, false, scroll = true))
+        }
         return out
     }
 
@@ -370,7 +431,7 @@ internal class PillView(context: Context) : ViewGroup(context) {
         val busy = if (screen <= 440 * dp) screen - 24 * dp else 352 * dp
         return when (state) {
             is UiState.Idle ->
-                if (idleSince != 0L && phase == 0) row(Kind.IDLE, state, "Still listening", null, Glyph.CANOPY, Control.CLOSE, UiAction.Dismiss, UiAction.TapToTalk, IDLE_W_DP * dp, busy, 1, DriftPreset.IDLE, variant = 1)
+                if (idleSince != 0L && phase == 0) row(Kind.IDLE, state, if (AssistantService.hears) "Still listening" else "Tap to talk", null, Glyph.CANOPY, Control.CLOSE, UiAction.Dismiss, UiAction.TapToTalk, IDLE_W_DP * dp, busy, 1, DriftPreset.IDLE, variant = 1)
                 else row(Kind.IDLE, state, "", null, Glyph.CANOPY, Control.CLOSE, UiAction.Dismiss, UiAction.TapToTalk, IDLE_W_DP * dp, IDLE_W_DP * dp, 1, DriftPreset.IDLE)
             is UiState.Listening -> row(
                 Kind.LISTENING, state, state.partial.trim().ifEmpty { "Listening…" }, null, Glyph.LISTEN, Control.CLOSE, UiAction.Dismiss,
@@ -401,13 +462,18 @@ internal class PillView(context: Context) : ViewGroup(context) {
                 val stopped = !state.ok && state.result.trim() == STOPPED
                 // A result reads as a headline and its detail: the first sentence, then the rest.
                 val all = state.result.trim().ifEmpty { if (state.ok) "Done" else "Not finished" }
+                // With no sentence of its own, a good result says what was done: the request.
+                val asked = state.request.trim().trimEnd('.').takeIf { state.ok && it.isNotEmpty() && all.trimEnd('.') == "Done" }
+                // The core ran the task but could not check its end. That is not a failure, so nothing is red; it may
+                // well not be done either, so what the agent believes stands under an honest headline.
+                val unsure = !state.ok && all.startsWith(UNSURE)
                 val cut = Regex("(?<=[.!?])\\s+|\\s+·\\s+").find(all)
-                val head = if (stopped) "Stopped" else if (cut != null) all.substring(0, cut.range.first).trimEnd('.') else all.trimEnd('.')
-                val rest = if (stopped) "I won’t do anything more." else cut?.let { all.substring(it.range.last + 1).trim() }?.ifEmpty { null }
+                val head = if (stopped) "Stopped" else if (unsure) "I could not confirm this" else if (cut != null) all.substring(0, cut.range.first).trimEnd('.') else all.trimEnd('.')
+                val rest = if (stopped) "I won’t do anything more." else if (unsure) all.removePrefix(UNSURE).trim().ifEmpty { "It may be done." } + " Please check." else asked ?: cut?.let { all.substring(it.range.last + 1).trim() }?.ifEmpty { null }
                 row(
                     Kind.DONE, state, head, rest,
-                    if (stopped) Glyph.CANOPY else if (state.ok) Glyph.CHECK else Glyph.BANG, Control.CLOSE, UiAction.Dismiss, UiAction.TapToTalk,
-                    busy, busy, 2, if (stopped) DriftPreset.IDLE else if (state.ok) DriftPreset.DONE else DriftPreset.ERROR, subLines = 3,
+                    if (stopped || unsure) Glyph.CANOPY else if (state.ok) Glyph.CHECK else Glyph.BANG, Control.CLOSE, UiAction.Dismiss, UiAction.TapToTalk,
+                    busy, busy, 2, if (stopped || unsure) DriftPreset.IDLE else if (state.ok) DriftPreset.DONE else DriftPreset.ERROR, subLines = 3,
                 )
             }
             is UiState.Error -> {
@@ -430,16 +496,21 @@ internal class PillView(context: Context) : ViewGroup(context) {
                 val verb = what.substringBefore(' ').lowercase().takeIf { it in VERBS }
                 // `press Enter in com.app (may send a message)`: say what it may do, not the name of a package.
                 val mayPress = Regex("^(press \\S+|type text with a line break) in .*\\(may send a message\\)$").find(what)?.groupValues?.get(1)
+                // The words of the message are on the screen: they are the question, and nothing else is in the box.
+                val send = state.message.isNotBlank() && (mayPress != null || tapped?.substringBefore(' ')?.lowercase() in SENDS)
+                val toWhom = "Send message to ${state.to}?".takeIf { state.to.isNotBlank() && Layout.getDesiredWidth(it, askPaint) <= busy - (TEXT_X_DP + 56) * dp }
                 // `Change the system setting “Dark theme”`: the thing in quotes is what the question is about.
                 val thing = Regex("[“\"]([^”\"]{2,24})[”\"]").find(what)?.groupValues?.get(1)?.trim()
                 val named = tapped?.takeIf { it.length in 2..16 && it.count { c -> c == ' ' } <= 1 }
                 // What the tap is about, when the screen says it: "1m Timer · 00:51" and the app, not the button again.
-                val subject = state.subject.trim().let { if (it.length <= 22) it else it.take(21).trimEnd() + "…" }
+                // A label under the button that only repeats a word of it ("SMS" under "Send SMS") names nothing.
+                val subject = state.subject.trim().takeUnless { it.lowercase() in tapped?.lowercase()?.split(' ').orEmpty() }.orEmpty().let { if (it.length <= 22) it else it.take(21).trimEnd() + "…" }
                 val where = if (state.app.isBlank()) "on this screen" else "in ${state.app.trim()}"
                 val about = "Parachute is about to tap “$tapped” $where."
-                val lead = if (subject.isEmpty() || tapped == null) "" else listOf(state.subject.trim(), state.detail.trim()).filter { it.isNotEmpty() }.joinToString(" · ")
+                val lead = if (send) (if (state.to.isNotBlank() && toWhom == null) "To ${state.to}" else "") else if (subject.isEmpty() || tapped == null) "" else listOf(state.subject.trim(), state.detail.trim()).filter { it.isNotEmpty() }.joinToString(" · ")
                 val (body, no, yes) = when {
-                    named != null -> Triple(about, "Don’t ${named.lowercase()}", named.replaceFirstChar { it.uppercase() })
+                    send -> Triple(state.message.trim(), "Don’t send", "Send")
+                    named != null -> Triple(about, "Don’t ${lower(named)}", named.replaceFirstChar { it.uppercase() })
                     tapped != null -> Triple(about, "Don’t tap", "Tap it")
                     mayPress != null -> Triple("This may send your message. Check the text and who it goes to on the screen first.", "Don’t send", "Send")
                     what.startsWith("press ") -> Triple("Press ${what.removePrefix("press ")}", "Don’t press", "Press")
@@ -448,6 +519,7 @@ internal class PillView(context: Context) : ViewGroup(context) {
                 }
                 card(
                     Kind.APPROVAL, state, when {
+                        send -> toWhom ?: "Send this message?"
                         named != null && subject.isNotEmpty() && ' ' !in named -> "${named.replaceFirstChar { it.uppercase() }} “$subject”?"
                         named != null -> "Tap “$named”?"
                         tapped != null -> "Tap this?"
@@ -457,12 +529,15 @@ internal class PillView(context: Context) : ViewGroup(context) {
                         else -> "Go ahead with this?"
                     }, Glyph.RING, Control.STOP, UiAction.Stop, body, true,
                     no to UiAction.Answer(state.id, false), yes to UiAction.Answer(state.id, true), busy, DriftPreset.APPROVE,
-                    hint = "No answer means no.", lead = lead,
+                    hint = if (send && state.to.isBlank()) "Check on the screen who it goes to." else "No answer means no.", lead = lead,
                 )
             }
             else -> null
         }
     }
+
+    /** A button's name inside a sentence: "Send SMS" is "send SMS". */
+    private fun lower(name: String) = name.split(' ').joinToString(" ") { w -> if (w.length > 1 && w == w.uppercase()) w else w.lowercase() }
 
     /** [task] + [tail] on one line: when it is too long the task is shortened, the count after it stays whole. */
     private fun fitTask(task: String, tail: String, w: Float): String {
@@ -543,23 +618,30 @@ internal class PillView(context: Context) : ViewGroup(context) {
             append("\n"); val at = length; append(promise)
             setSpan(android.text.style.StyleSpan(Typeface.BOLD), at, length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         }
-        val b = lay(text, bodyPaint, w - 2 * pad - 2 * wellPad, 8)
-        val clipped = well && b.lineCount > 0 && b.getEllipsisCount(b.lineCount - 1) > 0
-        val bodyH = b.height + 2 * wellPad
+        val b = lay(text, bodyPaint, w - 2 * pad - 2 * wellPad, if (well) Int.MAX_VALUE else CARD_LINES)
+        val scrolls = b.lineCount > CARD_LINES
+        val shownH = if (scrolls) b.getLineBottom(CARD_LINES - 1).toFloat() else b.height.toFloat()
+        val bodyH = shownH + 2 * wellPad
         val buttonsTop = headerH + bodyH + 14 * dp
         val hintH = if (hint.isEmpty()) 0f else HINT_H_DP * dp
         val h = buttonsTop + BUTTON_H_DP * dp + 14 * dp + hintH
         val half = (w - 2 * pad - 8 * dp) / 2f
-        val hits = listOfNotNull(
+        val hits = listOf(
             Hit(ID_CONTROL, RectF(w - 56 * dp, 0f, w, headerH), controlAction),
             Hit(ID_NO, RectF(pad, buttonsTop - 4 * dp, pad + half, h - hintH - 6 * dp), no.second),
-            if (clipped) null else Hit(ID_YES, RectF(pad + half + 8 * dp, buttonsTop - 4 * dp, w - pad, h - hintH - 6 * dp), yes.second),
+            Hit(ID_YES, RectF(pad + half + 8 * dp, buttonsTop - 4 * dp, w - pad, h - hintH - 6 * dp), yes.second),
         )
         return Scene(
             kind, state, w, h, 28 * dp, headerH, glyph, if (kind == Kind.APPROVAL) palette.warn else palette.onSurface, t, null, "",
             control, b, well, listOf(no.first to false, yes.first to true), hits, preset, t.height.toFloat(), 0,
-            if (clipped) "Too long to show in full, so it can’t be allowed." else hint, clipped,
+            hint, shownH, scrolls,
         )
+    }
+
+    /** What to do before a long question can be answered with yes: "Scroll to the end to send." */
+    private fun unreadHint(s: Scene): String {
+        val yes = s.buttons.getOrNull(1)?.first?.lowercase().orEmpty()
+        return if (yes in VERBS) "Scroll to the end to $yes." else "Scroll to the end to say yes."
     }
 
     // ---------------------------------------------------------------- drawing
@@ -621,6 +703,12 @@ internal class PillView(context: Context) : ViewGroup(context) {
         // The smoke: its numbers move every frame, its picture as often as the state needs.
         val d = drift.driver
         d.reduce = reduce
+        d.closing = closing() && !hiding
+        if (glide != 0f) {
+            scrollBody(glide * dt)
+            glide *= exp(-dt / 0.22f)
+            if (abs(glide) < 20 * dp || scrollAt <= 0f || scrollAt >= scrollRange(s)) glide = 0f
+        }
         d.set(
             when {
                 hiding -> DriftPreset.CLOSE
@@ -720,11 +808,19 @@ internal class PillView(context: Context) : ViewGroup(context) {
         if (title != null) {
             val blockH = title.height + (s.sub?.let { it.height + 2 * dp } ?: 0f)
             val ty = if (s.body != null) top + (s.headerH - title.height) / 2f else top + (s.h - blockH) / 2f
-            val tk = if (s.titleBorn == 0L) 1f else ((now - s.titleBorn) / 200f).coerceIn(0f, 1f)
-            title.paint.color = Palette.fade(palette.onSurface, alpha * tk)
+            val tk = if (s.titleBorn == 0L) 1f else ((now - s.titleBorn) / 160f).coerceIn(0f, 1f)
             // While the pill changes its width, no letter runs under the control: the text is cut where its own room ends, 7 dp before it.
             val clip = canvas.save()
             if (s.body == null) canvas.clipRect(left, rect.top - 40 * dp, right - PAD_DP * dp - CONTROL_DP * dp - 7 * dp, rect.bottom + 40 * dp)
+            // Old words out in 120 ms, new ones in over 160 ms, both from the same moment: the row is never empty.
+            s.oldTitle?.let { was ->
+                val gone = if (s.titleBorn == 0L) 1f else ((now - s.titleBorn) / 120f).coerceIn(0f, 1f)
+                if (gone >= 1f) s.oldTitle = null else {
+                    was.paint.color = Palette.fade(palette.onSurface, alpha * (1f - gone))
+                    canvas.save(); canvas.translate(tx, ty - 3 * dp * gone); was.draw(canvas); canvas.restore()
+                }
+            }
+            title.paint.color = Palette.fade(palette.onSurface, alpha * tk)
             canvas.save(); canvas.translate(tx, ty + 4 * dp * (1f - tk)); title.draw(canvas); canvas.restore()
             if (s.kind == Kind.LISTENING && (now / 500) % 2 == 0L && (s.state as UiState.Listening).partial.isNotBlank()) {
                 // The caret after the newest word: the pill is still listening.
@@ -736,7 +832,14 @@ internal class PillView(context: Context) : ViewGroup(context) {
                 canvas.drawRoundRect(tmp, dp, dp, paint)
             }
             s.sub?.let { sub ->
-                val k = if (s.subBorn == 0L) 1f else ((now - s.subBorn) / 180f).coerceIn(0f, 1f)
+                val k = if (s.subBorn == 0L) 1f else ((now - s.subBorn) / 160f).coerceIn(0f, 1f)
+                s.oldSub?.let { was ->
+                    val gone = if (s.subBorn == 0L) 1f else ((now - s.subBorn) / 120f).coerceIn(0f, 1f)
+                    if (gone >= 1f) s.oldSub = null else {
+                        was.paint.color = Palette.fade(palette.onSurface2, alpha * (1f - gone))
+                        canvas.save(); canvas.translate(tx, ty + title.height + 2 * dp); was.draw(canvas); canvas.restore()
+                    }
+                }
                 sub.paint.color = Palette.fade(palette.onSurface2, alpha * k)
                 canvas.save(); canvas.translate(tx, ty + title.height + 2 * dp + 4 * dp * (1f - k)); sub.draw(canvas); canvas.restore()
             }
@@ -755,20 +858,22 @@ internal class PillView(context: Context) : ViewGroup(context) {
         val by = top + s.headerH
         if (s.bodyWell) {
             paint.color = Palette.fade(palette.fill, alpha)
-            tmp.set(left + pad, by, right - pad, by + body.height + 2 * wellPad)
+            tmp.set(left + pad, by, right - pad, by + s.bodyH + 2 * wellPad)
             canvas.drawRoundRect(tmp, 12 * dp, 12 * dp, paint)
         }
         body.paint.color = Palette.fade(palette.onSurface, alpha)
-        canvas.save(); canvas.translate(left + pad + wellPad, by + wellPad); body.draw(canvas); canvas.restore()
+        if (s.scrolls) drawScrolled(canvas, s, body, left + pad + wellPad, by + wellPad, right - pad - wellPad, alpha)
+        else { canvas.save(); canvas.translate(left + pad + wellPad, by + wellPad); body.draw(canvas); canvas.restore() }
         val hintH = if (s.hint.isEmpty()) 0f else HINT_H_DP * dp
         val buttonsTop = top + s.h - 14 * dp - BUTTON_H_DP * dp - hintH
         // A question that has only just appeared does not take taps yet, and shows it.
         val settling = s.kind == Kind.APPROVAL && now - approvalShownAt < SETTLE_MS
         val ba = if (settling) alpha * 0.6f else alpha
+        val unread = unread(s)
         if (s.hint.isNotEmpty()) {
             subPaint.color = Palette.fade(palette.onSurface3, alpha)
             subPaint.textAlign = Paint.Align.CENTER
-            canvas.drawText(s.hint, rect.centerX(), top + s.h - 13 * dp, subPaint)
+            canvas.drawText(if (unread) unreadHint(s) else s.hint, rect.centerX(), top + s.h - 13 * dp, subPaint)
             subPaint.textAlign = Paint.Align.LEFT
         }
         val half = (rect.width() - 2 * pad - 8 * dp) / 2f
@@ -776,10 +881,10 @@ internal class PillView(context: Context) : ViewGroup(context) {
             val bl = left + pad + i * (half + 8 * dp)
             tmp.set(bl, buttonsTop, bl + half, buttonsTop + BUTTON_H_DP * dp)
             val down = pressed == (if (primary) ID_YES else ID_NO)
-            val ba = if (primary && s.yesOff) alpha * 0.4f else ba
+            val ba = if (primary && unread) alpha * 0.4f else ba
             paint.color = Palette.fade(
                 when {
-                    primary && s.yesOff -> palette.fill
+                    primary && unread -> palette.fill
                     primary && down -> Palette.mix(palette.primary, palette.onPrimary, 0.18f)
                     primary -> palette.primary
                     down -> palette.fillPress
@@ -787,9 +892,36 @@ internal class PillView(context: Context) : ViewGroup(context) {
                 }, ba,
             )
             canvas.drawRoundRect(tmp, tmp.height() / 2f, tmp.height() / 2f, paint)
-            buttonPaint.color = Palette.fade(if (primary && !s.yesOff) Palette.withAlpha(palette.onPrimary, 1f) else palette.onSurface, ba)
+            buttonPaint.color = Palette.fade(if (primary && !unread) Palette.withAlpha(palette.onPrimary, 1f) else palette.onSurface, ba)
             canvas.drawText(label, tmp.centerX(), tmp.centerY() - (buttonPaint.ascent() + buttonPaint.descent()) / 2f, buttonPaint)
         }
+    }
+
+    /** The text of a long question in its window: it fades over 24 dp where it goes on, and a thin bar shows the place. */
+    private fun drawScrolled(canvas: Canvas, s: Scene, body: StaticLayout, x: Float, y: Float, right: Float, alpha: Float) {
+        val end = scrollRange(s)
+        val at = scrollAt.coerceIn(0f, end)
+        val fade = 24 * dp
+        val layer = canvas.saveLayer(x, y, right, y + s.bodyH, null)
+        canvas.save(); canvas.translate(x, y - at); body.draw(canvas); canvas.restore()
+        // Each edge fades only as far as there is text beyond it, so the first and the last line end up fully clear.
+        paint.style = Paint.Style.FILL
+        paint.color = Color.BLACK
+        paint.blendMode = BlendMode.DST_OUT
+        for ((edge, inner, beyond) in listOf(Triple(y, y + fade, at), Triple(y + s.bodyH, y + s.bodyH - fade, end - at))) {
+            if (beyond <= 0f) continue
+            val k = (beyond / fade).coerceAtMost(1f)
+            paint.shader = LinearGradient(0f, edge, 0f, inner, Palette.withAlpha(Color.BLACK, k), Color.TRANSPARENT, Shader.TileMode.CLAMP)
+            canvas.drawRect(x, min(edge, inner), right, max(edge, inner), paint)
+        }
+        paint.shader = null
+        paint.blendMode = null
+        canvas.restoreToCount(layer)
+        val bar = s.bodyH * s.bodyH / max(body.height, 1)
+        val top = y + (s.bodyH - bar) * (if (end > 0f) at / end else 0f)
+        paint.color = Palette.fade(palette.onSurface, 0.45f * alpha)
+        tmp.set(right + 5 * dp, top, right + 8 * dp, top + bar)
+        canvas.drawRoundRect(tmp, 1.5f * dp, 1.5f * dp, paint)
     }
 
     private fun drawControl(canvas: Canvas, control: Control, cx: Float, cy: Float, alpha: Float) {
@@ -909,7 +1041,7 @@ internal class PillView(context: Context) : ViewGroup(context) {
     private fun drawRing(canvas: Canvas, s: Scene, cx: Float, cy: Float, alpha: Float, now: Long) {
         val deadline = when (val st = s.state) { is UiState.Approval -> st.deadlineAt; is UiState.Plan -> st.deadlineAt; else -> now }
         val total = max(deadline - approvalShownAt, 1L).toFloat()
-        val left = (deadline - now).coerceAtLeast(0L)
+        val left = ((s.state as? UiState.Approval)?.clock?.left(now) ?: (deadline - now)).coerceAtLeast(0L)
         val rr = 13 * dp
         stroke.strokeWidth = 2f * dp
         stroke.color = Palette.withAlpha(palette.warn, 0.22f * alpha)
@@ -939,11 +1071,17 @@ internal class PillView(context: Context) : ViewGroup(context) {
         const val CHIP_MS = 1800L
         const val STALL_MS = 10_000L
         private val VERBS = setOf("send", "delete", "pay", "buy", "post", "share", "call", "install", "uninstall", "change", "remove", "submit", "order", "book", "reply", "reset", "erase", "transfer", "accept", "publish")
+        /** The first word of a button that sends a message. */
+        private val SENDS = setOf("send", "reply")
+        /** A longer text scrolls (a question) or ends with "…" (a plan). */
+        const val CARD_LINES = 8
         const val HINT_H_DP = 22f
         const val IDLE_W_DP = 104f
         const val SETTLE_MS = 500L
         /** The result text TaskRunner publishes after the user's Stop. */
         const val STOPPED = "Stopped."
+        /** How the core begins its words for a task that ran but whose end it could not check. */
+        private const val UNSURE = "I think this is done, but I could not confirm it."
         const val ID_BODY = 0
         const val ID_CONTROL = 1
         const val ID_NO = 2

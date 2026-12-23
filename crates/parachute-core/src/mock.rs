@@ -126,7 +126,7 @@ impl Backend for Mock {
                 if let Some(stale) = self.invalidate.take() {
                     self.apply(Change::Remove(stale));
                 }
-                if self.ui.unavailable || self.ui.window.as_ref() != Some(window) {
+                if self.ui.unavailable || !self.ui.in_window(window) {
                     return Err(Stale);
                 }
                 let node = self.ui.nodes.iter_mut().find(|n| n.id == *id).ok_or(Stale)?;
@@ -141,7 +141,7 @@ impl Backend for Mock {
                 }
             }
             Effect::Key { window, .. } | Effect::Type { window, .. }
-                if self.ui.unavailable || self.ui.window.as_ref() != Some(window) =>
+                if self.ui.unavailable || !self.ui.in_window(window) =>
             {
                 return Err(Stale);
             }

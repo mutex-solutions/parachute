@@ -96,6 +96,10 @@ const HOLD_ERROR: f64 = 4.0;
 pub const CLICK_GUARD: f64 = 0.5;
 /// After Esc stopped the work, a second Esc within this time closes the assistant.
 pub const ESC_GRACE: f64 = 2.5;
+/// How the core begins its words for a task that ran but whose end it could not check.
+pub const UNSURE: &str = "I think this is done, but I could not confirm it.";
+/// The last word after the user's Stop.
+pub const STOPPED: &str = "Stopped. I won’t do anything more.";
 const DISMISS_TIME: f64 = 0.22;
 /// An opened pill with no event yet becomes the idle pill after this long.
 const OPEN_REST: f64 = 8.0;
@@ -476,10 +480,12 @@ impl Model {
                 // A question nobody answered is a calm "nothing was done", not a failure.
                 let plan_refused = !*ok && summary.contains("plan was not approved");
                 let unapproved = plan_refused || (!*ok && summary.contains("did not approve"));
-                if *ok || stopped || unapproved {
+                // Not checked is not failed: no red, no "That did not work".
+                let unsure = !*ok && shown.starts_with(UNSURE);
+                if *ok || stopped || unapproved || unsure {
                     self.result_ok = *ok;
                     self.result = if stopped {
-                        "Stopped. I won’t do anything more.".into()
+                        STOPPED.into()
                     } else if plan_refused {
                         "Plan cancelled, so nothing was done.".into()
                     } else if unapproved {

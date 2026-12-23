@@ -69,6 +69,11 @@ class ParachuteTile : TileService() {
             TaskRunner.stop()
             return
         }
+        // The tile toggles: a second press closes the assistant, whatever the setup is missing by now.
+        if (AssistantService.isOpen) {
+            AssistantService.close()
+            return
+        }
         val intent = Entry.intent(this, "tile")
         // Closing the shade and starting from an activity lets the service start with the microphone.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {

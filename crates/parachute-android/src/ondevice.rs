@@ -460,7 +460,13 @@ pub fn test_model(request: &Value) -> Value {
         user: true,
         text: "Reply with the single word OK.".into(),
     };
-    match model.complete("You are a connection test.", &[msg]) {
+    tested(model.complete("You are a connection test.", &[msg]))
+}
+
+/// What the Test button is told. A reply without a word is no working model: a task would fail on it.
+fn tested(reply: anyhow::Result<Reply>) -> Value {
+    match reply {
+        Ok(r) if r.text.trim().is_empty() => json!({"ok": false, "error": "the model sent an empty reply"}),
         Ok(r) => json!({"ok": true, "ms": r.ms, "reply": r.text.chars().take(80).collect::<String>()}),
         Err(e) => json!({"ok": false, "error": format!("{e:#}")}),
     }
@@ -504,6 +510,8 @@ mod tests {
             } else {
                 replies[0]
             };
+            // Really taken: the loop times the call itself.
+            std::thread::sleep(std::time::Duration::from_millis(7));
             Ok(Reply {
                 text: text.into(),
                 ms: 7,
@@ -542,9 +550,9 @@ mod tests {
         // The app is handed "Done.", not the planner's note for its segment.
         assert_eq!(out["user_text"], "Done.", "{out}");
         assert_eq!(out["spoken_text"], "Done.", "{out}");
-        // One call of 7 ms, less what its streamed steps took to run (more on a busy machine).
-        let calls_ms: Vec<u64> = serde_json::from_value(out["outcome"]["model_calls_ms"].clone()).unwrap();
-        assert!(matches!(calls_ms[..], [0..=7]), "{calls_ms:?}");
+        let model_ms = out["outcome"]["model_calls_ms"].as_array();
+        assert_eq!(model_ms.map(Vec::len), Some(1), "{out}");
+        assert!(model_ms.is_some_and(|m| m[0].as_u64() >= Some(7)), "{out}");
         assert_eq!(
             out["outcome"]["turns"][0]["actions"].as_array().map(Vec::len),
             Some(1)
@@ -624,6 +632,18 @@ mod tests {
     }
 
     #[test]
+    fn a_model_that_answers_nothing_does_not_pass_the_test() {
+        let reply = |text: &str| {
+            tested(Ok(Reply {
+                text: text.into(),
+                ..Reply::default()
+            }))
+        };
+        assert_eq!(reply(" \n")["ok"], false);
+        assert_eq!(reply("OK")["ok"], true);
+    }
+
+    #[test]
     fn a_risky_tap_asks_the_user_and_is_not_made_without_a_yes() {
         for approved in [false, true] {
             let phone = Fake::default();
@@ -638,6 +658,13 @@ mod tests {
                 false,
             );
             assert_eq!(calls(&phone, "approve"), 1);
+            // The app is told which element the question is about, just before it is asked.
+            let asked = phone.0.borrow().calls.clone();
+            let at = asked.iter().position(|c| c.starts_with("approve")).unwrap();
+            assert!(
+                asked[at - 1].starts_with("aim") && asked[at - 1].contains(r#""id":4"#),
+                "{asked:?}"
+            );
             assert_eq!(calls(&phone, "click"), usize::from(approved));
             assert_eq!(out["outcome"]["ok"], approved, "{out}");
         }
