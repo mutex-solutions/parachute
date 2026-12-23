@@ -8,6 +8,18 @@ use std::path::Path;
 /// The rate every recording is converted to before endpointing and speech-to-text.
 pub const RATE: u32 = 16_000;
 
+/// Quieter than this, a "yes" does not allow a risky step. Someone who answers their own computer
+/// is well above it (-40 to -15 dBFS on average, with louder peaks); the next room is below.
+const ANSWER_DBFS: f32 = -38.0;
+
+/// Whether the loudest 120 ms of `samples` were as loud as words said to this microphone. A click
+/// or a knock beside a faint word is shorter than that.
+pub fn said_to_the_microphone(samples: &[i16]) -> bool {
+    let mut windows: Vec<f32> = samples.chunks(RATE as usize * 30 / 1000).map(rms_dbfs).collect();
+    windows.sort_by(|a, b| b.total_cmp(a));
+    windows.get(3).is_some_and(|db| *db >= ANSWER_DBFS)
+}
+
 /// Root-mean-square level in dBFS; -120 for silence or no samples.
 pub fn rms_dbfs(samples: &[i16]) -> f32 {
     if samples.is_empty() {
@@ -172,6 +184,24 @@ pub fn wav_header(bytes: &[u8]) -> WavHeader {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_faint_word_is_not_said_to_the_microphone() {
+        let word = |amp: i16, ms: usize| -> Vec<i16> {
+            (0..ms * 16)
+                .map(|i| if i % 80 < 40 { amp } else { -amp })
+                .collect()
+        };
+        assert!(said_to_the_microphone(&word(2000, 300))); // -24 dBFS
+        assert!(said_to_the_microphone(&word(600, 300))); // -35 dBFS
+        assert!(!said_to_the_microphone(&word(300, 300))); // -41 dBFS
+        assert!(!said_to_the_microphone(&word(80, 300))); // -52 dBFS: the review's -30 dB yes
+        // A knock does not carry the faint word behind it.
+        assert!(!said_to_the_microphone(
+            &[word(20000, 60), word(80, 300)].concat()
+        ));
+        assert!(!said_to_the_microphone(&[]));
+    }
 
     #[test]
     fn levels() {

@@ -16,7 +16,7 @@ class DiagTest {
 
     /** What a direct Log call may put into its message: codes, counts, times and names of our own. */
     private val harmless = setOf(
-        "\${e.javaClass.simpleName}", "\$NAME", "\$e", "\$uid", "\$status", "\$error", "\$engine", "\$showFlags",
+        "\${e.javaClass.simpleName}", "\${it.javaClass.simpleName}", "\$NAME", "\$e", "\$uid", "\$status", "\$error", "\$engine", "\$showFlags",
         "\${whole.length}", "\${it.length}", "\$wait", "\${intent?.getStringExtra(EXTRA_SOURCE) ?: \"?\"}",
         "\${marks.joinToString(\",\")}", "\${android.os.SystemClock.uptimeMillis() - started}",
     )

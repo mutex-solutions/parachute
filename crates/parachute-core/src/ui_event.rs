@@ -70,6 +70,9 @@ pub enum UiEvent {
         what: String,
         #[serde(default = "default_timeout")]
         timeout_ms: u32,
+        /// It spends money: the surface says that it takes a click, and does not offer "say yes".
+        #[serde(default)]
+        payment: bool,
     },
     /// The open approval was answered by voice. The surface closes the question and answers it with
     /// [`UiReply::ApprovalReply`], unless something (Stop, a click, the time-out) came first.
@@ -286,6 +289,7 @@ mod tests {
                 id: 3,
                 what: "click Send".into(),
                 timeout_ms: 20_000,
+                payment: false,
             },
             UiEvent::Done {
                 ok: true,
@@ -323,7 +327,8 @@ mod tests {
             Some(UiEvent::Approval {
                 id: 1,
                 what: "x".into(),
-                timeout_ms: 20_000
+                timeout_ms: 20_000,
+                payment: false
             })
         );
         assert_eq!(

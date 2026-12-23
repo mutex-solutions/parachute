@@ -14,6 +14,7 @@ use crate::ask_aloud::{self, VoiceStep};
 use anyhow::{Context, Result};
 use parachute_core::agent::ask::{self, Next, Offer};
 use parachute_core::agent::plan::{self, PlanApprover, PlanDecision, PlanRequest};
+use parachute_core::agent::say;
 use parachute_voice::control::{self, Answer, Claim, Control, Phase};
 use parachute_voice::early::EarlyMode;
 use parachute_voice::hear::{self, Ended, HearOptions, Heard};
@@ -132,7 +133,7 @@ impl PlanApprover for VoicePlan<'_> {
             plan::QUESTION
         );
         let _card = crate::ui::show_plan(r.plan);
-        (self.say)(&format!("{} {}", r.plan, plan::QUESTION), false);
+        (self.say)(&format!("{} {}", say::plan_aloud(r.plan), plan::QUESTION), false);
         let asked = Instant::now();
         let mut reasked = false;
         let decision = loop {
@@ -925,6 +926,7 @@ mod tests {
         Outcome {
             ok: end == End::Done,
             end,
+            private: false,
             summary: summary.into(),
             verdict: None,
             turns: Vec::new(),

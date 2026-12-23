@@ -9,7 +9,7 @@ use parachute_core::agent::ask::{self, Consent, Next, Offer};
 use parachute_core::agent::decider::{Chain, Decider, Jev, ModelDecider};
 use parachute_core::agent::model::{Api, Fallback, HttpModel, Model, Msg, Reply, default_check_model};
 use parachute_core::agent::plan::{self, PlanApprover, PlanDecision, PlanRequest};
-use parachute_core::agent::policy::Approver;
+use parachute_core::agent::policy::{About, Approver};
 use parachute_core::agent::{self, Options};
 use serde_json::{Value, json};
 use std::cell::RefCell;
@@ -150,11 +150,15 @@ struct AskUser<T> {
 
 impl<T: Transport> Approver for AskUser<T> {
     fn approve(&mut self, what: &str) -> bool {
+        self.approve_about(what, &About::default())
+    }
+
+    fn approve_about(&mut self, what: &str, about: &About) -> bool {
         if self.cancel.load(Ordering::Relaxed) {
             return false;
         }
         self.transport
-            .call("approve", json!({"what": what}))
+            .call("approve", json!({"what": what, "payment": about.payment}))
             .is_ok_and(|v| v["approved"].as_bool() == Some(true))
             && !self.cancel.load(Ordering::Relaxed)
     }
@@ -173,7 +177,7 @@ impl<T: Transport> PlanApprover for AskPlan<T> {
         if self.cancel.load(Ordering::Relaxed) {
             return PlanDecision::Reject;
         }
-        let args = json!({"summary": request.plan, "question": plan::QUESTION, "round": request.round});
+        let args = json!({"summary": request.plan, "say": agent::say::plan_aloud(request.plan), "question": plan::QUESTION, "round": request.round});
         let Ok(reply) = self.transport.call("plan", args) else {
             return PlanDecision::Reject;
         };
@@ -454,13 +458,21 @@ pub fn turn(request: &Value) -> Value {
     json!({"ok": true, "sense": sense, "preset": preset.name(), "silence_ms": config.silence_ms, "max_silence_ms": config.max_silence_ms})
 }
 
-/// `{"op":"question","what":"click \"Delete\"","subject":"1m Timer"}`: how a risky step is asked
-/// aloud: `{"ok":true,"say":"Delete 1m Timer?","again":"Sorry, I didn't catch that. Delete 1m Timer?"}`.
+/// `{"op":"question","what":"click \"Delete\"","subject":"1m Timer","app":"Clock","to":"","payment":false}`:
+/// how a risky step is asked aloud:
+/// `{"ok":true,"say":"Delete 1m Timer?","again":"Sorry, I didn't catch that. Delete 1m Timer?","tap":"A payment needs …"}`.
+/// `to` is who gets a message, `payment` comes from the `approve` call, and `tap` is what to say to a
+/// spoken yes when it is set: a payment is only allowed by a tap.
 pub fn question(request: &Value) -> Value {
     let part = |name: &str| request[name].as_str().unwrap_or("");
-    let say = ask::question(part("what"), part("subject"));
+    let about = About {
+        app: part("app").into(),
+        to: part("to").into(),
+        payment: request["payment"].as_bool() == Some(true),
+    };
+    let say = ask::question(part("what"), part("subject"), &about);
     let again = format!("{} {say}", ask::NOT_CLEAR);
-    json!({"ok": true, "say": say, "again": again})
+    json!({"ok": true, "say": say, "again": again, "tap": ask::NEEDS_A_TAP})
 }
 
 /// `{"op":"heard","text":"yes, delete it","question":"Delete it?","offer":"try_again","task":"...","asked":"..."}`:
@@ -726,12 +738,31 @@ mod tests {
     fn the_phone_asks_and_hears_by_the_same_rules_as_the_desktop() {
         let q = question(&json!({"what": "click \"Delete\"", "subject": "1m Timer"}));
         assert_eq!(q["say"], "Delete 1m Timer?");
+        // Who gets a message, and a payment: the app passes on what it was asked.
+        let send = question(&json!({"what": "click \"Send\"", "app": "Messages", "to": "Anna"}));
+        assert_eq!(send["say"], "Send it to Anna, in Messages?");
+        let pay = question(&json!({"what": "click \"Pay $49.00\"", "payment": true}));
+        assert_eq!(
+            pay["say"],
+            "This is a payment, so it needs a tap on the pill. Pay $49.00?"
+        );
+        assert_eq!(pay["tap"], ask::NEEDS_A_TAP);
         let says = |text: &str| heard(&json!({"text": text, "question": "Delete 1m Timer?"}));
         assert_eq!(says("yes")["answer"], "yes");
         assert_eq!(says("no")["answer"], "no");
         assert_eq!(says("wait, stop")["answer"], "no");
         assert_eq!(says("Delete 1m Timer?")["answer"], "unclear");
         assert_eq!(says("")["answer"], "unclear");
+        // prepub-voice-safety C1, prepub-astra C2.
+        for weak in [
+            "Fine, thank you.",
+            "Yeah, the",
+            "just right",
+            "right, right",
+            "yes and",
+        ] {
+            assert_eq!(says(weak)["answer"], "unclear", "{weak}");
+        }
         assert_eq!(heard(&json!({}))["answer"], "unclear");
         assert_eq!(says("please stop it now")["stops_work"], true);
         assert_eq!(says("that's all, thanks")["goodbye"], true);

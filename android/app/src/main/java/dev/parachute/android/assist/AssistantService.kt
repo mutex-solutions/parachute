@@ -85,7 +85,7 @@ class AssistantService : Service(), TaskRunner.Listener {
             is UiState.Listening -> "Listening" to mic
             is UiState.Heard -> "On it" to state.text
             is UiState.Plan -> "Shall I start?" to state.summary
-            is UiState.Approval -> question(state) to "Say yes or no, or answer on the pill. No answer means no."
+            is UiState.Approval -> question(state) to if (state.payment) "A payment needs a tap on the pill. No answer means no." else "Say yes or no, or answer on the pill. No answer means no."
             is UiState.Working -> (if (state.step.isBlank()) "Thinking" else "Working · ${state.step}") to (state.title + when (state.stepsDone) { 0 -> ""; 1 -> " · 1 step done"; else -> " · ${state.stepsDone} steps done" })
             is UiState.Done -> when {
                 state.ok -> "Done" to state.result
@@ -235,7 +235,7 @@ class AssistantService : Service(), TaskRunner.Listener {
         lost = false
         closing = false
         main.removeCallbacks(overdue)
-        voice.start(settings, audio)
+        voice.start(settings, audio, answer = micFor != null && micFor !== WORK)
         main.removeCallbacks(silence)
         main.postDelayed(silence, IDLE_AFTER_MS)
         // Under a result the pill does not change when the microphone opens: tell the tile and Home.
@@ -534,10 +534,12 @@ class AssistantService : Service(), TaskRunner.Listener {
         }
         Speaker.stop()
         if (question is StepAsk.Question) {
-            StepAsk.said(question, text)
+            StepAsk.said(question, text, timing.doubt)
             return
         }
         if (PlanCheck.pending) {
+            // Words the recognizer did not stand by start nothing: only a no is taken from them.
+            if (timing.doubt.isNotEmpty() && Spoken.heard(text).answer != "no") { PlanCheck.unclear(this); listenForAnswer(); return }
             // "Yes", "no", or a change in the user's words: the core reads it (and plans again after a change).
             PlanCheck.said(text)
             return

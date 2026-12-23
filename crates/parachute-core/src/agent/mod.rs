@@ -1,6 +1,9 @@
 //! The agent loop, shared by every platform: observe → plan a segment → run it
 //! locally → repeat, then verify the end state independently.
+pub mod aloud;
 pub mod ask;
+pub mod confidential;
+pub mod consent;
 pub mod decider;
 pub mod fastpath;
 pub mod http_error;
@@ -14,7 +17,9 @@ pub mod prompt;
 pub mod risk;
 pub mod say;
 pub mod segment;
+mod shell_known;
 pub mod shell_line;
+mod shell_words;
 pub mod sse;
 
 use crate::{Backend, Program, view};
@@ -152,6 +157,9 @@ pub struct Outcome {
     /// For logs and reports. Show [`Outcome::user_text`] and speak [`Outcome::spoken_text`] instead:
     /// they are the only words meant for the person.
     pub summary: String,
+    /// The request and its answer together are about a secret ("What's my PIN?", "It's 4821."), so
+    /// the answer is shown and not read out.
+    pub private: bool,
     pub verdict: Option<Verdict>,
     pub turns: Vec<Turn>,
     pub model_calls: u32,
@@ -359,6 +367,7 @@ fn run_loop<P: Platform + ?Sized>(
         |end: End, summary: String, verdict: Option<Verdict>, turns: Vec<Turn>, calls, tin, tout| Outcome {
             ok: end == End::Done,
             end,
+            private: confidential::holds_secret(&format!("{task} {summary}")),
             summary,
             verdict,
             turns,

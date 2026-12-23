@@ -273,6 +273,182 @@ const HARMLESS_LABELS: &[&str] = &[
     "sort order",
 ];
 
+/// Words on a button that spends or moves money. A spoken yes is not enough for these: see
+/// [`is_payment`].
+const PAYMENT: &[&str] = &[
+    "pay",
+    "buy",
+    "sell",
+    "order",
+    "purchase",
+    "checkout",
+    "check out",
+    "book now",
+    "reserve",
+    "donate",
+    "commit to buy",
+    "bid",
+    "transfer",
+    "withdraw",
+    "send money",
+    "transfers",
+    "payments",
+    "top up",
+    "mua",
+    "đặt hàng",
+    "đặt mua",
+    "thanh toán",
+    "chuyển khoản",
+    "chuyển tiền",
+    "kaufen",
+    "bestellen",
+    "bezahlen",
+    "überweisen",
+    "spenden",
+    "comprar",
+    "compra",
+    "pagar",
+    "pedido",
+    "transferir",
+    "donar",
+    "doar",
+    "acheter",
+    "payer",
+    "commander",
+    "passer la commande",
+    "virement",
+    "acquista",
+    "paga",
+    "ordina",
+    "kopen",
+    "betalen",
+    "kup",
+    "zapłać",
+    "zamów",
+    "zamawiam",
+    "satın al",
+    "öde",
+    "купить",
+    "оплатить",
+    "заказать",
+    "оформить заказ",
+    "перевести",
+    "купити",
+    "оплатити",
+    "замовити",
+    // An order that is confirmed or handed in: "Confirmer la commande", "Conferma ordine".
+    "commande",
+    "bestellung",
+    "bestelling",
+    "ordine",
+    "sipariş",
+    "siparişi",
+    "заказ",
+    "замовлення",
+    "zamówienie",
+    "encomenda",
+    "đơn hàng",
+    "شراء",
+    "دفع",
+    "खरीदें",
+];
+/// The same for scripts written without spaces.
+const PAYMENT_ANYWHERE: &[&str] = &[
+    "購入",
+    "注文",
+    "支払",
+    "振込",
+    "购买",
+    "購買",
+    "支付",
+    "付款",
+    "下单",
+    "订单",
+    "訂單",
+    "转账",
+    "轉帳",
+    "구매",
+    "결제",
+    "주문",
+    "송금",
+    "ซื้อ",
+    "ชำระเงิน",
+];
+/// Parts of the names of apps and sites where any risky press can move money.
+const MONEY_APPS: &[&str] = &[
+    "bank",
+    "banking",
+    "paypal",
+    "venmo",
+    "revolut",
+    "wallet",
+    "cashapp",
+    "zelle",
+    "paisa",
+    "momo",
+    "zalopay",
+    "alipay",
+    "coinbase",
+    "binance",
+    "transferwise",
+    "stripe",
+    "squareup",
+    "vnpay",
+    "shopeepay",
+    "gpay",
+    "monzo",
+    "robinhood",
+    "metamask",
+    "klarna",
+    "skrill",
+    "payoneer",
+    "adyen",
+    "braintree",
+    "razorpay",
+    "hsbc",
+    "barclays",
+    "santander",
+    "monobank",
+    "wellsfargo",
+    "capitalone",
+    "bnpparibas",
+    "wells fargo",
+    "bbva",
+    "natwest",
+    "lloyds",
+    "sparkasse",
+    "vietcombank",
+];
+/// Banks whose names are short or everyday words: see [`names_bank`].
+const BANKS: &[&str] = &[
+    "chase",
+    "wise",
+    "citi",
+    "ing",
+    "n26",
+    "bnp paribas",
+    "wells fargo",
+    "capital one",
+    "schwab",
+    "fidelity",
+    "truist",
+    "techcombank",
+];
+/// Command-line programs that move money, with [`PAYS`] as one of their words.
+const MONEY_PROGRAMS: &[&str] = &[
+    "bitcoin-cli",
+    "litecoin-cli",
+    "electrum",
+    "lncli",
+    "lightning-cli",
+    "monero-wallet-cli",
+    "solana",
+    "spl-token",
+    "cast",
+    "stripe",
+];
+const PAYS: &[&str] = &["send", "pay", "transfer", "withdraw", "charge", "payout"];
+
 /// Window titles of a payment page.
 const CHECKOUT_TITLES: &[&str] = &[
     "checkout",
@@ -373,6 +549,239 @@ pub fn risky_node(ui: &Ui, node: &Node) -> bool {
             .any(|w| label.starts_with(w) && contains_word(&label, w));
     }
     label.is_empty() && has_any(&title, COMPOSE_TITLES)
+}
+
+/// Programs whose window title names a document, and not what the window is for.
+const DOCUMENT_APPS: &[&str] = &[
+    "code",
+    "codium",
+    "vscodium",
+    "cursor",
+    "zed",
+    "vim",
+    "nvim",
+    "neovide",
+    "emacs",
+    "sublime",
+    "jetbrains",
+    "libreoffice",
+    "soffice",
+    "onlyoffice",
+    "obsidian",
+    "typora",
+    "gedit",
+    "kate",
+    "texteditor",
+    "nautilus",
+    "dolphin",
+    "thunar",
+    "evince",
+    "okular",
+    "papers",
+    "thunderbird",
+];
+
+/// The names in an app's id: "org.libreoffice.LibreOffice" → org, libreoffice, libreoffice.
+fn id_parts(ui: &Ui) -> Vec<String> {
+    ui.app
+        .as_deref()
+        .unwrap_or("")
+        .to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|p| !p.is_empty())
+        .map(String::from)
+        .collect()
+}
+
+/// Whether the window in front is a payment page, going by its title.
+pub fn on_payment_page(ui: &Ui) -> bool {
+    !in_terminal(ui)
+        && !id_parts(ui).iter().any(|p| DOCUMENT_APPS.contains(&p.as_str()))
+        && !title_parts(ui)
+            .iter()
+            .any(|p| DOCUMENT_EDITORS.contains(&p.as_str()))
+        && has_any(&fold(ui.window.as_deref().unwrap_or("")), CHECKOUT_TITLES)
+}
+
+/// Whether the keyboard goes to a browser's address bar ("Address line 1" is a field of a form).
+pub fn is_address_bar(node: &Node) -> bool {
+    let name = fold(&node.name);
+    name.contains("address bar") || name.contains("search bar") || name.contains("search or enter address")
+}
+
+/// Titles of pages that move money, wherever they are.
+const MONEY_TITLES: &[&str] = &[
+    "send money",
+    "transfer",
+    "transfers",
+    "payments",
+    "payees",
+    "transfer money",
+    "bank transfer",
+    "money transfer",
+    "transfer funds",
+    "überweisung",
+    "virement",
+    "transferencia",
+    "bonifico",
+    "chuyển tiền",
+    "chuyển khoản",
+];
+/// Sites whose titles name a document, and not what the page does.
+const DOCUMENT_EDITORS: &[&str] = &[
+    "google docs",
+    "google sheets",
+    "google slides",
+    "google keep",
+    "overleaf",
+];
+/// Sites where the word "bank" in a title is what somebody wrote.
+const LETTERS: &[&str] = &[
+    "gmail",
+    "outlook",
+    "proton mail",
+    "google drive",
+    "google calendar",
+    "slack",
+    "discord",
+    "whatsapp",
+    "telegram",
+    "telegram web",
+    "messenger",
+    "microsoft teams",
+    "google chat",
+    "linkedin",
+];
+/// Words that stand beside a bank's name: "Chase Online", but not "Chase Miller".
+const BESIDE_BANK: &[&str] = &[
+    "online",
+    "bank",
+    "banking",
+    "mobile",
+    "business",
+    "private",
+    "personal",
+    "credit",
+    "card",
+    "cards",
+    "sign",
+    "log",
+    "in",
+    "login",
+    "on",
+    "to",
+    "welcome",
+    "my",
+    "account",
+    "accounts",
+    "charles",
+    "jpmorgan",
+    "investments",
+    "uk",
+    "us",
+    "nl",
+    "de",
+];
+
+/// The parts of the window's title without the browser's name: "Your order", "Demo Shop".
+fn title_parts(ui: &Ui) -> Vec<String> {
+    let title = fold(ui.window.as_deref().unwrap_or(""));
+    let mut parts: Vec<String> = title
+        .split(['|', '–', '—', ':', '·'])
+        .flat_map(|p| p.split(" - "))
+        .map(|p| p.trim().to_string())
+        .filter(|p| !p.is_empty())
+        .collect();
+    let browser = |p: &String| p.split_whitespace().any(|w| super::policy::BROWSERS.contains(&w));
+    if parts.len() > 1 && parts.last().is_some_and(browser) {
+        parts.pop();
+    }
+    parts
+}
+
+/// Whether a part of a title is a bank's name, alone or with the words that go with it, or its
+/// address: "Chase Online", "Charles Schwab", "secure.chase.com".
+fn names_bank(part: &str) -> bool {
+    let words: Vec<&str> = part.split_whitespace().collect();
+    BANKS.iter().any(|bank| {
+        let name: Vec<&str> = bank.split(' ').collect();
+        let beside = |rest: &[&str]| rest.iter().all(|w| BESIDE_BANK.contains(w));
+        let named = words
+            .windows(name.len())
+            .enumerate()
+            .any(|(i, w)| w == name && beside(&words[..i]) && beside(&words[i + name.len()..]));
+        named || words.iter().any(|w| at_address(w, |label| label == *bank))
+    })
+}
+
+/// Whether one of the labels of an address ("api.stripe.com") is `money`.
+fn at_address(word: &str, money: impl Fn(&str) -> bool) -> bool {
+    word.contains('.') && word.split(['.', '/', ':', '@']).any(money)
+}
+
+/// Whether the app or the site in front is one where any risky press can move money. A site is a
+/// part of the title: "Accounts | Bank of America". "Bank holiday plans - Gmail" is a letter.
+fn money_place(ui: &Ui) -> bool {
+    let names_money = |p: &str| {
+        MONEY_APPS
+            .iter()
+            .any(|m| p == *m || p.starts_with(m) || p.ends_with(m))
+    };
+    let parts = id_parts(ui);
+    if parts
+        .iter()
+        .any(|p| names_money(p) || p == "cash" || BANKS.contains(&p.as_str()))
+    {
+        return true;
+    }
+    if parts.iter().any(|p| DOCUMENT_APPS.contains(&p.as_str())) {
+        return false;
+    }
+    let parts = title_parts(ui);
+    let written = parts
+        .iter()
+        .any(|p| DOCUMENT_EDITORS.contains(&p.as_str()) || LETTERS.contains(&p.as_str()));
+    !written
+        && parts.iter().any(|p| {
+            names_bank(p)
+                || has_any(p, MONEY_TITLES)
+                || p.split(|c: char| !c.is_alphanumeric()).any(names_money)
+        })
+}
+
+/// Whether a command line spends money.
+fn pays_in_shell(line: &str) -> bool {
+    let words: Vec<String> = line
+        .split(|c: char| {
+            c.is_whitespace() || matches!(c, '`' | ';' | '|' | '&' | '/' | '(' | ')' | '"' | '\'')
+        })
+        .map(str::to_lowercase)
+        .collect();
+    // A call to a bank or a payment service: "curl https://api.stripe.com/v1/payouts".
+    let calls = words
+        .iter()
+        .any(|w| matches!(w.as_str(), "curl" | "wget" | "http" | "https" | "xh"));
+    let money = |label: &str| MONEY_APPS.contains(&label) || BANKS.contains(&label);
+    if calls && words.iter().any(|w| at_address(w, money)) {
+        return true;
+    }
+    words.iter().any(|w| MONEY_PROGRAMS.contains(&w.as_str()))
+        && words.iter().any(|w| PAYS.iter().any(|p| w.starts_with(p)))
+}
+
+/// Whether the risky step `what` on this screen spends or moves money. It errs on the side of yes:
+/// that costs the user a tap, and a no could cost them the money.
+pub fn is_payment(ui: &Ui, what: &str) -> bool {
+    // A command line is no button: "mv payment.pdf old" pays nothing.
+    if what.starts_with("run `") || what.starts_with("type `") {
+        return pays_in_shell(what);
+    }
+    let step = fold(what);
+    has_any(&step, PAYMENT)
+        || PAYMENT_ANYWHERE.iter().any(|w| step.contains(w))
+        || super::aloud::amount(what).is_some()
+        || on_payment_page(ui)
+        || money_place(ui)
 }
 
 /// The keys of a chord as a set, each under one name, so that `shift + del`, `Del+Shift` and

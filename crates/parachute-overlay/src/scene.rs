@@ -178,6 +178,7 @@ mod tests {
             s.apply(&UiEvent::Working { task: "test".into() }, 0.0, 1.0);
             s.update(0.1, 1.0);
             let ask = UiEvent::Approval {
+                payment: false,
                 id: 77,
                 what,
                 timeout_ms: 20_000,

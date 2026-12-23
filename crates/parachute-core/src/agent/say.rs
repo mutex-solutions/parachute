@@ -160,6 +160,38 @@ fn stops_short(chars: &[char], i: usize) -> bool {
         || next.is_ascii_digit() && BEFORE_NUMBERS.contains(&word.as_str())
 }
 
+/// Said in the place of a text that may hold a secret.
+pub const KEPT_QUIET: &str = "It's on the pill. I won't read it out, as it may be private.";
+/// The same for a question to the user.
+const ASKED_QUIETLY: &str = "I have a question. It's on the pill, as it may be private.";
+
+/// `text` as it may be said aloud: short, and [`KEPT_QUIET`] when any part of it, also one that
+/// would not be read, may be a secret.
+pub fn aloud(text: &str) -> String {
+    if !super::confidential::holds_secret(text) {
+        brief(text, 2, 240)
+    } else {
+        quietly(text)
+    }
+}
+
+fn quietly(text: &str) -> String {
+    if text.trim_end().ends_with(['?', '？']) {
+        ASKED_QUIETLY.into()
+    } else {
+        KEPT_QUIET.into()
+    }
+}
+
+/// `plan` as it may be said aloud, before the question whether to go on with it.
+pub fn plan_aloud(plan: &str) -> String {
+    if super::confidential::holds_secret(plan) {
+        "My plan is on the pill. I won't read it out, as it may be private.".into()
+    } else {
+        plan.into()
+    }
+}
+
 impl Outcome {
     /// What to show the person: plain sentences that say what happened and, when it went wrong,
     /// what to do next. Never the planner's step note and never the log's words ("three failed
@@ -198,9 +230,15 @@ impl Outcome {
         }
     }
 
-    /// What to say aloud: [`Outcome::user_text`], cut to two sentences and 240 characters.
+    /// What to say aloud: [`Outcome::user_text`], cut to two sentences and 240 characters. An
+    /// answer with a password, a code or a key in it stays on the pill.
     pub fn spoken_text(&self) -> String {
-        brief(&self.user_text(), 2, 240)
+        let text = self.user_text();
+        match self.end {
+            // "It's 4821." is no secret by itself; after "What's my PIN?" it is.
+            End::Done | End::GaveUp if self.private && text != "Done." => quietly(&text),
+            _ => aloud(&text),
+        }
     }
 
     /// True when the user stopped the run.
@@ -264,6 +302,7 @@ mod tests {
         Outcome {
             ok: end == End::Done,
             end,
+            private: false,
             summary: summary.into(),
             verdict: None,
             turns: Vec::new(),
@@ -332,6 +371,35 @@ mod tests {
         assert!(said.chars().count() <= 41 && said.ends_with('…'), "{said}");
         assert_eq!(brief("One. Two. Three.", 1, 100), "One.");
         assert_eq!(brief("No stop at all", 2, 100), "No stop at all");
+    }
+
+    /// prepub-voice-safety M3: the PIN in a notes file was read out.
+    #[test]
+    fn a_secret_in_an_answer_is_shown_but_not_said() {
+        let notes = "The notes say: Dentist Tuesday 3pm. Bank PIN 4821. Router password hunter2.";
+        for end in [End::Done, End::Unverified, End::GaveUp] {
+            let out = outcome(end, notes);
+            assert!(out.user_text().contains("4821"));
+            assert_eq!(out.spoken_text(), KEPT_QUIET);
+        }
+        // Also when the secret stands after the part that would be read.
+        let late = "One thing. Two things. The password is sunshine.";
+        assert_eq!(outcome(End::Done, late).spoken_text(), KEPT_QUIET);
+        assert_eq!(
+            outcome(End::GaveUp, "Is 4821 the PIN?").spoken_text(),
+            ASKED_QUIETLY
+        );
+        let after_the_question = |text: &str| {
+            Outcome {
+                private: true,
+                ..outcome(End::Done, text)
+            }
+            .spoken_text()
+        };
+        assert_eq!(after_the_question("It's 4821."), KEPT_QUIET);
+        assert_eq!(after_the_question(""), "Done.");
+        assert!(!plan_aloud("I'll type the password sunshine.").contains("sunshine"));
+        assert_eq!(plan_aloud("I'll open Settings."), "I'll open Settings.");
     }
 
     #[test]

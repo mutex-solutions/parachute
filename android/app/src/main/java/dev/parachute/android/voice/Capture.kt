@@ -79,8 +79,93 @@ class FileSource(file: File) : PcmSource {
     }
 }
 
-/** One utterance: WAV bytes, and when its speech ended and when the end was decided (uptime milliseconds). */
-class Utterance(val wav: ByteArray, val lastVoiceAt: Long, val endpointAt: Long)
+/**
+ * Tells words said to this phone from words in the next room, by the raw level of 20 ms frames: -38 dBFS for 120 ms,
+ * as on the desktop (parachute-voice, pcm.rs). A recognizer's own numbers cannot: Google's evens the volume out
+ * and reports its loudest level, and a high confidence, also for a "yes" 50 dB down.
+ */
+class Loudness {
+    private val lock = Any()
+    private val frames = ArrayDeque<Pair<Long, Double>>()
+
+    /** The loudest frame so far, in dBFS, for the log. */
+    @Volatile var peak = -120
+        private set
+
+    /** How long before the end the last sound was, for the log. */
+    @Volatile var lag = -1L
+        private set
+
+    fun add(rms: Double, at: Long = SystemClock.uptimeMillis()) = synchronized(lock) {
+        if (rms > 0) peak = maxOf(peak, (20 * kotlin.math.log10(rms / 32768)).toInt())
+        frames.addLast(at to rms)
+        if (frames.size > KEPT) frames.removeFirst()
+    }
+
+    /**
+     * Whether the last words between the times [from] and [to] were loud: a knock or a voice on TV before them, or a
+     * few clicks far apart, do not lend a faint "yes" their level.
+     */
+    fun loud(from: Long, to: Long, noticedMs: Long = END_NOTICED_MS): Boolean = synchronized(lock) {
+        val heard = frames.filter { it.first in maxOf(from, to - LAST_WORDS_MS)..to }
+        // The words are the last thing before the end. A knock long before it says nothing about them.
+        val sound = lastSound(heard.map { it.second })
+        if (sound.last >= 0) lag = to - heard[sound.last].first
+        if (sound.last < 0 || heard[sound.last].first < to - maxOf(noticedMs, END_NOTICED_MS)) return false
+        heard.slice(sound).map { it.second }.map { it >= ANSWER_RMS }.windowed(ANSWER_WINDOW, partialWindows = true).any { w -> w.count { it } >= ANSWER_FRAMES }
+    }
+
+    /** The last stretch of [heard] that stands out from the room; all of it when nothing does. */
+    private fun lastSound(heard: List<Double>): IntRange {
+        val room = maxOf(heard.sorted().getOrElse(heard.size / 5) { 0.0 }, QUIETEST_ROOM)
+        var end = -1
+        var begin = -1
+        var sounds = 0
+        for (i in heard.indices.reversed()) {
+            if (heard[i] >= room * STANDS_OUT) {
+                if (end < 0) end = i
+                begin = i
+                sounds++
+            } else if (end >= 0 && begin - i > PAUSE) {
+                if (sounds >= ANSWER_FRAMES) break
+                // A click behind the words.
+                end = -1
+                sounds = 0
+            }
+        }
+        return if (end >= 0 && sounds >= ANSWER_FRAMES) begin..end else heard.indices
+    }
+
+    companion object {
+        private const val ANSWER_RMS = 412.0
+        private const val ANSWER_FRAMES = 6
+
+        /** The six stand within 200 ms. */
+        private const val ANSWER_WINDOW = 10
+
+        /** An answer is short, and the end is noticed up to a second after it. */
+        private const val LAST_WORDS_MS = 2_500L
+        /** Google's recognizer reports the end of speech 740 to 1170 ms after the last sound (measured). */
+        private const val END_NOTICED_MS = 1_300L
+        private const val KEPT = 500
+
+        /** 6 dB over the quietest fifth. */
+        private const val STANDS_OUT = 2.0
+        private const val QUIETEST_ROOM = 10.0
+
+        /** 300 ms without sound end a stretch. */
+        private const val PAUSE = 15
+
+        fun rms(buf: ShortArray, n: Int): Double {
+            var sum = 0.0
+            for (i in 0 until n) { val v = buf[i].toDouble(); sum += v * v }
+            return if (n > 0) sqrt(sum / n) else 0.0
+        }
+    }
+}
+
+/** One utterance: [loud] when it was said to this phone and not somewhere in the next room; WAV bytes, and when its speech ended and when the end was decided (uptime milliseconds). */
+class Utterance(val wav: ByteArray, val lastVoiceAt: Long, val endpointAt: Long, val loud: Boolean = false)
 
 /** Records one utterance from the source that [open] opens, and finds its end by loudness. Blocking; run it on a worker thread. */
 class Capture(private val open: () -> PcmSource, private val endSilenceMs: Int = END_SILENCE_MS) {
@@ -103,11 +188,13 @@ class Capture(private val open: () -> PcmSource, private val endSilenceMs: Int =
         var silenceMs = 0
         var elapsedMs = 0
         var lastVoiceAt = 0L
+        val loudness = Loudness()
         while (active) {
             val n = src.read(frame)
             if (n <= 0) break
             elapsedMs += FRAME_MS
-            val level = rms(frame, n)
+            val level = Loudness.rms(frame, n)
+            loudness.add(level)
             onLevel((level / 8000.0).coerceIn(0.0, 1.0).toFloat())
             if (elapsedMs <= CALIBRATION_MS) {
                 // The room's noise sets the bar: speech must be clearly louder than it.
@@ -141,13 +228,7 @@ class Capture(private val open: () -> PcmSource, private val endSilenceMs: Int =
         }
         // Too little real speech is noise; a transcriber invents words for it.
         if (!speechStarted || loudFrames < MIN_SPEECH_MS / FRAME_MS) return null
-        Utterance(wav(pcm.toByteArray()), lastVoiceAt, SystemClock.uptimeMillis())
-    }
-
-    private fun rms(buf: ShortArray, n: Int): Double {
-        var sum = 0.0
-        for (i in 0 until n) { val v = buf[i].toDouble(); sum += v * v }
-        return sqrt(sum / n)
+        Utterance(wav(pcm.toByteArray()), lastVoiceAt, SystemClock.uptimeMillis(), loud = loudness.loud(0, lastVoiceAt))
     }
 
     companion object {

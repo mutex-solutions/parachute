@@ -71,6 +71,8 @@ pub struct Ask {
     pub left: f32,
     pub shown_at: f64,
     pub plan: bool,
+    /// It spends money: a spoken yes is not enough.
+    pub payment: bool,
 }
 
 /// Something the caller must do after `apply`, `tick` or `click`.
@@ -394,6 +396,7 @@ impl Model {
                     left: total,
                     shown_at: now,
                     plan: true,
+                    payment: false,
                 });
                 self.last_tick = now;
                 self.enter(Phase::PlanCheck, now);
@@ -466,7 +469,12 @@ impl Model {
                 self.status_at = now;
                 self.progress_at = now;
             }
-            UiEvent::Approval { id, what, timeout_ms } => {
+            UiEvent::Approval {
+                id,
+                what,
+                timeout_ms,
+                payment,
+            } => {
                 self.answer_ask(Err(Refusal::NoAnswer), &mut out);
                 let total = (*timeout_ms as f32 / 1000.0).max(1.0);
                 self.ask = Some(Ask {
@@ -476,6 +484,7 @@ impl Model {
                     left: total,
                     shown_at: now,
                     plan: false,
+                    payment: *payment,
                 });
                 self.ask_measured = false;
                 self.last_tick = now;
@@ -762,6 +771,7 @@ mod tests {
                 id: 9,
                 what: "click Send".into(),
                 timeout_ms: 2000,
+                payment: false,
             },
             1.0,
         );
@@ -799,6 +809,7 @@ mod tests {
                 id: 1,
                 what: "x".into(),
                 timeout_ms: 20_000,
+                payment: false,
             },
             1.0,
         );
@@ -824,6 +835,7 @@ mod tests {
                 id: 2,
                 what: "x".into(),
                 timeout_ms: 20_000,
+                payment: false,
             },
             1.0,
         );
@@ -896,6 +908,7 @@ mod tests {
             id: 4,
             what: "run `x`".into(),
             timeout_ms: 9000,
+            payment: false,
         };
         m.apply(&ask, 1.0);
         m.ask_clipped = true;
@@ -1046,6 +1059,7 @@ mod tests {
             id: 4,
             what: "run `x`".into(),
             timeout_ms: 20_000,
+            payment: false,
         };
         let answered = |allow, said| UiEvent::Answered { id: 4, allow, said };
         let reply = |why: Option<Refusal>| {
@@ -1119,6 +1133,7 @@ mod tests {
                 id: 4,
                 what: "x".into(),
                 timeout_ms: 20_000,
+                payment: false,
             },
             1.0,
         );
@@ -1145,6 +1160,7 @@ mod tests {
             id: 1,
             what: "click \"Send\"".into(),
             timeout_ms: 1000,
+            payment: false,
         };
         m.apply(&ask, 1.0);
         for i in 0..20 {
