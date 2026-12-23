@@ -22,9 +22,12 @@ class VoiceAnswerTest : AppTest() {
     private fun asking(): AssistantService {
         riskyStep(allowed)
         val s = session(); type(s, "delete the timer")
-        until("the step is asked") { idle(20); UiBus.current is UiState.Approval && StepAsk.current != null && mic(s) && field<Any?>(s, "micFor") === StepAsk.current }
+        until("the step is asked") { spokenToTheEnd(); idle(20); UiBus.current is UiState.Approval && StepAsk.current != null && mic(s) && field<Any?>(s, "micFor") === StepAsk.current }
         return s
     }
+
+    /** The phone's voice of the tests ends a line at once or never: this ends it. */
+    private fun spokenToTheEnd() { if (Speaker.speaking != null && StepAsk.current != null) Speaker.stop() }
 
     private fun result(): String { until("the task ends") { !TaskRunner.running }; idle(); return (UiBus.current as UiState.Done).result }
 
@@ -37,7 +40,7 @@ class VoiceAnswerTest : AppTest() {
     /** prepub-astra C1: "yes" as a partial, then an error, allowed the step. */
     @Test fun aPartialYesBeforeAnErrorIsNoYes() {
         val s = asking()
-        recognizer().triggerOnRmsChanged(8f); recognizer().triggerOnPartialResults(words("yes"))
+        spoken(); recognizer().triggerOnPartialResults(words("yes"))
         recognizer().triggerOnError(android.speech.SpeechRecognizer.ERROR_SERVER); idle()
         until("it asks again") { idle(20); mic(s) }
         assertTrue("$allowed", allowed.isEmpty())
@@ -50,7 +53,7 @@ class VoiceAnswerTest : AppTest() {
     @Test fun aPartialYesDoesNotOutrunTheFinalNo() {
         asking()
         val hearing = recognizer()
-        hearing.triggerOnRmsChanged(8f); hearing.triggerOnPartialResults(words("yes")); hearing.triggerOnEndOfSpeech()
+        spoken(); hearing.triggerOnPartialResults(words("yes")); hearing.triggerOnEndOfSpeech()
         idle(1_501)
         hearing.triggerOnResults(words("no")); idle()
         until("answered") { allowed.isNotEmpty() }
@@ -61,7 +64,7 @@ class VoiceAnswerTest : AppTest() {
         val s = asking()
         repeat(2) {
             until("it listens") { idle(20); mic(s) }
-            recognizer().triggerOnRmsChanged(8f); recognizer().triggerOnPartialResults(words("yes")); recognizer().triggerOnEndOfSpeech()
+            spoken(); recognizer().triggerOnPartialResults(words("yes")); recognizer().triggerOnEndOfSpeech()
             idle(5_000)
         }
         until("answered") { allowed.isNotEmpty() }
@@ -70,7 +73,7 @@ class VoiceAnswerTest : AppTest() {
 
     @Test fun anEmptyFinalDoesNotMakeThePartialAYes() {
         val s = asking()
-        recognizer().triggerOnRmsChanged(8f); recognizer().triggerOnPartialResults(words("yes")); recognizer().triggerOnResults(words("")); idle()
+        spoken(); recognizer().triggerOnPartialResults(words("yes")); recognizer().triggerOnResults(words("")); idle()
         until("it asks again") { idle(20); mic(s) }
         assertTrue("$allowed", allowed.isEmpty())
     }
@@ -82,23 +85,39 @@ class VoiceAnswerTest : AppTest() {
         assertEquals(listOf(false), allowed)
     }
 
-    /** prepub-voice-safety M2: a yes 30 to 50 dB down, as from another room, allowed the step. */
+    /**
+     * prepub-voice-safety M2: a yes 30 to 50 dB down, as from another room, allowed the step. The recognizer
+     * reported it as loud and sure, as the real one does: only our own look at the raw audio can tell.
+     */
     @Test fun aFaintYesIsNoYes() {
-        for (level in listOf(-2f, null)) {
-            allowed.clear()
-            val s = asking()
-            say("yes", level)
-            until("it asks again") { idle(20); mic(s) }
-            say("yes", level)
-            until("answered") { allowed.isNotEmpty() }
-            assertEquals("$level", listOf(false), allowed)
-            until("the task ends") { !TaskRunner.running }; s.onDestroy(); idle()
-        }
+        roomLevel = 80 // -52 dBFS, the review's -30 dB
+        val s = asking(); say("yes")
+        until("it asks again") { idle(20); mic(s) }
+        assertTrue("$allowed", allowed.isEmpty())
+        say("yes")
+        until("answered") { allowed.isNotEmpty() }
+        assertEquals(listOf(false), allowed)
+    }
+
+    @Test fun aFaintNoIsStillANo() {
+        roomLevel = 80
+        asking(); say("no")
+        until("answered") { allowed.isNotEmpty() }
+        assertEquals(listOf(false), allowed)
+        assertTrue(result().startsWith("Not done. You said no"))
+    }
+
+    /** The microphone that measures the answer closes with the question. */
+    @Test fun theMicrophoneOfAnAnswerIsClosed() {
+        asking(); say("yes")
+        until("answered") { allowed.isNotEmpty() }
+        finishTask()
+        until("closed") { room.isNotEmpty() && room.all { it.closed } }
     }
 
     @Test fun aYesTheRecognizerDoubtsIsNoYes() {
         val s = asking()
-        recognizer().triggerOnRmsChanged(8f)
+        spoken()
         recognizer().triggerOnResults(words("yes").apply { putFloatArray(android.speech.SpeechRecognizer.CONFIDENCE_SCORES, floatArrayOf(0.2f)) }); idle()
         until("it asks again") { idle(20); mic(s) }
         assertTrue("$allowed", allowed.isEmpty())
@@ -110,8 +129,8 @@ class VoiceAnswerTest : AppTest() {
         val s = asking()
         say("yes")
         until("it says what is needed") { idle(20); Speaker.lastSaid == TAP }
-        until("it listens on, for a no") { idle(20); mic(s) }
-        say("yes"); idle(500)
+        until("it listens on, for a no") { spokenToTheEnd(); idle(20); mic(s) }
+        say("yes"); spokenToTheEnd(); idle(500)
         assertTrue("$allowed", allowed.isEmpty())
         UiBus.act(UiAction.Answer((UiBus.current as UiState.Approval).id, true))
         until("answered") { allowed.isNotEmpty() }

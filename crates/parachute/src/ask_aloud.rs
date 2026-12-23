@@ -129,6 +129,7 @@ impl VoiceStep<'_> {
         let sig = &self.ctl.signals;
         let mut question = ask::question(what, "", about);
         let short = question.clone();
+        eprintln!("parachute listen: asking aloud: {question}");
         let mut asked = Instant::now();
         let deadline = asked + self.wait;
         (self.say)(&question, false);

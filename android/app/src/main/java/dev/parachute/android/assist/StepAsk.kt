@@ -59,7 +59,8 @@ object StepAsk {
         val heard = Spoken.heard(text, q.say).answer
         // A yes needs the recognizer's final, clearly heard words. A no does not.
         val answer = if (heard == "yes" && doubt.isNotEmpty()) "unclear" else heard
-        Diag.log(TAG, "step answer by voice: $answer" + if (answer != heard) " ($heard, but $doubt)" else "")
+        val event = "step answer by voice: $answer" + if (answer != heard) " ($heard, but $doubt)" else ""
+        Diag.log(TAG, event, "$event: \"$text\"")
         when {
             answer == "yes" && q.payment -> ask(q.tap)
             // The rule of the yes button: not before the end of a long text was on show. The time keeps running.

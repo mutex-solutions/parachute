@@ -79,6 +79,29 @@ class FileSource(file: File) : PcmSource {
     }
 }
 
+/**
+ * Tells words said to this phone from words in the next room, by the raw level of 20 ms frames: -38 dBFS for 120 ms,
+ * as on the desktop (parachute-voice, pcm.rs). A recognizer's own numbers cannot: Google's on-device one evens the
+ * volume out and reports its loudest level, and a high confidence, also for a "yes" 50 dB down.
+ */
+class Loudness {
+    @Volatile private var frames = 0
+    val loud: Boolean get() = frames >= ANSWER_FRAMES
+
+    fun add(rms: Double) { if (rms >= ANSWER_RMS) frames++ }
+
+    companion object {
+        private const val ANSWER_RMS = 412.0
+        private const val ANSWER_FRAMES = 6
+
+        fun rms(buf: ShortArray, n: Int): Double {
+            var sum = 0.0
+            for (i in 0 until n) { val v = buf[i].toDouble(); sum += v * v }
+            return if (n > 0) sqrt(sum / n) else 0.0
+        }
+    }
+}
+
 /** One utterance: [loud] when it was said to this phone and not somewhere in the next room; WAV bytes, and when its speech ended and when the end was decided (uptime milliseconds). */
 class Utterance(val wav: ByteArray, val lastVoiceAt: Long, val endpointAt: Long, val loud: Boolean = false)
 
@@ -103,13 +126,13 @@ class Capture(private val source: PcmSource, private val endSilenceMs: Int = END
         var silenceMs = 0
         var elapsedMs = 0
         var lastVoiceAt = 0L
-        var clearFrames = 0
+        val loudness = Loudness()
         while (active) {
             val n = src.read(frame)
             if (n <= 0) break
             elapsedMs += FRAME_MS
-            val level = rms(frame, n)
-            if (level >= ANSWER_RMS) clearFrames++
+            val level = Loudness.rms(frame, n)
+            loudness.add(level)
             onLevel((level / 8000.0).coerceIn(0.0, 1.0).toFloat())
             if (elapsedMs <= CALIBRATION_MS) {
                 // The room's noise sets the bar: speech must be clearly louder than it.
@@ -143,13 +166,7 @@ class Capture(private val source: PcmSource, private val endSilenceMs: Int = END
         }
         // Too little real speech is noise; a transcriber invents words for it.
         if (!speechStarted || loudFrames < MIN_SPEECH_MS / FRAME_MS) return null
-        Utterance(wav(pcm.toByteArray()), lastVoiceAt, SystemClock.uptimeMillis(), loud = clearFrames >= ANSWER_FRAMES)
-    }
-
-    private fun rms(buf: ShortArray, n: Int): Double {
-        var sum = 0.0
-        for (i in 0 until n) { val v = buf[i].toDouble(); sum += v * v }
-        return sqrt(sum / n)
+        Utterance(wav(pcm.toByteArray()), lastVoiceAt, SystemClock.uptimeMillis(), loud = loudness.loud)
     }
 
     companion object {
@@ -158,9 +175,6 @@ class Capture(private val source: PcmSource, private val endSilenceMs: Int = END
         const val FRAME_SAMPLES = SAMPLE_RATE * FRAME_MS / 1000
         private const val PREROLL_MS = 400
         private const val SPEECH_RMS = 1000.0
-        /** -38 dBFS for 120 ms, as on the desktop (parachute-voice, pcm.rs). */
-        private const val ANSWER_RMS = 412.0
-        private const val ANSWER_FRAMES = 6
         private const val NOISE_MULTIPLIER = 2.5
         private const val NOISE_FLOOR_MIN = 300.0
         private const val CALIBRATION_MS = 300

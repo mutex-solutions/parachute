@@ -78,6 +78,9 @@ abstract class AppTest {
                 else -> """{"ok":true}"""
             }
         }
+        // The clock starts again with each test, but the last test's voice would still ring in the room.
+        setField(Speaker, "lastSaidEndedAt", 0L)
+        VoiceInput.openMic = { RoomMic(roomLevel).also { room.add(it) } }
         settings { it }
         UiBus.addStateListener(pill)
     }
@@ -208,7 +211,23 @@ abstract class AppTest {
     }
 
     /** The recognizer that listens now returns [text]. */
-    protected fun say(text: String, level: Float? = 8f) { level?.let { recognizer().triggerOnRmsChanged(it) }; recognizer().triggerOnResults(words(text)); idle() }
+    protected fun say(text: String) { spoken(); recognizer().triggerOnResults(words(text)); idle() }
+
+    /** Something was said into the microphone that is open now, as loud as [room]. */
+    protected fun spoken() {
+        room.lastOrNull()?.let { mic -> until("the microphone is heard") { mic.closed || mic.frames > 12 } }
+        recognizer().triggerOnRmsChanged(10f) // What the on-device recognizer always says.
+    }
+
+    /** A microphone in a room where everything is as loud as [roomLevel] (2000 is -24 dBFS). */
+    protected class RoomMic(private val level: Short) : dev.parachute.android.voice.PcmSource {
+        @Volatile var frames = 0
+        @Volatile var closed = false
+        override fun read(frame: ShortArray): Int { Thread.sleep(1); frame.fill(level); frames++; return frame.size }
+        override fun close() { closed = true }
+    }
+    protected var roomLevel: Short = 2000
+    protected val room = CopyOnWriteArrayList<RoomMic>()
 
     protected fun recognizer(): ShadowSpeechRecognizer = shadowOf(ShadowSpeechRecognizer.getLatestSpeechRecognizer())
     protected fun words(text: String) = Bundle().apply { putStringArrayList(android.speech.SpeechRecognizer.RESULTS_RECOGNITION, arrayListOf(text)) }

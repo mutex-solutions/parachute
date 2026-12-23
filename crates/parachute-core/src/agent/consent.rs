@@ -187,7 +187,23 @@ fn repeats(said: &[&str], question: &str) -> bool {
         .map(|w| number(w).to_string())
         .collect();
     let [verb, object @ ..] = said else { return false };
-    if question.contains(THEN) || asked.first().map(String::as_str) != Some(verb) {
+    // The same thing to everyone: "Delete it?" and "Move old to the trash?" are answered by both.
+    let same = |w: &str| {
+        if matches!(w, "remove" | "trash") {
+            "delete"
+        } else {
+            w
+        }
+        .to_string()
+    };
+    let to_trash = asked.first().is_some_and(|w| w == "move") && asked.last().is_some_and(|w| w == "trash");
+    let action = if to_trash {
+        Some("delete".into())
+    } else {
+        asked.first().map(|w| same(w))
+    };
+    let repeats_action = action == Some(same(verb)) || asked.first().map(String::as_str) == Some(*verb);
+    if question.contains(THEN) || !repeats_action {
         return false;
     }
     if let [one] = object
@@ -395,6 +411,26 @@ mod tests {
                 assert_ne!(consent(&said, Q), Consent::Yes, "{said}");
             }
         }
+    }
+
+    #[test]
+    fn a_yes_may_name_the_action_in_a_word_of_its_own() {
+        let q = "Move Old Logs to the trash?";
+        for y in [
+            "Yes, delete it.",
+            "Yes, move it",
+            "Yes, delete old logs",
+            "Yes, move old logs to the trash",
+        ] {
+            assert_eq!(consent(y, q), Consent::Yes, "{y}");
+        }
+        assert_eq!(consent("Yes, remove it", Q), Consent::Yes);
+        assert_eq!(consent("Yes, delete new logs", q), Consent::Unclear);
+        assert_eq!(
+            consent("Yes, delete it", "Move report to Documents?"),
+            Consent::Unclear
+        );
+        assert_eq!(consent("Yes, delete it", "Send it to Anna?"), Consent::Unclear);
     }
 
     #[test]

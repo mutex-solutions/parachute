@@ -45,8 +45,16 @@ class VoiceInput(
     private var capture: Capture? = null
     private var testPipe: ParcelFileDescriptor? = null
 
-    /** False once the recognizer has heard the end: the test audio then ends too, like a microphone being closed. */
-    @Volatile private var feeding = false
+    /** Audio on its way into the recognizer from here, with its raw [loudness]. */
+    private class Feed {
+        /** False once the recognizer has heard the end, or nobody listens any more: the microphone closes. */
+        @Volatile var on = true
+        val loudness = Loudness()
+    }
+    private var feed: Feed? = null
+
+    /** This phone cannot give the recognizer our recording: it opens the microphone itself from then on. */
+    @Volatile private var ownMicFailed = false
     private var session = 0
     var listening = false
         private set
@@ -76,7 +84,7 @@ class VoiceInput(
         } else {
             val onDevice = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
                 runCatching { SpeechRecognizer.isOnDeviceRecognitionAvailable(context) }.getOrDefault(false)
-            system(id, onDevice, testAudio)
+            system(id, onDevice, testAudio, answer)
         }
     }
 
@@ -94,6 +102,8 @@ class VoiceInput(
         capture = null
         recognizer?.let { r -> runCatching { r.cancel(); r.destroy() } }
         recognizer = null
+        feed?.on = false
+        feed = null
         testPipe?.let { runCatching { it.close() } }
         testPipe = null
     }
@@ -147,7 +157,12 @@ class VoiceInput(
 
     // ---- Android SpeechRecognizer ------------------------------------------------------------------------------
 
-    private fun system(id: Int, onDevice: Boolean, testAudio: File?) {
+    /**
+     * [answer]: a yes may allow something, so its loudness is measured. The recognizer's own numbers do not tell (see
+     * [Loudness]): the on-device one gets our recording instead of opening the microphone. Where that is not possible
+     * (before Android 13, or the default service) its level is all there is.
+     */
+    private fun system(id: Int, onDevice: Boolean, testAudio: File?, answer: Boolean) {
         if (!onDevice && !SpeechRecognizer.isRecognitionAvailable(context)) {
             fail(id, "Voice input isn't available on this device. Add an ElevenLabs key in Settings.")
             return
@@ -156,7 +171,7 @@ class VoiceInput(
             if (onDevice && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
             else SpeechRecognizer.createSpeechRecognizer(context)
         } catch (e: RuntimeException) {
-            if (onDevice) system(id, false, testAudio) else fail(id, "Voice input could not start.")
+            if (onDevice) system(id, false, testAudio, answer) else fail(id, "Voice input could not start.")
             return
         }
         recognizer = r
@@ -174,8 +189,11 @@ class VoiceInput(
             .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, endSilenceMs.toLong())
         // startListening hands the intent over later, on the main looper: the pipe stays open until the session ends.
         var pipe: ParcelFileDescriptor? = null
-        if (testAudio != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            pipe = feed(testAudio)
+        var feed: Feed? = null
+        if ((testAudio != null || answer && onDevice && !ownMicFailed) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            feed = Feed()
+            this.feed = feed
+            pipe = play(feed) { if (testAudio != null) FileSource(testAudio) else openMic() }
             testPipe = pipe
             intent.putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE, pipe)
                 .putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_CHANNEL_COUNT, 1)
@@ -199,11 +217,11 @@ class VoiceInput(
                 val end = if (endpointAt > 0) endpointAt else now
                 val doubt = when {
                     !final -> "partial"
-                    peakDb < ANSWER_RMS_DB -> "faint"
+                    if (feed != null) !feed.loudness.loud else peakDb < ANSWER_RMS_DB -> "faint"
                     confidence > 0f && confidence < ANSWER_CONFIDENCE -> "unsure"
                     else -> ""
                 }
-                Diag.log(TAG, "heard: final=$final peak=$peakDb dB confidence=$confidence ${doubt.ifEmpty { "clear" }}")
+                Diag.log(TAG, "heard: final=$final level=${feed?.loudness?.loud ?: peakDb} confidence=$confidence ${doubt.ifEmpty { "clear" }}")
                 deliver(id, text, VoiceTiming(engine, if (lastVoiceAt > 0) minOf(lastVoiceAt, end) else end, end, now, doubt))
             }
 
@@ -221,7 +239,7 @@ class VoiceInput(
             override fun onEndOfSpeech() = current {
                 Log.d(TAG, "speech ended")
                 endpointAt = SystemClock.uptimeMillis()
-                feeding = false
+                feed?.on = false
                 onState(State.TRANSCRIBING, partial.ifBlank { "Transcribing…" })
                 // Some engines never send a final. Use the last partial if they stay silent.
                 main.postDelayed({ current { finish(partial) } }, finalWaitMs)
@@ -251,9 +269,10 @@ class VoiceInput(
                     onDevice && error in ON_DEVICE_FALLBACK -> {
                         recognizer?.let { runCatching { it.destroy() } }
                         recognizer = null
+                        feed?.on = false
                         runCatching { pipe?.close() }
                         testPipe = null
-                        system(id, false, testAudio)
+                        system(id, false, testAudio, answer)
                     }
                     else -> fail(id, message(error))
                 }
@@ -266,21 +285,24 @@ class VoiceInput(
         }
     }
 
-    /** A pipe that plays [file] at the speed of speech, then silence, into the recognizer. */
-    private fun feed(file: File): ParcelFileDescriptor {
+    /** A pipe that carries [source] into the recognizer at the speed of speech, until [feed] is off. */
+    private fun play(feed: Feed, source: () -> PcmSource): ParcelFileDescriptor {
         val (read, write) = ParcelFileDescriptor.createPipe()
-        feeding = true
-        thread(name = "parachute-test-audio") {
+        thread(name = "parachute-feed") {
             runCatching {
                 ParcelFileDescriptor.AutoCloseOutputStream(write).use { out ->
-                    val source = FileSource(file)
-                    val frame = ShortArray(Capture.FRAME_SAMPLES)
-                    val bytes = ByteArray(frame.size * 2)
-                    val end = SystemClock.uptimeMillis() + 30_000
-                    while (feeding && SystemClock.uptimeMillis() < end) {
-                        source.read(frame)
-                        java.nio.ByteBuffer.wrap(bytes).order(java.nio.ByteOrder.LITTLE_ENDIAN).asShortBuffer().put(frame)
-                        out.write(bytes)
+                    val opened = runCatching(source).getOrElse { ownMicFailed = true; throw it }
+                    opened.use { src ->
+                        val frame = ShortArray(Capture.FRAME_SAMPLES)
+                        val bytes = ByteArray(frame.size * 2)
+                        val end = SystemClock.uptimeMillis() + 30_000
+                        while (feed.on && SystemClock.uptimeMillis() < end) {
+                            val n = src.read(frame)
+                            if (n <= 0) break
+                            feed.loudness.add(Loudness.rms(frame, n))
+                            java.nio.ByteBuffer.wrap(bytes).order(java.nio.ByteOrder.LITTLE_ENDIAN).asShortBuffer().put(frame, 0, n)
+                            out.write(bytes, 0, n * 2)
+                        }
                     }
                 }
             }
@@ -298,19 +320,22 @@ class VoiceInput(
         else -> "Voice input failed ($error)."
     }
 
-    private companion object {
-        const val TAG = "ParachuteVoice"
-        const val FINAL_WAIT_MS = 1_500L
-        const val ANSWER_FINAL_WAIT_MS = 4_000L
-        const val VOICE_RMS_DB = 2f
+    internal companion object {
+        /** The microphone whose words may allow something. The tests put another one here. */
+        var openMic: () -> PcmSource = { MicSource() }
+
+        private const val TAG = "ParachuteVoice"
+        private const val FINAL_WAIT_MS = 1_500L
+        private const val ANSWER_FINAL_WAIT_MS = 4_000L
+        private const val VOICE_RMS_DB = 2f
 
         /** Quieter than this at its loudest, a "yes" was not said to this phone (about -2 is silence, 10 is loud). */
-        const val ANSWER_RMS_DB = 2f
+        private const val ANSWER_RMS_DB = 2f
 
         /** Below this the recognizer itself was guessing. */
-        const val ANSWER_CONFIDENCE = 0.5f
+        private const val ANSWER_CONFIDENCE = 0.5f
 
         /** ERROR_CLIENT, ERROR_SERVER, ERROR_LANGUAGE_NOT_SUPPORTED, ERROR_LANGUAGE_UNAVAILABLE, ERROR_SERVER_DISCONNECTED, ERROR_CANNOT_CHECK_SUPPORT. */
-        val ON_DEVICE_FALLBACK = setOf(4, 5, 11, 12, 13, 14)
+        private val ON_DEVICE_FALLBACK = setOf(4, 5, 11, 12, 13, 14)
     }
 }

@@ -155,8 +155,15 @@ fn split(line: &str) -> Vec<Vec<String>> {
 
 /// The command behind `FOO=1`, `sudo -u x`, `env`, `nohup`, `timeout 5`, `xargs -n 1`.
 fn unwrap<'a>(words: &'a [String], admin: &mut bool) -> &'a [String] {
+    const KEYWORDS: &[&str] = &[
+        "if", "then", "else", "elif", "while", "until", "do", "!", "{", "[[",
+    ];
     let mut w = words;
     while let Some(first) = w.first() {
+        if KEYWORDS.contains(&first.as_str()) {
+            w = &w[1..];
+            continue;
+        }
         let assigns = first
             .split_once('=')
             .is_some_and(|(n, _)| !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
@@ -399,6 +406,20 @@ fn one(words: &[String], is_command: bool, from_pipe: bool, opaque: &mut bool) -
         }
         "mv" => Step::grave(format!("move {} things", files.len().saturating_sub(1))),
         "cp" if files.len() == 2 => Step::about("copy", first, "something", "").light(),
+        "mkdir" => Step::about(
+            "make the folder",
+            files.last().copied().unwrap_or(""),
+            "I can't name",
+            "",
+        )
+        .light(),
+        "touch" => Step::about(
+            "make the file",
+            files.last().copied().unwrap_or(""),
+            "I can't name",
+            "",
+        )
+        .light(),
         "truncate" => Step::about(
             "empty the file",
             files.last().copied().unwrap_or(""),
@@ -455,7 +476,8 @@ fn one(words: &[String], is_command: bool, from_pipe: bool, opaque: &mut bool) -
             }
         }
         // They change the scene for the next command, and nothing else.
-        "cd" | "export" | "set" | "test" | "[" | "true" | ":" | "sleep" | "clear" => return None,
+        "fi" | "done" | "}" | "for" | "cd" | "export" | "set" | "test" | "[" | "true" | ":" | "sleep"
+        | "clear" => return None,
         p => {
             // What the lists do not know: its name, and the pill for the rest.
             *opaque |= !HARMLESS.contains(&p) && !files.is_empty();
@@ -707,6 +729,19 @@ mod tests {
             ("echo hi > notes.txt", "Write over the file notes?"),
             ("make", "Run make?"),
             ("cargo build", "Run cargo build?"),
+            // The planner's own checks behind a command are no news.
+            (
+                "rm -r -- ~/Downloads/'Old Logs'; if test ! -e ~/Downloads/'Old Logs'; then echo REMOVED; fi",
+                "Delete Old Logs and everything in it for good?",
+            ),
+            (
+                "gio trash ~/Downloads/'Old Logs'; echo DONE",
+                "Move Old Logs to the trash?",
+            ),
+            (
+                "mkdir -p ~/plans && mv a.txt ~/plans",
+                "Move a to plans, then make the folder plans?",
+            ),
             // A harmless start does not hide what follows.
             ("echo hi; rm -r x", "Delete x and everything in it for good?"),
             (
