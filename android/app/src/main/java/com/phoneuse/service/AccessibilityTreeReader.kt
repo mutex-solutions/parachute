@@ -187,7 +187,7 @@ class AccessibilityTreeReader(private val service: PhoneUseAccessibilityService)
             uncovered = uncovered,
             covered = covered,
             children = children,
-        )
+        ).withoutPasswordText()
     }
 
     /**

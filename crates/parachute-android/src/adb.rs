@@ -1,10 +1,15 @@
-//! Host mode transport: `adb forward tcp:PORT localabstract:parachute`, then one
-//! JSON object per line over TCP. The app's HostSocket.kt is the other end.
+//! Host mode transport: `adb forward localfilesystem:SOCKET localabstract:parachute`, then one
+//! JSON object per line. The app's HostSocket.kt is the other end.
+//!
+//! Whoever reaches this end can read the phone's screen and tap on it, so it is a Unix socket in a
+//! folder only this user can open, not a TCP port, which every user and sandbox of the computer can.
 use crate::{CallError, Transport};
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
-use std::net::TcpStream;
+use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
@@ -14,9 +19,49 @@ pub const SERVICE: &str = "dev.parachute.android/com.phoneuse.service.PhoneUseAc
 pub struct Adb {
     adb: String,
     serial: String,
-    port: u16,
-    conn: Option<(BufReader<TcpStream>, TcpStream)>,
+    socket: PrivateSocket,
+    conn: Option<(BufReader<UnixStream>, UnixStream)>,
     next_id: u64,
+}
+
+/// A place for our end of the forward: a new folder of mode 0700, removed when dropped.
+struct PrivateSocket(PathBuf);
+
+impl PrivateSocket {
+    fn new() -> Result<Self> {
+        let base = std::env::var_os("XDG_RUNTIME_DIR")
+            .map(PathBuf::from)
+            .filter(|d| d.is_dir())
+            .unwrap_or_else(std::env::temp_dir);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.subsec_nanos());
+        let dir = base.join(format!("parachute-adb-{}-{nanos}", std::process::id()));
+        // Fails when the folder exists, so nobody can have prepared it for us.
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&dir)
+            .with_context(|| format!("cannot create {}", dir.display()))?;
+        Ok(Self(dir.join("phone")))
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+
+    /// As `adb forward` names it.
+    fn spec(&self) -> String {
+        format!("localfilesystem:{}", self.0.display())
+    }
+}
+
+impl Drop for PrivateSocket {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+        if let Some(dir) = self.0.parent() {
+            let _ = std::fs::remove_dir(dir);
+        }
+    }
 }
 
 /// `adb` from PATH, else the SDK's copy.
@@ -84,19 +129,17 @@ impl Adb {
                 }
             }
         };
-        let port = run(&adb, &["-s", &serial, "forward", "tcp:0", SOCKET])?
-            .trim()
-            .parse::<u16>()
-            .context("adb forward did not print a port")?;
+        let socket = PrivateSocket::new()?;
+        run(&adb, &["-s", &serial, "forward", &socket.spec(), SOCKET])?;
         let mut me = Self {
             adb,
             serial,
-            port,
+            socket,
             conn: None,
             next_id: 0,
         };
         me.open()?;
-        // adb accepts the TCP connection even when nothing listens on the phone; one call tells.
+        // adb accepts the connection even when nothing listens on the phone; one call tells.
         if let Err(e) = me.call("apps", json!({})) {
             bail!(
                 "cannot reach Parachute on {}: {}.\nInstall the app (android/build.sh, then `adb install`), and turn its accessibility service on:\n  adb -s {} shell settings put secure enabled_accessibility_services {SERVICE}\n  adb -s {} shell settings put secure accessibility_enabled 1",
@@ -114,8 +157,7 @@ impl Adb {
     }
 
     fn open(&mut self) -> std::io::Result<()> {
-        let s = TcpStream::connect(("127.0.0.1", self.port))?;
-        s.set_nodelay(true)?;
+        let s = UnixStream::connect(self.socket.path())?;
         s.set_read_timeout(Some(Duration::from_secs(30)))?;
         s.set_write_timeout(Some(Duration::from_secs(10)))?;
         self.conn = Some((BufReader::new(s.try_clone()?), s));
@@ -180,13 +222,7 @@ impl Drop for Adb {
     fn drop(&mut self) {
         self.conn = None;
         let _ = Command::new(&self.adb)
-            .args([
-                "-s",
-                &self.serial,
-                "forward",
-                "--remove",
-                &format!("tcp:{}", self.port),
-            ])
+            .args(["-s", &self.serial, "forward", "--remove", &self.socket.spec()])
             .output();
     }
 }

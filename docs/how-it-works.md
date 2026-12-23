@@ -687,7 +687,7 @@ Other numbers from the same report:
 
 | Place | What |
 |---|---|
-| The log (stderr; logcat tag `Parachute` on Android) | Per segment: `segment 1: <note> (2098 ms model, first text at 1531 ms)`, the effects, `(3 steps ran while the reply streamed, 2097 ms)`, `-> ok: … (2104 ms)`. Per check: `check (chain): Confirmed, jev: jev p(done)=1.00 (253 ms)`. |
+| The log (stderr; logcat tag `Parachute` in Android debug builds; release builds log only events and times) | Per segment: `segment 1: <note> (2098 ms model, first text at 1531 ms)`, the effects, `(3 steps ran while the reply streamed, 2097 ms)`, `-> ok: … (2104 ms)`. Per check: `check (chain): Confirmed, jev: jev p(done)=1.00 (253 ms)`. |
 | `parachute run --json` | The `Outcome`: `ms`, `model_calls`, `model_calls_ms`, `model_first_text_ms`, token counts, `turns` (note, result, `model_ms`, `run_ms`, actions), and `timing`. |
 | `timing` | `observe_ms`, `model_ms`, `run_ms`, `check_ms`, `first_action_ms` (start of the run to the first effect; 0 if none) and `harness_ms` (the total minus model and checker time). |
 | `$XDG_STATE_HOME/parachute/runs.jsonl` (`~/.local/state/parachute/runs.jsonl`) | One line per task on Linux, readable only by you: `{"task": ..., "outcome": ...}` (`log_outcome` in `crates/parachute/src/main.rs`). |
@@ -754,7 +754,7 @@ The Android platform is one Rust type, `AndroidPlatform<T: Transport>` (`lib.rs`
 |---|---|---|
 | Where the core runs | On your computer | In the app, on the phone |
 | Command | `parachute --platform android run "…"` | The app's Run or Speak button |
-| Transport | `Adb` (`adb.rs`): `adb forward` to the local socket `parachute`; one JSON object per line | `Jni` (`jni_shell.rs`): calls the Kotlin method `host.call(method, argsJson)` |
+| Transport | `Adb` (`adb.rs`): `adb forward` from a socket only your user can open to the phone's local socket `parachute`; one JSON object per line | `Jni` (`jni_shell.rs`): calls the Kotlin method `host.call(method, argsJson)` |
 | Phone side | `HostSocket.kt`; accepts only the adb shell user and the app itself | `AndroidHost.kt`, directly |
 | Model calls | From the computer | From the phone |
 | Approvals | Terminal, or `--yes` | On-screen card |

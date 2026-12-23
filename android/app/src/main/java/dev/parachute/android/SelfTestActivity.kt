@@ -182,8 +182,8 @@ class SelfTestActivity : Activity() {
                 if (stopping || left) break
                 val c = checks[i]
                 main.post { mark(i, Mark.RUNNING, null); progress.setProgress(n, true); summary.working((if (which.size > 1) "Check ${n + 1} of ${which.size} · " else "") + c.title) }
-                val (m, detail) = try { c.run() } catch (e: Throwable) { android.util.Log.w("ParachuteSelfTest", "${c.title} threw", e); Mark.FAIL to "This check broke off." }
-                android.util.Log.i("ParachuteSelfTest", "${c.title}: $m: $detail")
+                val (m, detail) = try { c.run() } catch (e: Throwable) { Diag.log("ParachuteSelfTest", "${c.title} threw ${e.javaClass.simpleName}", "${c.title} threw ${e.stackTraceToString()}"); Mark.FAIL to "This check broke off." }
+                Diag.log("ParachuteSelfTest", "${c.title}: $m", "${c.title}: $m: $detail") // $detail may hold what was heard.
                 results[i] = m
                 main.post { mark(i, m, detail) }
             }
@@ -205,7 +205,7 @@ class SelfTestActivity : Activity() {
             warned > 0 -> summary.warn((if (warned == 1) "1 check needs" else "$warned checks need") + " you. The other ${results.size - warned} passed.")
             else -> summary.ok("Everything works")
         }
-        android.util.Log.i("ParachuteSelfTest", "result: ${checks.indices.joinToString(",") { "${results[it]}" }}")
+        Diag.log("ParachuteSelfTest", "result: ${checks.indices.joinToString(",") { "${results[it]}" }}")
         // The control check went Home: come back to show the result.
         startActivity(intent.addFlags(android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT).putExtra("run", false))
     }
@@ -256,7 +256,7 @@ class SelfTestActivity : Activity() {
         if (!started.await(8, TimeUnit.SECONDS)) return Mark.FAIL to "This phone has no voice. Install “Speech Services by Google”."
         Thread.sleep(1_800)
         return Mark.PASS to "Played “Parachute self-test”"
-            .also { android.util.Log.i("ParachuteSelfTest", "speech started after ${at - asked} ms") }
+            .also { Diag.log("ParachuteSelfTest", "speech started after ${at - asked} ms") }
     }
 
     /** The phone's own recognizer: passes when it returns words. */
@@ -294,7 +294,7 @@ class SelfTestActivity : Activity() {
         val reply = JSONObject(Core.nativeRun(AndroidHost.shared, JSONObject().put("op", "tree").put("limit", 300).toString()))
         if (!reply.optBoolean("ok")) return Mark.FAIL to "Could not read this page.".also { why(reply) }
         val lines = reply.optString("view").lines().count { it.isNotBlank() }
-        return if (lines > 1) Mark.PASS to "Works".also { android.util.Log.i("ParachuteSelfTest", "$lines lines in ${SystemClock.uptimeMillis() - t0} ms") }
+        return if (lines > 1) Mark.PASS to "Works".also { Diag.log("ParachuteSelfTest", "$lines lines in ${SystemClock.uptimeMillis() - t0} ms") }
         else Mark.WARN to "The page came back empty."
     }
 
@@ -313,12 +313,14 @@ class SelfTestActivity : Activity() {
         val t1 = SystemClock.uptimeMillis()
         val home = PillDemo.doProgram(PillDemo.GO_HOME)
         if (!home.optBoolean("ok")) return Mark.FAIL to "Settings opened, but did not close in time.".also { why(home) }
-        return Mark.PASS to "Works".also { android.util.Log.i("ParachuteSelfTest", "opened Settings in ${t1 - t0} ms, went Home in ${SystemClock.uptimeMillis() - t1} ms") }
+        return Mark.PASS to "Works".also { Diag.log("ParachuteSelfTest", "opened Settings in ${t1 - t0} ms, went Home in ${SystemClock.uptimeMillis() - t1} ms") }
     }
 
     /** The engine's own reason, for the log only: it is JSON, not a sentence. */
     private fun why(reply: JSONObject) {
-        android.util.Log.w("ParachuteSelfTest", (reply.optJSONObject("failure")?.toString() ?: reply.optString("error", "unknown")).take(400))
+        val failure = reply.optJSONObject("failure")
+        // The failure tells what was on the screen; only its reason (a code) goes into a release's log.
+        Diag.log("ParachuteSelfTest", "failed: ${failure?.optString("reason") ?: "error"}", (failure?.toString() ?: reply.optString("error", "unknown")).take(400))
     }
 
     private companion object {

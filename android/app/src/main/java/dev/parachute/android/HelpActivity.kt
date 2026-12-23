@@ -40,6 +40,7 @@ class HelpActivity : Activity() {
             addView(Kit.navRow(context, R.drawable.ic_l_pulse, "Run the self-test", "Checks this phone, without AI") { startActivity(Intent(context, SelfTestActivity::class.java)) })
             addView(Kit.navRow(context, R.drawable.ic_l_docs, "Read the docs", "github.com/mutex-solutions/parachute") { browse(DOCS) })
             addView(Kit.navRow(context, R.drawable.ic_l_code, "Report a problem", "Opens the project’s issue page") { browse(ISSUES) })
+            addView(Kit.navRow(context, R.drawable.ic_l_info, "Open-source licences", "The code in this app and who wrote it") { startActivity(Intent(context, LicensesActivity::class.java)) })
         }, Kit.lp(top = dp(this, 8)))
         Kit.enter(root)
     }

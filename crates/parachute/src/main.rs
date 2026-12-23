@@ -2,6 +2,7 @@ use anyhow::Result;
 use clap::{Parser, Subcommand};
 use parachute_core::{Backend, view};
 use parachute_linux::LinuxBackend;
+use std::process::ExitCode;
 use std::time::Instant;
 
 mod demo;
@@ -222,13 +223,17 @@ enum Cmd {
     },
 }
 
-fn main() -> Result<()> {
+/// What a command returns when it ran but its task or program failed. It goes back through `main`
+/// instead of `process::exit`, which would skip clean-up on the way (the forward to a phone).
+const FAILED: u8 = 1;
+
+fn main() -> Result<ExitCode> {
     // The settings files (the older env file too) become environment variables first:
     // everything below reads those.
     shell::apply_config_env();
     let cli = Cli::parse();
     let cli = match cli.cmd {
-        Cmd::Shell(cmd) => return shell::run(cmd),
+        Cmd::Shell(cmd) => return shell::run(cmd).map(|()| ExitCode::SUCCESS),
         _ => cli,
     };
     match &cli.cmd {
@@ -237,7 +242,7 @@ fn main() -> Result<()> {
             open,
             assistant,
             shots,
-        } => return ui::overlay(*demo, *open, *assistant, shots.clone()),
+        } => return ui::overlay(*demo, *open, *assistant, shots.clone()).map(|()| ExitCode::SUCCESS),
         Cmd::Assistant { action } => std::process::exit(ui::assistant(action)?),
         Cmd::Stop { key } => std::process::exit(ui::stop(*key)),
         Cmd::Doctor { .. } | Cmd::Demo { .. } if cli.platform == Target::Android => {
@@ -248,7 +253,7 @@ fn main() -> Result<()> {
         _ => {}
     }
     if let Cmd::Mcp { yes } = cli.cmd {
-        return mcp::serve(cli.platform, cli.serial, yes);
+        return mcp::serve(cli.platform, cli.serial, yes).map(|()| ExitCode::SUCCESS);
     }
     if let Cmd::Listen {
         once,
@@ -350,7 +355,7 @@ fn main() -> Result<()> {
                     );
                     eprintln!("--- window now ---");
                     eprint!("{}", view::render(session.backend().snapshot(), 120));
-                    std::process::exit(1);
+                    return Ok(ExitCode::from(FAILED));
                 }
             }
         }
@@ -385,7 +390,7 @@ fn main() -> Result<()> {
             );
             mark.finish(result.as_ref().ok());
             if !result?.ok {
-                std::process::exit(1);
+                return Ok(ExitCode::from(FAILED));
             }
         }
         Cmd::Terminal => parachute_linux::terminal::show()?,
@@ -401,9 +406,10 @@ fn main() -> Result<()> {
             unreachable!("handled above")
         }
     }
-    Ok(())
+    Ok(ExitCode::SUCCESS)
 }
 
+/// Runs one task and prints its outcome. The caller turns a failed one into the exit code.
 #[allow(clippy::too_many_arguments)]
 fn run_task<P: parachute_core::agent::Platform>(
     platform: &mut P,
@@ -631,7 +637,7 @@ pub(crate) fn run_agent<P: parachute_core::agent::Platform + ?Sized>(
 }
 
 /// The same commands against an Android phone (host mode: the core runs here, the phone is reached over ADB).
-fn android(cmd: Cmd, serial: Option<&str>) -> Result<()> {
+fn android(cmd: Cmd, serial: Option<&str>) -> Result<ExitCode> {
     use parachute_android::{AndroidPlatform, adb::Adb};
     let t = Instant::now();
     let adb = Adb::connect(serial)?;
@@ -691,7 +697,7 @@ fn android(cmd: Cmd, serial: Option<&str>) -> Result<()> {
                     );
                     eprintln!("--- screen now ---");
                     eprint!("{}", view::render(session.backend().snapshot(), 120));
-                    std::process::exit(1);
+                    return Ok(ExitCode::from(FAILED));
                 }
             }
         }
@@ -721,7 +727,7 @@ fn android(cmd: Cmd, serial: Option<&str>) -> Result<()> {
                 plan,
             )?;
             if !out.ok {
-                std::process::exit(1);
+                return Ok(ExitCode::from(FAILED));
             }
         }
         Cmd::Windows => print!("{}", mcp::android_apps(&b)),
@@ -737,7 +743,7 @@ fn android(cmd: Cmd, serial: Option<&str>) -> Result<()> {
             unreachable!("handled in main")
         }
     }
-    Ok(())
+    Ok(ExitCode::SUCCESS)
 }
 
 pub(crate) struct TtyApprover;
