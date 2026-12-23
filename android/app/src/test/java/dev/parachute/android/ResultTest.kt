@@ -33,7 +33,8 @@ class ResultTest : AppTest() {
     @Test fun anOldResultDoesNotListenUnderANewProblem() {
         val s = session(); working(s, "first")
         finishTask()
-        offline(); type(s, "second"); idle(2_000)
+        // No key: trying again does not help, so nothing is offered. (Offline it is: VoiceAnswerTest.)
+        settings { it.copy(key = "") }; type(s, "second"); idle(2_000)
         assertFalse(mic(s))
         assertTrue("${UiBus.current}", UiBus.current is UiState.Error)
     }

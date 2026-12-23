@@ -1,0 +1,223 @@
+package dev.parachute.android
+
+import dev.parachute.android.assist.AssistantService
+import dev.parachute.android.assist.StepAsk
+import dev.parachute.android.ui.UiAction
+import dev.parachute.android.ui.UiBus
+import dev.parachute.android.ui.UiState
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.robolectric.shadows.ShadowSpeechRecognizer
+import java.util.concurrent.CopyOnWriteArrayList
+
+/** Nothing needs a finger: risky steps, "stop", trying again and closing, all by voice, and the rules for a yes. */
+class VoiceAnswerTest : AppTest() {
+    private val allowed = CopyOnWriteArrayList<Boolean>()
+
+    /** A task that waits for the answer to its risky step, with the microphone open for it. */
+    private fun asking(): AssistantService {
+        riskyStep(allowed)
+        val s = session(); type(s, "delete the timer")
+        until("the step is asked") { idle(20); UiBus.current is UiState.Approval && StepAsk.current != null && mic(s) && field<Any?>(s, "micFor") === StepAsk.current }
+        return s
+    }
+
+    private fun result(): String { until("the task ends") { !TaskRunner.running }; idle(); return (UiBus.current as UiState.Done).result }
+
+    @Test fun aSpokenYesAllowsTheStep() {
+        asking(); say("yes")
+        until("answered") { allowed.isNotEmpty() }
+        assertEquals(listOf(true), allowed)
+    }
+
+    @Test fun aSpokenNoIsANo() {
+        asking(); say("no")
+        until("answered") { allowed.isNotEmpty() }
+        assertEquals(listOf(false), allowed)
+        assertTrue(result().startsWith("Not done. You said no"))
+    }
+
+    /** The refusal ends the task at once: the microphone that opens again must not take its reason off the pill. */
+    @Test fun theReasonStaysOnThePillWhileItListensAgain() {
+        val s = asking(); say("no")
+        until("the task ends") { !TaskRunner.running }
+        idle(1_000)
+        assertTrue(mic(s))
+        assertTrue("${UiBus.current}", UiBus.current is UiState.Done)
+    }
+
+    @Test fun silenceIsNoAnswerAndNotANo() {
+        asking()
+        until("the time is up") { idle(1_000); allowed.isNotEmpty() }
+        assertEquals(listOf(false), allowed)
+        assertTrue(result().startsWith("Not done. No answer"))
+    }
+
+    @Test fun anUnclearAnswerIsAskedOnceMoreAndThenRefused() {
+        val s = asking(); say("the weather is nice")
+        until("it asks again") { idle(20); mic(s) }
+        assertTrue(allowed.isEmpty())
+        say("the weather is nice")
+        until("answered") { allowed.isNotEmpty() }
+        assertEquals(listOf(false), allowed)
+        assertTrue(result().startsWith("Not done. No answer"))
+    }
+
+    @Test fun aYesToTheSecondQuestionCounts() {
+        val s = asking(); say("the weather is nice")
+        until("it asks again") { idle(20); mic(s) }
+        say("yes")
+        until("answered") { allowed.isNotEmpty() }
+        assertEquals(listOf(true), allowed)
+    }
+
+    @Test fun theMicrophoneOpensOnlyWhenTheQuestionHasBeenSpoken() {
+        settings { it.copy(voiceOut = "phone") }
+        riskyStep(allowed)
+        val s = session(); type(s, "delete the timer")
+        until("the question is spoken") { Speaker.speaking == ASKED }
+        idle(2_000)
+        // The phone's voice of the tests ends a line at once or never: hold it here.
+        setField(Speaker, "speaking", ASKED)
+        voice(s).cancel(); s.listenForAnswer(); idle(1_000)
+        assertFalse("it would hear itself", mic(s))
+        Speaker.stop(); idle(100)
+        assertFalse("the room still rings", mic(s))
+        idle(500)
+        assertTrue(mic(s))
+        say("yes")
+        until("answered") { allowed.isNotEmpty() }
+        assertEquals(listOf(true), allowed)
+    }
+
+    @Test fun aYesSaidBeforeTheQuestionIsNoAnswer() {
+        val ask = java.util.concurrent.CountDownLatch(1)
+        riskyStep(allowed)
+        val risky = script
+        script = { host -> ask.await(20, java.util.concurrent.TimeUnit.SECONDS); risky(host) }
+        val s = session(); type(s, "delete the timer")
+        until("it listens during the task") { idle(100); mic(s) }
+        val early = recognizer()
+        ask.countDown()
+        until("the step is asked") { UiBus.current is UiState.Approval && StepAsk.current != null }
+        early.triggerOnResults(words("yes")); idle(); Thread.sleep(300)
+        assertTrue("a yes to something else", allowed.isEmpty())
+    }
+
+    @Test fun stopOutranksAYes() {
+        asking()
+        val hearing = recognizer()
+        TaskRunner.stop()
+        hearing.triggerOnResults(words("yes")); idle()
+        until("answered") { allowed.isNotEmpty() }
+        assertEquals(listOf(false), allowed)
+    }
+
+    @Test fun closingOutranksAYes() {
+        asking()
+        val hearing = recognizer()
+        UiBus.act(UiAction.Dismiss); idle()
+        hearing.triggerOnResults(words("yes")); idle()
+        until("answered") { allowed.isNotEmpty() }
+        assertEquals(listOf(false), allowed)
+    }
+
+    @Test fun aTapStillAnswers() {
+        asking()
+        UiBus.act(UiAction.Answer((UiBus.current as UiState.Approval).id, true))
+        until("answered") { allowed.isNotEmpty() }
+        assertEquals(listOf(true), allowed)
+    }
+
+    @Test fun stopIsHeardWhileItWorksAndNothingElseIs() {
+        val s = session(); working(s, "first")
+        until("it listens") { idle(100); mic(s) }
+        val first = ShadowSpeechRecognizer.getLatestSpeechRecognizer()
+        say("open the calculator")
+        assertTrue(Core.cancelled.isEmpty())
+        until("it listens again") { idle(100); mic(s) }
+        assertNotSame(first, ShadowSpeechRecognizer.getLatestSpeechRecognizer())
+        assertTrue("${UiBus.current}", UiBus.current is UiState.Working)
+        say("wait, stop")
+        assertEquals(1, Core.cancelled.size)
+        assertEquals(listOf("first"), started)
+    }
+
+    @Test fun withStayOpenOffTheMicrophoneStaysClosedDuringATask() {
+        settings { it.copy(keepListening = false) }
+        val s = session(); working(s, "first"); idle(2_000)
+        assertFalse(mic(s))
+    }
+
+    /** The task fails with an offer, and the session listens for the answer. */
+    private fun offered(kind: String, question: String): AssistantService {
+        script = {
+            JSONObject().put("ok", true).put("user_text", "I got stuck.").put("spoken_text", "I got stuck.")
+                .put("offer", JSONObject().put("kind", kind).put("question", question))
+                .put("outcome", JSONObject().put("ok", false).put("end", "failed").put("summary", "three failed segments"))
+        }
+        val s = session(); type(s, "first")
+        until("it failed") { !TaskRunner.running && started.size == 1 }
+        until("it listens") { idle(100); mic(s) }
+        return s
+    }
+
+    @Test fun yesTriesAgain() {
+        offered("try_again", "Want me to try again?"); say("yes")
+        until("it runs again") { started.size == 2 }
+        assertEquals(listOf("first", "first"), started)
+    }
+
+    @Test fun noThanksKeepsTheSessionOpen() {
+        val s = offered("try_again", "Want me to try again?"); say("no")
+        until("it listens") { idle(100); mic(s) }
+        assertTrue(AssistantService.isOpen)
+        assertEquals(1, started.size)
+        say("yes"); idle(500) // The offer is gone: this is no answer to it.
+        assertFalse(started.drop(1).contains("first"))
+    }
+
+    @Test fun didThatWorkNoOffersAnotherTry() {
+        val s = offered("did_it_work", "Did that work?"); say("no")
+        until("it listens") { idle(100); mic(s) }
+        say("yes")
+        until("it runs again") { started.size == 2 }
+        assertEquals("first", started[1])
+    }
+
+    @Test fun aRequestThatCouldNotStartOfflineIsOfferedAgain() {
+        val s = session(); offline(); type(s, "first")
+        until("it listens") { idle(100); mic(s) }
+        assertTrue("${UiBus.current}", UiBus.current is UiState.Error)
+        online(); say("yes")
+        until("it runs") { started.size == 1 }
+        assertEquals(listOf("first"), started)
+    }
+
+    @Test fun anotherRequestAfterAnOfferIsARequest() {
+        offered("try_again", "Want me to try again?"); say("open the calculator")
+        until("it runs") { started.size == 2 }
+        assertEquals("open the calculator", started[1])
+    }
+
+    @Test fun whatItAskedForGoesBackWithTheTask() {
+        offered("tell", ""); say("Anna Schmidt")
+        until("it runs") { started.size == 2 }
+        assertEquals("first\nTHE USER ANSWERED: Anna Schmidt", started[1])
+        until("it ends") { !TaskRunner.running }
+    }
+
+    @Test fun thatsAllAndStopCloseTheSession() {
+        for (word in listOf("that's all", "stop")) {
+            val s = session(); send(s, AssistantService.ACTION_OPEN)
+            say(word); idle(200)
+            assertFalse(word, AssistantService.isOpen)
+            assertTrue(started.isEmpty())
+            s.onDestroy()
+        }
+    }
+}

@@ -35,6 +35,9 @@ object PlanCheck {
     /** True while a plan is on the pill, waiting for its answer. */
     val pending: Boolean get() = synchronized(lock) { latch != null }
 
+    /** The plan that waits, as a token to tell it from another one; null when none does. */
+    internal val current: Any? get() = synchronized(lock) { latch }
+
     /** Shows [summary] and blocks the calling (worker) thread until the answer; no answer in half a minute is no. */
     fun askBlocking(summary: String, say: (() -> Unit)? = null): JSONObject {
         val mine = CountDownLatch(1)
@@ -55,7 +58,7 @@ object PlanCheck {
             answer
         }
         // The microphone was open for this answer only.
-        AssistantService.live?.planAnswered()
+        AssistantService.live?.answered()
         // The card goes the moment it is answered, before anything is done: after a yes the pill is back to
         // "Thinking…" with its Stop; a spoken answer shows as heard while the core reads it.
         if (UiBus.current is UiState.Plan) {
