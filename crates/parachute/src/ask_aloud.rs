@@ -378,7 +378,11 @@ mod tests {
 
     /// Says a word in real time, as a microphone hears it: when it began counts.
     fn speak(mic: &Paced, amp: i16) -> bool {
-        word(amp).chunks(320).all(|c| {
+        in_real_time(mic, &word(amp))
+    }
+
+    fn in_real_time(mic: &Paced, sound: &[i16]) -> bool {
+        sound.chunks(320).all(|c| {
             std::thread::sleep(Duration::from_millis(20));
             mic.send(c)
         })
@@ -484,8 +488,8 @@ mod tests {
                     && let Some(amp) = answers.get(next.replace(next.get() + 1))
                 {
                     assert!(speak(mic, *amp));
-                    // An unfinished sentence is waited for longer, and a microphone never pauses.
-                    mic.play(&sound(1500, 0));
+                    // An unfinished sentence ends only after 1600 ms, and a microphone never pauses.
+                    in_real_time(mic, &sound(900, 0));
                 }
             },
             ..Scene::default()
