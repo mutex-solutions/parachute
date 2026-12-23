@@ -552,7 +552,7 @@ mod tests {
         );
     }
 
-    /// prepub-voice-safety C1, prepub-astra C2: these deleted a folder.
+    /// these deleted a folder.
     #[test]
     fn small_talk_and_a_cut_off_sentence_allow_nothing() {
         for words in ["Fine, thank you.", "Yes, the", "Right, thanks."] {

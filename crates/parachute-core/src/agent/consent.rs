@@ -344,7 +344,7 @@ mod tests {
         }
     }
 
-    /// Everything the two pre-release reviews got through (prepub-voice-safety C1, prepub-astra C2).
+    /// Everything the two pre-release reviews got through.
     #[test]
     fn small_talk_and_cut_off_sentences_are_no_yes() {
         for u in [

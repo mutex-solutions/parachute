@@ -753,7 +753,7 @@ mod tests {
         assert_eq!(says("wait, stop")["answer"], "no");
         assert_eq!(says("Delete 1m Timer?")["answer"], "unclear");
         assert_eq!(says("")["answer"], "unclear");
-        // prepub-voice-safety C1, prepub-astra C2.
+        // Found before the public release.
         for weak in [
             "Fine, thank you.",
             "Yeah, the",
@@ -860,7 +860,7 @@ mod tests {
 
     #[test]
     fn settings_need_a_key_and_a_model_and_refuse_public_cleartext() {
-        let ok = json!({"api": "anthropic", "base_url": "http://10.100.10.12:8317", "key": "k", "model": "m", "check_model": " "});
+        let ok = json!({"api": "anthropic", "base_url": "http://192.0.2.10:8317", "key": "k", "model": "m", "check_model": " "});
         let s = Settings::parse(&ok).unwrap();
         assert_eq!((s.api, s.check_model, s.jev_key), (Api::Anthropic, None, None));
         assert_eq!(
@@ -888,7 +888,7 @@ mod tests {
     #[test]
     fn cleartext_is_for_private_hosts_only() {
         for url in [
-            "http://10.100.10.12:8317",
+            "http://192.0.2.10:8317",
             "http://192.168.1.5/v1",
             "http://172.20.0.1",
             "http://100.101.102.103:8080",

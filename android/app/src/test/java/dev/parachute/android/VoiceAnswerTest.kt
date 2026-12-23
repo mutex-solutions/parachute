@@ -37,7 +37,7 @@ class VoiceAnswerTest : AppTest() {
         assertEquals(listOf(true), allowed)
     }
 
-    /** prepub-astra C1: "yes" as a partial, then an error, allowed the step. */
+    /** "yes" as a partial, then an error, allowed the step. */
     @Test fun aPartialYesBeforeAnErrorIsNoYes() {
         val s = asking()
         spoken(); recognizer().triggerOnPartialResults(words("yes"))
@@ -49,7 +49,7 @@ class VoiceAnswerTest : AppTest() {
         assertEquals(listOf(true), allowed)
     }
 
-    /** prepub-astra C1: the "no" came after the wait for a final text, and the partial "yes" had allowed the step. */
+    /** the "no" came after the wait for a final text, and the partial "yes" had allowed the step. */
     @Test fun aPartialYesDoesNotOutrunTheFinalNo() {
         asking()
         val hearing = recognizer()
@@ -86,7 +86,7 @@ class VoiceAnswerTest : AppTest() {
     }
 
     /**
-     * prepub-voice-safety M2: a yes 30 to 50 dB down, as from another room, allowed the step. The recognizer
+     * a yes 30 to 50 dB down, as from another room, allowed the step. The recognizer
      * reported it as loud and sure, as the real one does: only our own look at the raw audio can tell.
      */
     @Test fun aFaintYesIsNoYes() {
