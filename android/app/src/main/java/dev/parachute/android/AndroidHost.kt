@@ -213,6 +213,43 @@ class AndroidHost : Host {
         Subject(words.firstOrNull().orEmpty(), words.drop(1).joinToString(" · "), t.uncovered ?: t.bounds, app)
     }.getOrNull()
 
+    /** A message about to be sent: its literal [text], and [to], the name of the open chat ("" when not certain). */
+    data class Draft(val text: String, val to: String)
+
+    /**
+     * The message about to be sent: the text of the field with the input focus, or in a chat app the only field there
+     * is (text can be set without a focus). Read from the screen now, not from the last read, which may be older than
+     * the typing. The name is given only where it is certain: in a known chat app, with no second
+     * field to type in (such as a list of recipients), when one single text stands in the bar at the top.
+     */
+    fun draft(): Draft? = runCatching {
+        val service = PhoneUseAccessibilityService.instance ?: return null
+        fun words(f: AccessibilityNodeInfo?): String? = f
+            ?.takeIf { it.packageName?.toString() != AccessibilityTreeReader.OWN_PACKAGE && !it.isPassword && !it.isShowingHintText }
+            ?.text?.toString()?.trim()?.ifEmpty { null }
+        val focused = words(service.findFocus(AccessibilityNodeInfo.FOCUS_INPUT))
+        val root = service.rootInActiveWindow?.takeIf { r -> r.packageName?.toString().orEmpty().let { pkg -> CHATS.any { c -> pkg == c || pkg.startsWith("$c.") } } }
+            ?: return focused?.let { Draft(it, "") }
+        val barBottom = service.resources.displayMetrics.heightPixels * 13 / 100
+        val names = LinkedHashSet<String>()
+        val fields = ArrayList<AccessibilityNodeInfo>()
+        val r = android.graphics.Rect()
+        val queue = ArrayDeque(listOf(root))
+        var seen = 0
+        while (queue.isNotEmpty() && seen++ < 600) {
+            val n = queue.removeFirst()
+            if (n.isEditable && n.isVisibleToUser) fields.add(n)
+            n.getBoundsInScreen(r)
+            val label = n.text?.toString()?.trim().orEmpty()
+            if (n.isVisibleToUser && !n.isEditable && r.centerY() < barBottom && label.length in 1..40 && label.any { it.isLetterOrDigit() } &&
+                n.className?.endsWith("Button") != true
+            ) names.add(label)
+            for (i in 0 until n.childCount) n.getChild(i)?.let { queue.add(it) }
+        }
+        val only = fields.singleOrNull()?.takeIf { queue.isEmpty() }
+        (focused ?: words(only))?.let { Draft(it, if (only != null) names.singleOrNull().orEmpty() else "") }
+    }.getOrNull()
+
     /** Tells the overlay where the agent is about to act, for the tap mark. */
     private fun actingAt(node: UiNode) {
         val b = node.uncovered ?: node.bounds
@@ -279,6 +316,12 @@ class AndroidHost : Host {
     }
 
     companion object {
+        /** Chat apps whose open conversation is named in the bar at the top. */
+        private val CHATS = listOf(
+            "com.google.android.apps.messaging", "com.android.messaging", "org.telegram", "com.whatsapp",
+            "org.thoughtcrime.securesms", "com.facebook.orca",
+        )
+
         private const val MAX_TEXT = 400
 
         /** The most text an accessibility node carries (TextUtils.PARCEL_SAFE_TEXT_LENGTH). */

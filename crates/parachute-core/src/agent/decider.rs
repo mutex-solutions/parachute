@@ -67,6 +67,10 @@ impl Decider for ModelDecider<'_> {
         let r = self.model.complete(super::prompt::VERIFY_SYSTEM, &[msg])?;
         let v = super::model::extract_json(&r.text).unwrap_or_default();
         let verdict = match v["verdict"].as_str() {
+            // A `why` that is no text: not the answer that was asked for.
+            _ if !matches!(v["why"], serde_json::Value::Null | serde_json::Value::String(_)) => {
+                Verdict::Uncertain
+            }
             Some("confirmed") => Verdict::Confirmed,
             Some("contradicted") => Verdict::Contradicted,
             _ => Verdict::Uncertain,
@@ -75,7 +79,7 @@ impl Decider for ModelDecider<'_> {
             verdict,
             why: v["why"].as_str().unwrap_or("").to_string(),
             ms: r.ms,
-            tokens: r.input_tokens + r.output_tokens,
+            tokens: r.input_tokens.saturating_add(r.output_tokens),
         })
     }
 }
@@ -166,20 +170,26 @@ fn jev_is_done(key: &str, model: &str, task: &str, view: &str) -> Result<Decisio
         })?
         .into_json()?;
     let p = resp["answers"]["done"]["noul"].as_f64().unwrap_or(0.5);
+    let verdict = jev_verdict(p)?;
     let tokens = resp["usage"]["input_tokens"].as_u64().unwrap_or(0)
         + resp["usage"]["output_tokens"].as_u64().unwrap_or(0);
-    let verdict = if p >= 0.8 {
-        Verdict::Confirmed
-    } else if p <= 0.2 {
-        Verdict::Contradicted
-    } else {
-        Verdict::Uncertain
-    };
     Ok(Decision {
         verdict,
         why: format!("jev p(done)={p:.2}"),
         ms: start.elapsed().as_millis() as u64,
         tokens,
+    })
+}
+
+/// The verdict for a probability of "done"; an error for a number that is none.
+fn jev_verdict(p: f64) -> Result<Verdict> {
+    anyhow::ensure!((0.0..=1.0).contains(&p), "Jev sent {p}, not a probability");
+    Ok(if p >= 0.8 {
+        Verdict::Confirmed
+    } else if p <= 0.2 {
+        Verdict::Contradicted
+    } else {
+        Verdict::Uncertain
     })
 }
 
@@ -247,6 +257,20 @@ impl Decider for Chain<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_number_that_is_no_probability_is_no_verdict() {
+        for p in [1.2, -0.4, f64::NAN, f64::INFINITY] {
+            assert!(jev_verdict(p).is_err(), "{p}");
+        }
+        for (p, v) in [
+            (0.8, Verdict::Confirmed),
+            (0.2, Verdict::Contradicted),
+            (0.5, Verdict::Uncertain),
+        ] {
+            assert_eq!(jev_verdict(p).unwrap(), v);
+        }
+    }
 
     #[test]
     fn the_switch_beats_the_key() {

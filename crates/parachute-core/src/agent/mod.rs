@@ -24,7 +24,7 @@ use serde::Serialize;
 use std::cell::RefCell;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant, SystemTime};
 
 /// What each platform plugs in on top of the runtime's `Backend`.
 pub trait Platform: Backend {
@@ -46,6 +46,12 @@ pub trait Platform: Backend {
     fn can_open(&mut self, _name: &str) -> bool {
         false
     }
+    /// True when the file at `path` (as a `file` predicate names it) was created, written or moved
+    /// there at or after `since`. The default cannot tell, and says no.
+    fn changed_since(&mut self, _path: &str, _since: SystemTime) -> bool {
+        false
+    }
+
     /// The user's Stop for the run that starts: a platform whose single effects take long (a long
     /// text typed key by key) checks it on the way. The default leaves it to the step boundaries.
     fn set_cancel(&mut self, _cancel: Option<Arc<AtomicBool>>) {}
@@ -59,6 +65,7 @@ pub enum Mode {
     Step,
 }
 
+#[derive(Clone)]
 pub struct Options {
     pub mode: Mode,
     pub max_turns: u32,
@@ -213,11 +220,114 @@ pub fn run_task<P: Platform + ?Sized>(
     opts: &Options,
     log: &mut dyn FnMut(&str),
 ) -> Outcome {
+    // One platform may serve many tasks: what an earlier one left in the log is not this one's.
+    let _ = platform.drain_log();
+    let mut out = run_loop(platform, model, decider, approver, task, opts, log);
+    // Stop wins over any verdict or limit that was reached while the user pressed it.
+    if opts.cancelled() && out.end != End::Stopped {
+        log(STOPPED);
+        out.ok = false;
+        out.end = End::Stopped;
+        out.summary = STOPPED.into();
+    }
+    out
+}
+
+/// The effects delivered since the last call, also written to the log.
+fn delivered<P: Platform + ?Sized>(platform: &mut P, log: &mut dyn FnMut(&str)) -> Vec<String> {
+    let actions = platform.drain_log();
+    for a in &actions {
+        log(&format!("  {a}"));
+    }
+    actions
+}
+
+/// Does the first line of `task` ask for an answer rather than an action? Then only the planner's
+/// `done` text can finish it, so a check of the screen alone must not end the run.
+fn is_question(task: &str) -> bool {
+    let line = task.trim().lines().next().unwrap_or("").to_lowercase();
+    let first = line
+        .split(|c: char| !c.is_alphanumeric())
+        .next()
+        .unwrap_or_default();
+    const ASKS: [&str; 15] = [
+        "what", "when", "where", "who", "whose", "which", "how", "why", "is", "are", "was", "were", "does",
+        "did", "has",
+    ];
+    // "Can you open Settings?" is a request.
+    const REQUESTS: [&str; 5] = ["can", "could", "would", "will", "please"];
+    ASKS.contains(&first)
+        || line.starts_with("tell me ")
+        || line.trim_end().ends_with('?') && !REQUESTS.contains(&first)
+}
+
+/// What the checker gets: the task, the steps so far, and `last` (what is claimed now).
+fn evidence(task: &str, history: &[String], last: &str) -> String {
+    let steps = if history.is_empty() {
+        "(none)".into()
+    } else {
+        history.join("\n")
+    };
+    format!(
+        "{task}\n\nSTEPS THE AGENT RAN (each checked by the runtime on a fresh read of the screen):\n{steps}\n\n{last}"
+    )
+}
+
+/// The most effects one run of `steps` can deliver.
+fn most_effects(steps: &[crate::Step]) -> u32 {
+    use crate::Step;
+    steps
+        .iter()
+        .map(|s| match s {
+            Step::Assert(_) | Step::WaitUntil { .. } => 0,
+            Step::If { then, otherwise, .. } => most_effects(then).max(most_effects(otherwise)),
+            Step::While { body, max, .. } => most_effects(body).saturating_mul(*max),
+            _ => 1,
+        })
+        .fold(0, u32::saturating_add)
+}
+
+/// Is there a `shell` step in `steps`, at any depth?
+fn runs_shell(steps: &[crate::Step]) -> bool {
+    use crate::Step;
+    steps.iter().any(|s| match s {
+        Step::Shell(_) => true,
+        Step::If { then, otherwise, .. } => runs_shell(then) || runs_shell(otherwise),
+        Step::While { body, .. } => runs_shell(body),
+        _ => false,
+    })
+}
+
+/// The source of the "program" field, as the planner wrote it, so that the strict parser still
+/// sees a field given twice.
+fn program_source(reply: &str) -> Result<String, String> {
+    #[derive(serde::Deserialize)]
+    struct Envelope<'a> {
+        #[serde(borrow, default)]
+        program: Option<&'a serde_json::value::RawValue>,
+    }
+    let object = model::json_object(reply).ok_or("the reply is not a JSON object")?;
+    let envelope: Envelope = serde_json::from_str(object).map_err(|e| e.to_string())?;
+    envelope
+        .program
+        .map(|p| p.get().to_string())
+        .ok_or_else(|| "the reply has no program".into())
+}
+
+fn run_loop<P: Platform + ?Sized>(
+    platform: &mut P,
+    model: &dyn Model,
+    decider: &mut dyn Decider,
+    approver: &mut dyn Approver,
+    task: &str,
+    opts: &Options,
+    log: &mut dyn FnMut(&str),
+) -> Outcome {
     let start = Instant::now();
+    // File times come from a coarser clock, a few milliseconds behind.
+    let started = SystemTime::now() - Duration::from_millis(20);
     TIMING.with(|c| c.set(Timing::default()));
     platform.set_cancel(opts.cancel.clone());
-    // What a stopped task before this one still did is not this task's work.
-    platform.drain_log();
     if opts.prewarm {
         prewarm(model, decider);
     }
@@ -288,10 +398,7 @@ pub fn run_task<P: Platform + ?Sized>(
         first_action.set(live.first_effect);
         let run_ms = run_start.elapsed().as_millis() as u64;
         add_time(|x| x.run_ms += run_ms);
-        let actions = platform.drain_log();
-        for a in &actions {
-            log(&format!("  {a}"));
-        }
+        let actions = delivered(platform, log);
         let ok = result.is_ok() && live.refused.is_empty();
         let result_text = if ok {
             "ok: the app was opened".to_string()
@@ -317,11 +424,7 @@ pub fn run_task<P: Platform + ?Sized>(
         });
         if ok && whole {
             // Nothing else was asked: the checker alone can say the task is done.
-            let evidence = format!(
-                "{task}\n\nSTEPS THE AGENT RAN (each checked by the runtime):\n{}",
-                history.join("\n")
-            );
-            let (v, _) = verify(platform, decider, &evidence, opts, log);
+            let (v, _) = verify(platform, decider, &evidence(task, &history, ""), opts, log);
             if v == Verdict::Confirmed {
                 return finish(End::Done, String::new(), Some(v), turns, calls, tin, tout);
             }
@@ -333,7 +436,10 @@ pub fn run_task<P: Platform + ?Sized>(
             return finish(End::Stopped, STOPPED.into(), None, turns, calls, tin, tout);
         }
         let (view_text, app) = observe(platform, opts.view_limit);
-        let map = app.as_deref().and_then(maps::for_app).unwrap_or_default();
+        let map = app
+            .as_deref()
+            .and_then(|a| maps::for_app(a, platform.platform()))
+            .unwrap_or_default();
         let hist = if history.is_empty() {
             "(none yet)".to_string()
         } else {
@@ -365,6 +471,11 @@ pub fn run_task<P: Platform + ?Sized>(
         } else {
             "status: Planning the next step"
         });
+        // Reading the screen takes time, and so may the front end's status line.
+        if opts.cancelled() {
+            log(STOPPED);
+            return finish(End::Stopped, STOPPED.into(), None, turns, calls, tin, tout);
+        }
         // Steps run as soon as they are complete in the streamed reply (segment mode only).
         let mut live = segment::Live::new(opts.stream && opts.mode == Mode::Segments);
         live.no_retype = std::mem::take(&mut typed_before_failure);
@@ -372,24 +483,66 @@ pub fn run_task<P: Platform + ?Sized>(
         live.gate = ask_early
             .take()
             .and_then(|evidence| decider.early(&evidence, &view_text));
+        // Timed here, not by the model client: some run the call on a thread of their own, and
+        // their time does not include the steps. What runs in the callback is not model time.
+        let (called, mut in_steps) = (Instant::now(), Duration::ZERO);
         let streamed = model.stream(
             &system,
             &[Msg {
                 user: true,
                 text: user,
             }],
-            &mut |chunk| live.feed(chunk, &mut *platform, &mut *approver, opts, &mut *log),
+            &mut |chunk| {
+                let t = Instant::now();
+                let go_on = live.feed(chunk, &mut *platform, &mut *approver, opts, &mut *log);
+                in_steps += t.elapsed();
+                go_on
+            },
         );
+        let model_ms = called.elapsed().saturating_sub(in_steps).as_millis() as u64;
+        add_time(|x| x.model_ms += model_ms);
+        call_ms.borrow_mut().push(model_ms);
+        calls += 1;
         if first_action.get().is_none() {
             first_action.set(live.first_effect);
         }
         let reply = match streamed {
             _ if opts.cancelled() => {
+                // Steps that ran before the Stop belong to this run, not to the next one.
+                let actions = delivered(platform, log);
+                if !actions.is_empty() {
+                    add_time(|x| x.run_ms += live.run_ms);
+                    turns.push(Turn {
+                        note: segment::partial_note(live.text()).unwrap_or_default(),
+                        result: STOPPED.into(),
+                        model_ms,
+                        run_ms: live.run_ms,
+                        actions,
+                    });
+                }
                 log(STOPPED);
                 return finish(End::Stopped, STOPPED.into(), None, turns, calls, tin, tout);
             }
             Ok(r) => r,
             Err(e) if live.ran.is_empty() && live.stop.is_none() => {
+                // The segment before may have finished the task: that check does not need the planner.
+                if live.gate_confirms() {
+                    add_time(|x| x.check_ms += live.gate_ms);
+                    log(&format!(
+                        "check (early, {}): Confirmed after the last segment ({} ms waited); the next planner call failed: {e:#}",
+                        decider.name(),
+                        live.gate_ms
+                    ));
+                    return finish(
+                        End::Done,
+                        String::new(),
+                        Some(Verdict::Confirmed),
+                        turns,
+                        calls,
+                        tin,
+                        tout,
+                    );
+                }
                 return finish(
                     End::ModelError,
                     format!("model error: {e:#}"),
@@ -411,16 +564,11 @@ pub fn run_task<P: Platform + ?Sized>(
                 }
             }
         };
-        // Time spent running streamed steps is run time, not model time.
-        let model_ms = reply.ms.saturating_sub(live.run_ms);
-        add_time(|x| x.model_ms += model_ms);
-        call_ms.borrow_mut().push(model_ms);
         if let Some(ft) = reply.first_text_ms {
             first_text.borrow_mut().push(ft);
         }
-        calls += 1;
-        tin += reply.input_tokens;
-        tout += reply.output_tokens;
+        tin = tin.saturating_add(reply.input_tokens);
+        tout = tout.saturating_add(reply.output_tokens);
         let streamed_steps = live.ran.len();
         if opts.verbose {
             log(&format!("--- turn {} reply ---\n{}", turn + 1, reply.text.trim()));
@@ -430,7 +578,7 @@ pub fn run_task<P: Platform + ?Sized>(
         let wants_gate = live.gate.is_some()
             && answer
                 .as_ref()
-                .is_some_and(|a| a["done"].is_string() || a["program"].is_object());
+                .is_none_or(|a| a["done"].is_string() || a["program"].is_object());
         if wants_gate || live.early_done {
             let confirmed = live.early_done || live.gate_confirms();
             if confirmed {
@@ -478,19 +626,30 @@ pub fn run_task<P: Platform + ?Sized>(
         }
         if live.stop.is_none() && live.refused.is_empty() && streamed_steps == 0 {
             let Some(answer) = answer.as_ref() else {
-                history.push(format!(
-                    "turn {}: your reply was not a JSON object; answer with exactly one JSON object",
-                    turn + 1
-                ));
+                let why = if reply.truncated {
+                    "your reply hit the token limit before its first step was complete; answer with one much shorter JSON object"
+                } else {
+                    "your reply was not a JSON object; answer with exactly one JSON object"
+                };
+                history.push(format!("turn {}: {why}", turn + 1));
                 log("model reply was not JSON; asking again");
+                // Nothing ran, so the text typed before still must not be typed again unasked.
+                typed_before_failure = std::mem::take(&mut live.no_retype);
+                failures_in_a_row += 1;
+                if failures_in_a_row >= 3 {
+                    let why = "three unusable replies or failed segments in a row".into();
+                    return finish(End::Failed, why, None, turns, calls, tin, tout);
+                }
                 continue;
             };
             if let Some(done) = answer["done"].as_str() {
                 log(&format!("model says done: {done} ({model_ms} ms model)"));
-                // An answer is part of the result, and it may be nowhere on the screen.
-                let evidence = format!("{task}\n\n{}\n{done}", prompt::ANSWER);
-                let (v, why) = verify(platform, decider, &evidence, opts, log);
+                // The checker sees what the planner saw: the steps, for what the screen no longer
+                // shows, and the answer, which may be nowhere on the screen.
+                let claim = format!("{}\n{done}", prompt::ANSWER);
+                let (v, why) = verify(platform, decider, &evidence(task, &history, &claim), opts, log);
                 if v == Verdict::Contradicted {
+                    typed_before_failure = std::mem::take(&mut live.no_retype);
                     history.push(format!(
                         "turn {}: you said done, but the checker disagrees: {why}. Look again.",
                         turn + 1
@@ -533,7 +692,7 @@ pub fn run_task<P: Platform + ?Sized>(
             Some(segment::Stop::Invalid(e)) => Err(e.clone()),
             Some(segment::Stop::Failed(_)) => Ok(None),
             None if !live.refused.is_empty() => Ok(None),
-            None => match Program::parse(&answer["program"].to_string()) {
+            None => match program_source(&reply.text).and_then(|src| Program::parse(&src)) {
                 Ok(p) if p.steps().get(..streamed_steps) == Some(&live.ran[..]) => {
                     match live.retyped(&p.steps()[streamed_steps..]) {
                         Some(why) => Err(why),
@@ -551,9 +710,22 @@ pub fn run_task<P: Platform + ?Sized>(
                 log(&format!("invalid program{ran_note}: {e}"));
                 // Steps that ran while the reply streamed took effect. Name them, or the
                 // planner repeats them (a second window of the app, the text typed twice).
-                let ran = platform.drain_log();
-                for a in &ran {
-                    log(&format!("  {a}"));
+                let ran = delivered(platform, log);
+                add_time(|x| x.run_ms += live.run_ms);
+                if !ran.is_empty() {
+                    turns.push(Turn {
+                        note: note.clone(),
+                        result: format!("FAILED: invalid program{ran_note}: {e}"),
+                        model_ms,
+                        run_ms: live.run_ms,
+                        actions: ran.clone(),
+                    });
+                }
+                // The next reply must not type again what was typed now, or, when nothing ran,
+                // what was typed before. A repeat that was just refused may be sent once more.
+                typed_before_failure = std::mem::take(&mut live.typed);
+                if ran.is_empty() && !live.retype_blocked {
+                    typed_before_failure = std::mem::take(&mut live.no_retype);
                 }
                 let ran = if ran.is_empty() {
                     String::new()
@@ -589,16 +761,18 @@ pub fn run_task<P: Platform + ?Sized>(
         if let Some(program) = &program
             && opts.mode == Mode::Step
         {
-            let effects = program
-                .steps()
-                .iter()
-                .filter(|s| !matches!(s, crate::Step::Assert(_) | crate::Step::WaitUntil { .. }))
-                .count();
+            let effects = most_effects(program.steps());
             if effects > 1 {
                 history.push(format!(
-                    "turn {}: step mode allows one action per program; you sent {effects}",
+                    "turn {}: step mode allows one action per program, also inside if and while; yours could run {effects}",
                     turn + 1
                 ));
+                typed_before_failure = std::mem::take(&mut live.no_retype);
+                failures_in_a_row += 1;
+                if failures_in_a_row >= 3 {
+                    let why = "three invalid or failed segments in a row".into();
+                    return finish(End::Failed, why, None, turns, calls, tin, tout);
+                }
                 continue;
             }
         }
@@ -627,10 +801,7 @@ pub fn run_task<P: Platform + ?Sized>(
             first_action.set(live.first_effect);
         }
         let refused = std::mem::take(&mut live.refused);
-        let actions = platform.drain_log();
-        for a in &actions {
-            log(&format!("  {a}"));
-        }
+        let actions = delivered(platform, log);
         let run_ms = run_start.elapsed().as_millis() as u64 + live.run_ms;
         add_time(|x| x.run_ms += run_ms);
         if streamed_steps > 0 {
@@ -661,7 +832,12 @@ pub fn run_task<P: Platform + ?Sized>(
                     o.remove("stats");
                     o.remove("at_ms");
                 }
-                format!("FAILED: {f}")
+                let unsure = if f["reason"]["dispatch"] == "indeterminate" {
+                    " (nobody can tell whether this step took effect: look at the VIEW before you send it again)"
+                } else {
+                    ""
+                };
+                format!("FAILED: {f}{unsure}")
             }
         };
         log(&format!("  -> {result_text} ({run_ms} ms)"));
@@ -703,47 +879,40 @@ pub fn run_task<P: Platform + ?Sized>(
         history.push(format!("turn {}: {note}{did} -> {result_text}", turn + 1));
         // The same steps on the same screen as last turn: they changed nothing then, and will not now.
         let plan = program.as_ref().map(|p| (view_text.clone(), p.steps().to_vec()));
-        let circling = plan.is_some() && plan == last_plan;
+        let circling = result.is_ok()
+            && plan.is_some()
+            && plan == last_plan
+            // Unless this time they did something.
+            && observe(platform, opts.view_limit).0 == view_text;
         last_plan = plan;
         match result {
-            Ok(_) if circling => {
-                failures_in_a_row += 1;
-                log("  no progress: the same steps ran on an unchanged screen");
-                if failures_in_a_row >= 3 {
-                    return finish(
-                        End::Failed,
-                        "no progress: the same steps on an unchanged screen, three times".into(),
-                        None,
-                        turns,
-                        calls,
-                        tin,
-                        tout,
-                    );
-                }
-                history.push(format!(
-                    "turn {}: you sent the same program for the same VIEW as the turn before, and the screen did not change. Do something different, or answer done or fail.",
-                    turn + 1
-                ));
-            }
             Ok(_) => {
-                failures_in_a_row = 0;
-                if !finishes && opts.early_check && opts.mode == Mode::Segments {
-                    ask_early = Some(format!(
-                        "{task}\n\nSTEPS THE AGENT RAN (each checked by the runtime on a fresh read of the screen):\n{}\n\nThe last step's goal held on a fresh read: {}",
-                        history.join("\n"),
+                if !finishes
+                    && !circling
+                    && opts.early_check
+                    && opts.mode == Mode::Segments
+                    && !is_question(task)
+                {
+                    let last = format!(
+                        "The last step's goal held on a fresh read: {}",
                         answer["program"]["goal"]
-                    ));
+                    );
+                    ask_early = Some(evidence(task, &history, &last));
                 }
                 if finishes {
-                    let evidence = format!(
-                        "{task}\n\nSTEPS THE AGENT RAN (each checked by the runtime on a fresh read of the screen):\n{}\n\nThe final step's goal held on a fresh read: {}",
-                        history.join("\n"),
+                    let last = format!(
+                        "The final step's goal held on a fresh read: {}",
                         answer["program"]["goal"]
                     );
-                    // A file that exists on disk is proof the view cannot show; accept it.
-                    let has_file = crate::Predicate::parse(&answer["program"]["goal"].to_string())
-                        .is_ok_and(|goal| requires_file(&goal))
-                        && !answer["program"]["steps"].to_string().contains("\"shell\"");
+                    let evidence = evidence(task, &history, &last);
+                    // A file that this run made or changed is proof the view cannot show; accept
+                    // it. One that was there before says nothing about the task.
+                    let files = crate::Predicate::parse(&answer["program"]["goal"].to_string())
+                        .map(|goal| required_files(&goal))
+                        .unwrap_or_default();
+                    let has_file = !files.is_empty()
+                        && !program.as_ref().is_some_and(|p| runs_shell(p.steps()))
+                        && files.iter().all(|f| platform.changed_since(f, started));
                     if has_file {
                         log("check (runtime): file goal held on disk");
                         return finish(
@@ -767,17 +936,36 @@ pub fn run_task<P: Platform + ?Sized>(
                         _ => history.push(format!("turn {}: checker after the final segment: {why}. If the task is really complete answer done; otherwise continue.", turn + 1)),
                     }
                 }
+                if !circling {
+                    failures_in_a_row = 0;
+                    continue;
+                }
+                failures_in_a_row += 1;
+                log("  no progress: the same steps ran on an unchanged screen");
+                if failures_in_a_row >= 3 {
+                    return finish(
+                        End::Failed,
+                        "no progress: the same steps on an unchanged screen, three times".into(),
+                        None,
+                        turns,
+                        calls,
+                        tin,
+                        tout,
+                    );
+                }
+                history.push(format!(
+                    "turn {}: you sent the same program for the same VIEW as the turn before, and the screen did not change. Do something different, or answer done or fail.",
+                    turn + 1
+                ));
             }
             Err(_) => {
                 // A segment that acted before it failed changed the screen: the planner has
                 // something new to work from, so it is not a step towards giving up. Only
                 // segments that achieved nothing count; the turn limit bounds the rest.
-                let acted = turns
-                    .last()
-                    .is_some_and(|t| t.actions.iter().any(|a| a.contains(" ok")));
-                if acted {
+                if live.delivered > 0 {
                     failures_in_a_row = failures_in_a_row.min(1);
-                } else {
+                } else if !live.retype_blocked {
+                    // A refused repeat of typed text is a question back to the planner.
                     failures_in_a_row += 1;
                 }
                 if failures_in_a_row >= 3 {
@@ -817,7 +1005,11 @@ fn fast_open_target<P: Platform + ?Sized>(
     opts: &Options,
 ) -> Option<(String, bool)> {
     let opening = fastpath::opening(task)?;
-    let app = opening.candidates.iter().find(|c| platform.can_open(c))?.clone();
+    let app = opening
+        .candidates
+        .iter()
+        .find(|c| opening.is_plain(c) && platform.can_open(c))?
+        .clone();
     let whole = opening.is_whole_task(&app);
     let linked = opts.target_maps
         && maps::for_task(task, platform.platform(), None)
@@ -838,13 +1030,13 @@ fn said(done: &str, log: &mut dyn FnMut(&str)) -> String {
     answer
 }
 
-/// True if `goal` can only hold when a file exists: a `file` test, or an `all` with one in it.
+/// The files that must exist for `goal` to hold: a `file` test, or the ones in an `all`.
 /// A node that is merely named "file", or a file as one choice of an `any`, is no such proof.
-fn requires_file(goal: &crate::Predicate) -> bool {
+fn required_files(goal: &crate::Predicate) -> Vec<String> {
     match goal {
-        crate::Predicate::File(_) => true,
-        crate::Predicate::All(ps) => ps.iter().any(requires_file),
-        _ => false,
+        crate::Predicate::File(path) => vec![path.clone()],
+        crate::Predicate::All(ps) => ps.iter().flat_map(required_files).collect(),
+        _ => Vec::new(),
     }
 }
 
@@ -870,8 +1062,14 @@ fn verify<P: Platform + ?Sized>(
     opts: &Options,
     log: &mut dyn FnMut(&str),
 ) -> (Verdict, String) {
+    if opts.cancelled() {
+        return (Verdict::Uncertain, STOPPED.into());
+    }
     log("status: Checking the result");
     let (view_text, _) = observe(platform, opts.view_limit);
+    if opts.cancelled() {
+        return (Verdict::Uncertain, STOPPED.into());
+    }
     let t = Instant::now();
     let decided = decider.is_done(task, &view_text);
     let ms = t.elapsed().as_millis() as u64;

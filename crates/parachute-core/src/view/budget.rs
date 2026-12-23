@@ -97,7 +97,24 @@ fn is_echo(nodes: &[Node], parents: &[Option<usize>], i: usize) -> bool {
     leaf && LABELS.contains(&n.role.as_str())
         && !name.is_empty()
         && (n.value.is_empty() || n.value == n.name)
-        && nodes[p].name.contains(name)
+        && says(&nodes[p].name, name)
+}
+
+/// Does `parent` contain `label` as whole words? "Off" in "Offline maps" is not, and a switch
+/// position or a number is news even where the parent has the same word.
+fn says(parent: &str, label: &str) -> bool {
+    if parent.trim() == label {
+        return true;
+    }
+    let is_news = ["on", "off", "yes", "no"]
+        .iter()
+        .any(|w| label.eq_ignore_ascii_case(w))
+        || !label.chars().any(char::is_alphabetic);
+    let edge = |c: Option<char>| c.is_none_or(|c| !c.is_alphanumeric());
+    !is_news
+        && parent.match_indices(label).any(|(at, _)| {
+            edge(parent[..at].chars().next_back()) && edge(parent[at + label.len()..].chars().next())
+        })
 }
 
 /// Pick nodes for a view of about `limit` lines: `cost(node)` is the length

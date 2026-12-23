@@ -18,6 +18,8 @@ pub struct Opening {
     pub candidates: Vec<String>,
     /// Words of the task after the opening verb and article, as written.
     words: Vec<String>,
+    /// The task has more lines after the first.
+    more: bool,
 }
 
 const VERBS: &[&str] = &["open", "launch", "start"];
@@ -54,13 +56,24 @@ const STOPS: &[&str] = &[
     "please",
 ];
 
+/// Words that may follow an app's name and leave the request to open it as it is.
+const GOES_ON: &[&str] = &["and", "then", "to", "in", "on", "with", "for", "at", "from", "so"];
+/// Words that put a condition or another time on the request.
+const CONDITIONS: &[&str] = &[
+    "if", "unless", "only", "when", "whenever", "once", "after", "before", "until", "later", "tomorrow",
+    "tonight", "but", "not", "except", "instead",
+];
+
 fn clean(word: &str) -> String {
     word.trim_matches(|c: char| !c.is_alphanumeric()).to_string()
 }
 
 /// Reads the app a task starts by opening, if it starts that way.
 pub fn opening(task: &str) -> Option<Opening> {
-    let mut words = task.split_whitespace().peekable();
+    // An approved plan follows the request on lines of its own: not part of an app's name.
+    let task = task.trim();
+    let (line, more) = task.split_once('\n').unwrap_or((task, ""));
+    let mut words = line.split_whitespace().peekable();
     while words
         .peek()
         .is_some_and(|w| POLITE.contains(&clean(w).to_lowercase().as_str()))
@@ -96,6 +109,7 @@ pub fn opening(task: &str) -> Option<Opening> {
     Some(Opening {
         candidates,
         words: rest,
+        more: !more.trim().is_empty(),
     })
 }
 
@@ -107,14 +121,41 @@ pub fn offers_link(map: &str) -> bool {
 }
 
 impl Opening {
+    /// True when the task asks to open `app` (one of the candidates) now and in any case: the name
+    /// ends there ("Open Calculator Plus" does not name Calculator), and no condition follows it
+    /// ("only if Settings is open") before the task goes on to its next part.
+    pub fn is_plain(&self, app: &str) -> bool {
+        let n = app.split_whitespace().count();
+        let ends = |w: &String| w.ends_with(|c: char| !c.is_alphanumeric());
+        let mut ended = self.words.get(n.wrapping_sub(1)).is_some_and(ends);
+        for (i, w) in self.words.iter().skip(n).enumerate() {
+            let c = clean(w).to_lowercase();
+            let c = c.as_str();
+            if CONDITIONS.contains(&c) {
+                return false;
+            }
+            if i == 0 && !ended && ![GOES_ON, SUFFIXES, POLITE].iter().any(|set| set.contains(&c)) {
+                return false;
+            }
+            // The next part of the task: only a condition right at its start concerns the opening.
+            if matches!(c, "and" | "then") || ended {
+                let next = self.words.get(n + i + 1).map(|w| clean(w).to_lowercase());
+                return ended || !next.is_some_and(|w| CONDITIONS.contains(&w.as_str()));
+            }
+            ended = ends(w);
+        }
+        true
+    }
+
     /// True when the task asks for nothing but opening `app` (one of the candidates):
     /// "Open the calculator.", "open Files app please".
     pub fn is_whole_task(&self, app: &str) -> bool {
         let n = app.split_whitespace().count();
-        self.words.iter().skip(n).all(|w| {
-            let c = clean(w).to_lowercase();
-            c.is_empty() || SUFFIXES.contains(&c.as_str()) || POLITE.contains(&c.as_str())
-        })
+        !self.more
+            && self.words.iter().skip(n).all(|w| {
+                let c = clean(w).to_lowercase();
+                c.is_empty() || SUFFIXES.contains(&c.as_str()) || POLITE.contains(&c.as_str())
+            })
     }
 }
 

@@ -230,7 +230,8 @@ API keys. Stored in secrets.toml (mode 0600), never in config.toml.
 
 - **`model.provider = "auto"`** goes by the endpoint (`api.openai.com`, `api.anthropic.com`),
   then by the key: `ANTHROPIC_API_KEY` or `OPENAI_API_KEY`, or how the key starts
-  (`sk-ant-`, `sk-proj-`). Any other `secrets.api_key` without an endpoint is sent nowhere:
+  (`sk-ant-`, `sk-proj-`). With both keys set it uses Anthropic; set `model.provider` to
+  choose. Any other `secrets.api_key` without an endpoint is sent nowhere:
   Parachute asks you to choose. With your own `model.base_url` it speaks the Anthropic
   style, so set `openai` for an OpenAI-compatible server.
 - **`checker.model`**: empty picks a fast model on the same endpoint (`claude-haiku-5-5` on
@@ -247,7 +248,8 @@ API keys. Stored in secrets.toml (mode 0600), never in config.toml.
   that Hyprland already uses.
 - **Other environment variables.** When the `PARACHUTE_*` variables and the files say
   nothing, Parachute also reads `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`,
-  `ANTHROPIC_BASE_URL`, `OPENAI_API_KEY` and `OPENAI_BASE_URL`. `PARACHUTE_ENV_FILE` names
+  `ANTHROPIC_BASE_URL`, `OPENAI_API_KEY` and `OPENAI_BASE_URL`. `ANTHROPIC_MODEL` is used
+  only when the Anthropic style is spoken. `PARACHUTE_ENV_FILE` names
   the old-format env file to read instead; set it to nothing to read none.
 
 ## Launch overrides

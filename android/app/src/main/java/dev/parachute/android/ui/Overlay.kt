@@ -409,6 +409,7 @@ object Overlay : UiBus.StateListener, OverlayHooks, Aura.Host {
             val v = touches.getOrNull(i) ?: TouchView(p.context, p).also { n -> if (window(n, r, "Parachute pill", touchable = true)) touches.add(n) else return@forEachIndexed }
             v.offX = z.rect.left; v.offY = z.rect.top
             v.body = z.body
+            v.scroll = z.scroll
             v.action = z.action
             v.home.set(r)
             v.contentDescription = z.label
@@ -534,6 +535,10 @@ object Overlay : UiBus.StateListener, OverlayHooks, Aura.Host {
         val home = Rect()
         /** True for the window over the pill's mark: only there a long press opens Settings. */
         var body = false
+        /** True for the window over the text of a long question: a drag scrolls it. */
+        var scroll = false
+        private var lastY = 0f
+        private var speed: android.view.VelocityTracker? = null
         /** What a screen reader's double tap does here. */
         var action: UiAction? = null
         private var downY = 0f
@@ -552,8 +557,9 @@ object Overlay : UiBus.StateListener, OverlayHooks, Aura.Host {
 
         override fun performClick(): Boolean {
             super.performClick()
+            if (scroll) { pill.pageBody(); return true }
             action?.let {
-                if ((it is UiAction.Answer || it is UiAction.PlanAnswer) && !answerable()) return true
+                if ((it is UiAction.Answer || it is UiAction.PlanAnswer) && (!answerable() || !pill.accepts(it))) return true
                 if (it is UiAction.Stop) stopTapped = true
                 UiBus.act(it)
             }
@@ -562,6 +568,7 @@ object Overlay : UiBus.StateListener, OverlayHooks, Aura.Host {
 
         @SuppressLint("ClickableViewAccessibility")
         override fun onTouchEvent(e: MotionEvent): Boolean {
+            if (scroll) { drag(e); return true }
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     downY = e.y
@@ -603,6 +610,20 @@ object Overlay : UiBus.StateListener, OverlayHooks, Aura.Host {
                 MotionEvent.ACTION_CANCEL -> cancel()
             }
             return true
+        }
+
+        /** Scrolls a long question with the finger; its countdown stands still while the finger is down. */
+        private fun drag(e: MotionEvent) {
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> { lastY = e.y; pill.reading(true); speed?.recycle(); speed = android.view.VelocityTracker.obtain() }
+                MotionEvent.ACTION_MOVE -> { pill.scrollBody(lastY - e.y); lastY = e.y }
+            }
+            speed?.addMovement(e)
+            if (e.actionMasked == MotionEvent.ACTION_UP || e.actionMasked == MotionEvent.ACTION_CANCEL) {
+                speed?.let { it.computeCurrentVelocity(1000); if (e.actionMasked == MotionEvent.ACTION_UP) pill.glideBody(-it.yVelocity); it.recycle() }
+                speed = null
+                pill.reading(false)
+            }
         }
 
         private fun cancel() {

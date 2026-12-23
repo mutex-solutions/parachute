@@ -76,7 +76,7 @@ internal class DriftView(context: Context) : View(context) {
         s.setFloatUniform("u_ph", d.ph)
         s.setFloatUniform("u_fl", d.fl)
         s.setFloatUniform("u_bandp", d.bandp)
-        s.setFloatUniform("u_int", d.intensity)
+        s.setFloatUniform("u_int", d.intensity * d.veil)
         s.setFloatUniform("u_reach", d.reach)
         s.setFloatUniform("u_warp", d.warp)
         s.setFloatUniform("u_band", d.band)
@@ -88,6 +88,7 @@ internal class DriftView(context: Context) : View(context) {
         s.setFloatUniform("u_shadow", if (palette.dark) 1f else 0.55f)
         s.setFloatUniform("u_trav", d.trav)
         s.setFloatUniform("u_travA", d.travA)
+        s.setFloatUniform("u_vivid", d.vivid)
         s.setFloatUniform("u_p0", p[0], p[1], p[2])
         s.setFloatUniform("u_p1", p[3], p[4], p[5])
         s.setFloatUniform("u_p2", p[6], p[7], p[8])
@@ -129,7 +130,7 @@ internal class DriftView(context: Context) : View(context) {
             blobs[i]?.setLocalMatrix(blobMatrix)
             paint.shader = blobs[i]
             paint.color = Color.WHITE
-            paint.alpha = (255 * pillAlpha * (if (palette.dark) 0.34f else 0.30f) * d.intensity.coerceIn(0f, 1.2f)).toInt().coerceIn(0, 255)
+            paint.alpha = (255 * pillAlpha * (if (palette.dark) 0.34f else 0.30f) * d.veil * d.intensity.coerceIn(0f, 1.2f)).toInt().coerceIn(0, 255)
             canvas.drawOval((x - r * WIDE) / SCALE, (y - r) / SCALE, (x + r * WIDE) / SCALE, (y + r) / SCALE, paint)
         }
         paint.blendMode = null

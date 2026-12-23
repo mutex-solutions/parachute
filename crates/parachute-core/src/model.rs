@@ -34,15 +34,54 @@ impl Node {
     /// matches every text starting with what comes before the `…`.
     pub fn matches(&self, q: &Query) -> bool {
         q.role.as_ref().is_none_or(|s| *s == self.role)
-            && q.name.as_ref().is_none_or(|s| same_text(s, &self.name))
-            && q.value
+            && q.name
                 .as_ref()
-                .is_none_or(|s| !self.states.contains(UNREADABLE) && same_text(s, &self.value))
-            && q.state.as_ref().is_none_or(|s| self.states.contains(s))
-            && q.name_contains
-                .as_ref()
-                .is_none_or(|s| self.name.to_lowercase().contains(&s.to_lowercase()))
+                .is_none_or(|s| same_text(&one_line(s), &one_line(&self.name)))
+            && q.value.as_ref().is_none_or(|s| {
+                !self.states.contains(UNREADABLE) && same_text(&readable(s), &readable(&self.value))
+            })
+            && q.state.as_ref().is_none_or(|s| match s.as_str() {
+                // As the view shows it: a node is disabled when nothing says that it is enabled.
+                "disabled" => !self.states.contains("enabled"),
+                s => self.states.contains(s),
+            })
+            && q.name_contains.as_ref().is_none_or(|s| {
+                one_line(&self.name)
+                    .to_lowercase()
+                    .contains(&one_line(s).to_lowercase())
+            })
     }
+
+    /// True if `q` gives this node's whole name, not the beginning of it.
+    pub(crate) fn has_exact_name(&self, q: &Query) -> bool {
+        q.name
+            .as_ref()
+            .is_some_and(|s| one_line(s) == one_line(&self.name))
+    }
+}
+
+/// `s` as a reader sees it: every special space (no-break, thin, ...) is a plain one, and marks
+/// that take no room are left out. The view prints this and queries match by it, because apps put
+/// such characters in labels ("9:00\u{202f}AM") and no model copies them reliably.
+pub fn readable(s: &str) -> String {
+    s.chars()
+        .filter(|c| {
+            !matches!(*c, '\u{ad}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}'
+                | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{feff}')
+        })
+        .map(|c| {
+            if c.is_whitespace() && !c.is_ascii() {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect()
+}
+
+/// [`readable`] with every run of white space, line breaks included, as one space.
+fn one_line(s: &str) -> String {
+    readable(s).split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// `wanted` equals `actual`, or is a prefix of it cut with `…` (or `...`).
@@ -92,7 +131,8 @@ impl Ui {
             let none = |s: Option<&str>| s.is_none_or(|s| s.trim().is_empty());
             return none(self.window.as_deref()) && none(self.app.as_deref());
         }
-        let same = |s: Option<&str>| s.is_some_and(|s| s.eq_ignore_ascii_case(w));
+        let w = one_line(w);
+        let same = |s: Option<&str>| s.is_some_and(|s| one_line(s).eq_ignore_ascii_case(&w));
         same(self.window.as_deref()) || same(self.app.as_deref())
     }
 
@@ -170,11 +210,20 @@ impl Predicate {
             Self::Window(s) => (ui.in_window(s).into(), None),
             Self::Exists(q) | Self::Focus(q) => {
                 let focus = matches!(self, Self::Focus(_));
-                let id = ui
-                    .nodes
-                    .iter()
-                    .find(|n| (!focus || ui.focus == Some(n.id)) && n.matches(q))
-                    .map(|n| n.id);
+                // `nth` means the same as in a target: that match, counted in view order.
+                let id = match q.nth {
+                    None => ui
+                        .nodes
+                        .iter()
+                        .find(|n| (!focus || ui.focus == Some(n.id)) && n.matches(q)),
+                    Some(n) => ui
+                        .nodes
+                        .iter()
+                        .filter(|n| n.matches(q))
+                        .nth((n as usize).saturating_sub(1))
+                        .filter(|n| !focus || ui.focus == Some(n.id)),
+                }
+                .map(|n| n.id);
                 (
                     if id.is_none() && !ui.can_rule_out(q, focus) {
                         Unknown

@@ -68,12 +68,13 @@ object UiDebug {
                     nextId++, text, SystemClock.uptimeMillis() + intent.getIntExtra("seconds", 20) * 1000L,
                     intent.getStringExtra("subject").orEmpty(), intent.getStringExtra("detail").orEmpty(), intent.getStringExtra("app").orEmpty(),
                     if (intent.hasExtra("l")) listOf(intent.getIntExtra("l", 0), intent.getIntExtra("t", 0), intent.getIntExtra("r", 0), intent.getIntExtra("b", 0)) else null,
+                    intent.getStringExtra("message").orEmpty(), intent.getStringExtra("to").orEmpty(),
                 ),
             )
             "acting" -> UiBus.publish(
                 UiState.ActingAt(intent.getIntExtra("l", 300), intent.getIntExtra("t", 1000), intent.getIntExtra("r", 780), intent.getIntExtra("b", 1140)),
             )
-            "done" -> UiBus.publish(UiState.Done(intent.getBooleanExtra("ok", true), text))
+            "done" -> UiBus.publish(UiState.Done(intent.getBooleanExtra("ok", true), text, intent.getStringExtra("request").orEmpty()))
             "error" -> UiBus.publish(UiState.Error(text))
             "tour" -> tour()
             // The agent tapping under the pill, for a few seconds: the pill steps back, Stop stays.

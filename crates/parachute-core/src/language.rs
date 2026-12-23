@@ -243,7 +243,11 @@ fn validate(steps: &[Step], depth: u32, remaining: &mut usize) -> Result<(), Str
                 }
                 Step::Type { window, text } => {
                     nonempty(window)?;
-                    nonempty(text)
+                    // White space is text like any other.
+                    if text.is_empty() {
+                        return Err("empty text".into());
+                    }
+                    Ok(())
                 }
                 Step::Open(s) | Step::Switch(s) | Step::Call(s) | Step::Shell(s) => nonempty(s),
                 Step::Assert(p) => p.validate(1),
