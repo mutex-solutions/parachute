@@ -9,6 +9,8 @@
 //! - An answer that is neither yes nor no is asked again, once. Then the step is refused.
 //! - Silence until the time is up is "No answer", not a no.
 //! - Stop, Esc and closing outrank every answer. With a pill, the pill decides which came first.
+//! - A "stop" or a "no" that is still being said, or read, when a yes comes in another way (a
+//!   click, a typed line) outranks it: the step waits for those words ([`HEAR_OUT`]).
 
 use crate::ui::{self, APPROVAL_TIMEOUT, Card};
 use parachute_core::agent::ask::{self, Consent};
@@ -31,6 +33,9 @@ pub const NO: &str = "Okay, I won't.";
 pub const NO_ANSWER: &str = "I got no answer, so I left it.";
 /// The pill could not show the whole step, so nobody could know what they allowed.
 pub const TOO_LONG: &str = "That's too long to show you in full, so I left it.";
+
+/// How long an allowed step waits for words that began before it was allowed.
+pub const HEAR_OUT: Duration = Duration::from_secs(3);
 
 /// Says a line; the flag marks a fixed phrase, played from the cache.
 pub type Say<'a> = &'a dyn Fn(&str, bool);
@@ -162,7 +167,16 @@ impl VoiceStep<'_> {
                 self.ear.next(&done)
             };
             if done() {
-                return other.get().unwrap_or(End::Over);
+                let end = other.get().unwrap_or(End::Over);
+                // These words are taken from the ear now, and nobody else will see them.
+                if let Some(Ok(h)) = &heard
+                    && end == End::Yes
+                    && refuses(h, &short)
+                {
+                    eprintln!("parachute listen: answer heard with a yes: {:?} (no)", h.text);
+                    return End::No;
+                }
+                return end;
             }
             let h = match heard {
                 Some(Ok(h)) => h,
@@ -237,6 +251,12 @@ impl VoiceStep<'_> {
     }
 }
 
+/// Whether `h`, heard after `question`, is a stop or a no in the user's own voice.
+fn refuses(h: &Heard, question: &str) -> bool {
+    !h.over_own_voice
+        && (utterance::stops_work(&h.text, false) || ask::consent(&h.text, question) == Consent::No)
+}
+
 impl Approver for VoiceStep<'_> {
     fn approve(&mut self, what: &str) -> bool {
         if self.over() {
@@ -263,6 +283,13 @@ impl Approver for VoiceStep<'_> {
         self.ear.set_mode(Mode::Work);
         // "Yes. Wait, stop!": both can come in one go.
         self.ear.catch_up();
+        // "Stop" may have begun before a click allowed the step. No step runs until it is read.
+        if end == End::Yes {
+            let said = self.ear.hear_out(HEAR_OUT, &|| self.over());
+            if said.iter().any(|t| ask::consent(t, "") == Consent::No) {
+                end = End::No;
+            }
+        }
         // A no, a stop or a close that came with the answer outranks it.
         if self.ctl.signals.take_answer() == Some(Answer::Reject) && end == End::Yes {
             end = End::No;
@@ -374,6 +401,7 @@ mod tests {
         card: RefCell<Option<Card>>,
         /// Heard before the question, and still waiting to be read.
         leftover: Option<i16>,
+        typed: Option<&'static Mutex<Receiver<String>>>,
         wait: Duration,
         /// Runs each time something is said: the text, the microphone, the control socket.
         on_say: &'a dyn Fn(&str, &Paced, &Path),
@@ -388,6 +416,7 @@ mod tests {
                 voice: Voice::silent(),
                 card: RefCell::new(None),
                 leftover: None,
+                typed: None,
                 wait: Duration::from_millis(2500),
                 on_say: &silence,
             }
@@ -436,7 +465,7 @@ mod tests {
                 say: &say,
                 voice: &self.voice,
                 show: &|_| self.card.borrow_mut().take(),
-                typed: None,
+                typed: self.typed,
                 refused: &refused,
                 wait: self.wait,
             }
@@ -670,5 +699,59 @@ mod tests {
         .run();
         assert!(!ok);
         assert!(!said.contains(&YES.to_string()), "{said:?}");
+    }
+
+    /// A sound of `ms`, in real time.
+    fn hum(mic: &Paced, ms: usize, amp: i16) -> bool {
+        sound(ms, amp).chunks(320).all(|c| {
+            std::thread::sleep(Duration::from_millis(20));
+            mic.send(c)
+        })
+    }
+
+    #[test]
+    fn a_stop_or_a_no_begun_before_the_click_outranks_it() {
+        for word in ["Stop.", "No."] {
+            let (tx, rx) = channel();
+            let (ok, said, _) = std::thread::scope(|scope| {
+                Scene {
+                    hears: vec![(8000, word)],
+                    card: RefCell::new(Some(Card { id: 1, reply: rx })),
+                    on_say: &|text, mic, _| {
+                        if text == QUESTION {
+                            // The word is half said when the click comes; the rest follows it.
+                            assert!(hum(mic, 200, 0) && hum(mic, 400, 8000));
+                            tx.send(Ok(())).unwrap();
+                            let mic = mic.clone();
+                            scope.spawn(move || hum(&mic, 1500, 0));
+                        }
+                    },
+                    ..Scene::default()
+                }
+                .run()
+            });
+            assert!(!ok, "{word}: {said:?}");
+            assert!(!said.contains(&YES.to_string()), "{word}: {said:?}");
+        }
+    }
+
+    #[test]
+    fn a_stop_that_was_read_before_a_typed_yes_outranks_it() {
+        let (tx, rx) = channel();
+        let (ok, said, _) = Scene {
+            hears: vec![(8000, "Stop.")],
+            typed: Some(Box::leak(Box::new(Mutex::new(rx)))),
+            on_say: &|text, mic, _| {
+                if text == QUESTION {
+                    // Both wait for the question to be over.
+                    assert!(speak(mic, 8000));
+                    tx.send("yes".into()).unwrap();
+                }
+            },
+            ..Scene::default()
+        }
+        .run();
+        assert!(!ok, "{said:?}");
+        assert_eq!(said, [QUESTION, NO]);
     }
 }

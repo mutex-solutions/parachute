@@ -465,14 +465,14 @@ pub fn question(request: &Value) -> Value {
 /// what spoken words mean, by the same rules as on the desktop. `answer` is the answer to `question`
 /// (`yes`, `no` or `unclear`), `stop` and `goodbye` are whole utterances, `stops_work` is the looser
 /// test for what is said during a task, and `next` reads the words against the `offer` that stands
-/// (`again`, `fine`, `no`, `told` with the `task` to run, or `request`).
+/// (`again`, `fine`, `no`, `told` with the `task` to run, `stopped`, or `request`). `only_answer`: a
+/// bare yes or no, which is no request when nothing was asked.
 pub fn heard(request: &Value) -> Value {
-    use parachute_voice::utterance::{is_goodbye, is_stop, stops_work};
+    use parachute_voice::utterance::{halts_work, is_goodbye, is_stop, stops_work};
     let part = |name: &str| request[name].as_str().unwrap_or("");
     let text = part("text");
-    let stops = stops_work(text, false);
     let answer = match ask::consent(text, part("question")) {
-        _ if stops => "no",
+        _ if stops_work(text, false) => "no",
         Consent::Yes => "yes",
         Consent::No => "no",
         Consent::Unclear => "unclear",
@@ -481,10 +481,17 @@ pub fn heard(request: &Value) -> Value {
         .into_iter()
         // "That's all, thanks" ends the session; it is no answer, whatever was asked.
         .find(|o| o.name() == part("offer") && !is_goodbye(text))
-        .map_or(Next::Request, |o| ask::after_offer(o, text));
+        .map_or(Next::Request, |o| {
+            // Before everything else: as the answer to "Which Anna?" a stop would run the task again.
+            if stops_work(text, true) {
+                Next::Stopped
+            } else {
+                ask::after_offer(o, text)
+            }
+        });
     let mut out = json!({
         "ok": true, "answer": answer, "stop": is_stop(text), "goodbye": is_goodbye(text),
-        "stops_work": stops, "next": next.name(),
+        "stops_work": halts_work(text, false), "next": next.name(), "only_answer": ask::only_an_answer(text),
     });
     if next == Next::Told {
         out["task"] = ask::told(part("task"), part("asked"), text).into();
@@ -728,11 +735,31 @@ mod tests {
         assert_eq!(says("that's all, thanks")["goodbye"], true);
         // No offer stands: words are a request, whatever they are.
         assert_eq!(says("yes")["next"], "request");
+        // But a bare answer to nothing is none.
+        assert_eq!(says("yes")["only_answer"], true);
+        assert_eq!(says("open the clock")["only_answer"], false);
+        for text in ["Stop! Don't do that!", "No, don't!", "Wait!"] {
+            assert_eq!(says(text)["stops_work"], true, "{text}");
+        }
         let offered = |offer: &str, text: &str| {
             heard(&json!({"text": text, "offer": offer, "task": "Write to Anna", "asked": "Which Anna?"}))
         };
         assert_eq!(offered("try_again", "yes")["next"], "again");
         assert_eq!(offered("did_it_work", "no")["next"], "no");
+        for text in [
+            "stop",
+            "stop now",
+            "stop that",
+            "halt",
+            "dừng lại",
+            "Stop! Don't do that!",
+        ] {
+            for offer in ["try_again", "did_it_work", "tell"] {
+                let r = offered(offer, text);
+                assert_eq!(r["next"], "stopped", "{offer} {text}");
+                assert!(r["task"].is_null(), "nothing runs again: {offer} {text}");
+            }
+        }
         for offer in ["try_again", "did_it_work", "tell"] {
             assert_eq!(
                 offered(offer, "That's all, thanks.")["next"],

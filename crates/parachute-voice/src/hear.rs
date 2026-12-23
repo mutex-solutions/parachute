@@ -184,8 +184,8 @@ pub(crate) struct Steer<'a> {
     /// The recording is for a request. An answer to a question or a "stop" always
     /// ends by its silence, and has no time limit to begin in.
     pub request: &'a dyn Fn() -> bool,
-    /// Called when speech begins.
-    pub started: &'a dyn Fn(),
+    /// Called with true when speech begins, and with false when it was only noise after all.
+    pub started: &'a dyn Fn(bool),
 }
 
 impl Default for Steer<'_> {
@@ -193,7 +193,7 @@ impl Default for Steer<'_> {
         Self {
             quit: &|| false,
             request: &|| true,
-            started: &|| {},
+            started: &|_| {},
         }
     }
 }
@@ -386,7 +386,7 @@ pub(crate) fn record(
                         if let Some(e) = early.as_mut() {
                             e.set_noise(ep.noise_db());
                         }
-                        (steer.started)();
+                        (steer.started)(true);
                     }
                 }
                 TurnEvent::End {
@@ -396,6 +396,7 @@ pub(crate) fn record(
                     // A fan, not a request: go on waiting for one.
                     if utterances == 1 {
                         started = false;
+                        (steer.started)(false);
                         utterances = 0;
                         let _ = ep.take_voiced();
                         voiced.clear();
@@ -711,6 +712,7 @@ pub fn pace(samples: Vec<i16>, realtime: bool) -> Receiver<Vec<i16>> {
 /// listener: a chunk is handed over once the one before it has been judged, so a busy
 /// computer makes a test slower and changes nothing it hears. Drop the receiver when
 /// nobody listens any more: a send waits for as long as somebody might.
+#[derive(Clone)]
 pub struct Paced {
     tx: SyncSender<Vec<i16>>,
     clock: Clock,

@@ -9,7 +9,7 @@
 //! |---|---|
 //! | [`Mode::Request`] | It is the next request: sent to the session. |
 //! | [`Mode::Reply`] | It is the answer to a question (a plan check): sent to the session. |
-//! | [`Mode::Work`] | A stop word ("stop", "wait, stop", "stop the task") sets the cancel flag. Speech that starts within the merge window after the request is a continuation of it ("… and turn on dark mode"): the run is cancelled and the session runs the joined request. Anything else is ignored. |
+//! | [`Mode::Work`] | A stop ("stop", "wait, stop", "Stop! Don't do that!", "No, don't!") sets the cancel flag. Speech that starts within the merge window after the request is a continuation of it ("… and turn on dark mode"): the run is cancelled and the session runs the joined request. Anything else is ignored. |
 //!
 //! In every mode a recording that holds only Parachute's own voice is dropped.
 //! The mode is read when an utterance ends, not when its transcript arrives, so what
@@ -19,7 +19,7 @@
 
 use crate::hear::{Ended, HearOptions, Heard, Steer, record};
 use crate::stt::Stt;
-use crate::utterance::stops_work;
+use crate::utterance::halts_work;
 use anyhow::{Result, anyhow};
 use std::cell::Cell;
 use std::collections::VecDeque;
@@ -67,6 +67,8 @@ struct Shared {
     /// Speech starting before this instant continues the request being worked on.
     merge_until: Mutex<Option<Instant>>,
     ignored: Mutex<Vec<String>>,
+    /// Someone is speaking: a recording has begun and is not in the line yet.
+    speaking: AtomicBool,
     /// Why the last recording made during work could not be transcribed.
     failed: Mutex<Option<String>>,
 }
@@ -90,7 +92,7 @@ struct Slot {
 struct Desk {
     shared: Arc<Shared>,
     cancel: Arc<AtomicBool>,
-    line: Mutex<VecDeque<Slot>>,
+    line: Arc<Mutex<VecDeque<Slot>>>,
     tx: Sender<Result<Heard>>,
 }
 
@@ -99,6 +101,8 @@ pub struct Ear {
     heard: Receiver<Result<Heard>>,
     shared: Arc<Shared>,
     cancel: Arc<AtomicBool>,
+    /// The desk's line. Not the desk: it holds the sender, and [`Ear::next`] must see it go.
+    line: Arc<Mutex<VecDeque<Slot>>>,
     handle: Option<JoinHandle<()>>,
 }
 
@@ -115,10 +119,11 @@ impl Ear {
     ) -> Self {
         let (tx, heard) = channel();
         let shared = Arc::new(Shared::default());
+        let line = Arc::<Mutex<VecDeque<Slot>>>::default();
         let desk = Arc::new(Desk {
             shared: shared.clone(),
             cancel: cancel.clone(),
-            line: Mutex::default(),
+            line: line.clone(),
             tx,
         });
         let handle = std::thread::spawn(move || listen(&source, &stt, &opts, &interrupt, &desk));
@@ -126,6 +131,7 @@ impl Ear {
             heard,
             shared,
             cancel,
+            line,
             handle: Some(handle),
         }
     }
@@ -167,6 +173,25 @@ impl Ear {
                 self.shared.at_work(&h, &self.cancel);
             }
         }
+    }
+
+    /// Waits until the words being said now are understood, at most `max`, or until `give_up`.
+    /// A stop among them has then set the cancel flag. Returns what else was said meanwhile.
+    ///
+    /// For the moment between a click that allows a risky step and the step itself: "Stop!" may
+    /// have begun before the click.
+    pub fn hear_out(&self, max: Duration, give_up: &dyn Fn() -> bool) -> Vec<String> {
+        let before = lock(&self.shared.ignored).len();
+        let since = Instant::now();
+        // The line is held while an entry is passed on: empty means that all of it was.
+        while (self.shared.speaking.load(Ordering::SeqCst) || !lock(&self.line).is_empty())
+            && since.elapsed() < max
+            && !give_up()
+        {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        self.catch_up();
+        lock(&self.shared.ignored).iter().skip(before).cloned().collect()
     }
 
     /// What the user said during the work, if it stopped or continued it.
@@ -264,9 +289,13 @@ fn listen(
         let steer = Steer {
             quit: &|| sh.quit.load(Ordering::SeqCst) || deaf(),
             request: &|| lock(&sh.now).mode == Mode::Request,
-            started: &|| began.set(*lock(&sh.now)),
+            started: &|on| {
+                began.set(*lock(&sh.now));
+                sh.speaking.store(on, Ordering::SeqCst);
+            },
         };
         let Some(rec) = record(source, interrupt, stt.clone(), opts, &steer, &mut noise_db) else {
+            sh.speaking.store(false, Ordering::SeqCst);
             continue;
         };
         let ended = *lock(&sh.now);
@@ -292,6 +321,7 @@ fn listen(
             key: false,
             result: None,
         });
+        sh.speaking.store(false, Ordering::SeqCst); // In the line now: never in neither.
         let transcribe = {
             let (stt, opts, desk) = (stt.clone(), opts.clone(), desk.clone());
             let started = rec.started;
@@ -401,7 +431,7 @@ impl Shared {
         let merge = *lock(&self.merge_until);
         let may_go_on = h.speech_start.zip(merge).is_some_and(|(s, until)| s <= until);
         (
-            stops_work(&h.text, may_go_on),
+            halts_work(&h.text, may_go_on),
             // Said wholly under "On it.": more likely those words, misheard.
             may_go_on && !h.over_own_voice,
         )
@@ -649,5 +679,37 @@ mod tests {
             Some(""),
             "only the closing recording is left"
         );
+    }
+
+    #[test]
+    fn a_stop_being_said_is_waited_for() {
+        let o = opts();
+        let (source, rx) = Paced::new(&o.clock);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let e = Ear::spawn(rx, Arc::new(ByLevel), o, Arc::default(), cancel.clone());
+        e.work(None);
+        e.set_mode(Mode::Reply);
+        let quick = || e.hear_out(Duration::from_secs(60), &|| false);
+        assert!(quick().is_empty(), "nobody speaks: no wait");
+        // The word has begun when a click answers the question.
+        assert!(source.play(&[quiet(300), voice(480, STOP)].concat()));
+        let t0 = Instant::now();
+        while !e.shared.speaking.load(Ordering::SeqCst) && t0.elapsed() < Duration::from_secs(60) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        e.set_mode(Mode::Work);
+        assert!(!cancel.load(Ordering::SeqCst), "it is not over yet");
+        std::thread::scope(|s| {
+            s.spawn(|| assert!(source.play(&quiet(600))));
+            quick();
+        });
+        assert!(cancel.load(Ordering::SeqCst));
+        assert_eq!(e.take_verdict(), Some(WorkVerdict::Stopped));
+        // It never waits longer than told.
+        assert!(source.play(&[quiet(300), voice(480, REQUEST)].concat()));
+        while !e.shared.speaking.load(Ordering::SeqCst) && t0.elapsed() < Duration::from_secs(60) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(e.hear_out(Duration::from_millis(50), &|| false).is_empty());
     }
 }

@@ -370,6 +370,9 @@ pub enum Next {
     No,
     /// The missing piece the planner asked for: see [`told`].
     Told,
+    /// A stop: the offer is off, and nothing is asked again. The front ends find it, with the stop
+    /// words of the voice crate, before they call [`after_offer`].
+    Stopped,
     /// Nothing about the offer: a request of its own.
     Request,
 }
@@ -382,9 +385,16 @@ impl Next {
             Self::Fine => "fine",
             Self::No => "no",
             Self::Told => "told",
+            Self::Stopped => "stopped",
             Self::Request => "request",
         }
     }
+}
+
+/// Whether `reply` is a bare yes or no, or a hesitation ("okay", "no thanks", "hmm"). When nothing
+/// is asked this is a late answer, or was not meant for Parachute: it is no request.
+pub fn only_an_answer(reply: &str) -> bool {
+    !word_list(reply).is_empty() && !matches!(plan::interpret(reply), PlanDecision::Change(_))
 }
 
 /// Reads `reply` while `offer` stands. A no with more to it ("no, open the other one") is a
@@ -654,6 +664,24 @@ mod tests {
         }
         for n in ["again tomorrow", "yes", "open the clock", "don't try again"] {
             assert!(!asks_again(n), "{n}");
+        }
+    }
+
+    #[test]
+    fn a_bare_answer_is_no_request() {
+        for said in [
+            "Yes.",
+            "yes please",
+            "No.",
+            "No thanks",
+            "Okay",
+            "hmm",
+            "Go ahead",
+        ] {
+            assert!(only_an_answer(said), "{said}");
+        }
+        for said in ["", "Open the clock", "yes, open the clock", "no, the other one"] {
+            assert!(!only_an_answer(said), "{said}");
         }
     }
 }

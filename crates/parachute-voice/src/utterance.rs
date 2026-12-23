@@ -12,7 +12,8 @@
 //!   (`[BLANK_AUDIO]`, `(coughing)`, `♪`).
 //! - [`is_stop`]: true when the whole utterance is a stop word ("stop", "arrête",
 //!   "توقف" ...). "stop the timer" stays a task.
-//! - [`stops_work`]: the looser test for what is said while Parachute works.
+//! - [`stops_work`]: the looser test, for "stop" with more around it.
+//! - [`halts_work`]: that, and "Wait!" or "No, don't!", for what is said while Parachute works.
 
 use crate::pcm::rms_dbfs;
 
@@ -245,15 +246,106 @@ const AROUND_STOP: &[&str] = &[
     "lại",
 ];
 
-/// Words that turn a stop around: "don't stop".
-const NOT_A_STOP: &[&str] = &["don't", "dont", "not", "never", "without", "đừng"];
+/// Words that turn a stop around when they stand right before it: "don't stop". After it they
+/// say the same as the stop: "stop, don't do that".
+const NOT_A_STOP: &[&str] = &[
+    "don't", "dont", "not", "never", "without", "can't", "cannot", "won't", "đừng",
+];
+
+/// Words that may stand between the two: "don't you ever stop".
+const WITHIN_NOT_A_STOP: &[&str] = &["you", "ever", "just", "please", "now", "let", "it", "dare", "to"];
+
+/// Before a stop at the end of a sentence these make it a thing, not an order: "the next stop".
+const A_STOP_IS_A_THING: &[&str] = &[
+    "the", "a", "an", "next", "last", "first", "bus", "train", "tram", "metro", "truck", "pit", "full",
+    "non", "one", "final",
+];
+
+/// Said while Parachute works, each of these alone asks it to stop.
+const OBJECTIONS: &[&str] = &[
+    "wait",
+    "hold on",
+    "hang on",
+    "hold it",
+    "don't",
+    "dont",
+    "do not",
+    "no no",
+    "not that",
+    "not that one",
+    "đừng",
+    "khoan",
+    "khoan đã",
+];
+
+/// Words around an objection that do not change it.
+const AROUND_OBJECTION: &[&str] = &[
+    "no",
+    "oh",
+    "hey",
+    "whoa",
+    "please",
+    "parachute",
+    "wait",
+    "a",
+    "second",
+    "minute",
+    "moment",
+    "sec",
+    "không",
+];
+
+/// What a "don't ..." said to somebody at work forbids. (Not "don't worry", "don't forget".)
+const FORBIDDEN: &[&str] = &[
+    "do",
+    "delete",
+    "remove",
+    "erase",
+    "send",
+    "post",
+    "publish",
+    "submit",
+    "share",
+    "touch",
+    "click",
+    "press",
+    "tap",
+    "open",
+    "close",
+    "run",
+    "buy",
+    "pay",
+    "order",
+    "book",
+    "call",
+    "install",
+    "uninstall",
+    "write",
+    "type",
+    "change",
+    "move",
+    "save",
+    "overwrite",
+    "replace",
+    "continue",
+    "go",
+    "xóa",
+    "xoá",
+    "gửi",
+    "làm",
+    "mở",
+    "bấm",
+];
 
 /// Stop words that begin or end ordinary sentences too ("para" is also "for"): they count only
 /// as a whole utterance.
 const WEAK_STOPS: &[&str] = &["para", "pare", "alto", "freeze", "thôi", "قف"];
 
-/// The most words a stop in the middle of the work may have.
+/// The most words of a sentence that ends with a stop, or that forbids something.
 const STOP_WORDS_MAX: usize = 6;
+
+/// The most words of a sentence that begins with a stop.
+const STOP_FIRST_WORDS_MAX: usize = 14;
 
 const POLITE: &[&str] = &[
     "hey",
@@ -329,33 +421,113 @@ pub fn is_goodbye(text: &str) -> bool {
     GOODBYES.contains(&s.as_str()) || words.len() > 1 && GOODBYES.contains(&strip_polite(&s))
 }
 
-/// True when `text`, said while Parachute works, asks it to stop.
+/// Whether `list` holds `w`, a text that went through [`norm`].
+fn among(list: &[&str], w: &str) -> bool {
+    list.iter().any(|x| norm(x) == w)
+}
+
+/// The parts of `text` between its punctuation marks, each through [`norm`].
+fn clauses(text: &str) -> Vec<String> {
+    clean_transcript(text)
+        .split([
+            '.', ',', '!', '?', ';', ':', '…', '。', '、', '，', '！', '？', '،', '؟', '؛',
+        ])
+        .map(norm)
+        .filter(|c| !c.is_empty())
+        .collect()
+}
+
+/// A stop word that counts next to other words too.
+fn is_stop_word(w: &str) -> bool {
+    among(STOP_WORDS, w) && !among(WEAK_STOPS, w)
+}
+
+/// Nothing but a stop, and words that do not change it: "please stop what you are doing".
+fn only_a_stop(words: &[&str]) -> bool {
+    (words.len() <= STOP_WORDS_MAX && is_stop(&words.join(" ")))
+        || words.iter().any(|w| is_stop_word(w))
+            && words.iter().all(|w| is_stop_word(w) || among(AROUND_STOP, w))
+}
+
+/// Whether the stop word `words[at]` is turned around by what stands before it.
+fn turned_around(words: &[&str], at: usize) -> bool {
+    words[..at]
+        .iter()
+        .rev()
+        .find(|w| !WITHIN_NOT_A_STOP.contains(w))
+        .is_some_and(|w| among(NOT_A_STOP, w))
+}
+
+/// True when `text` asks to stop, whatever stands around the stop.
 ///
-/// Looser than [`is_stop`], because there is no request it could be instead, and a stop that is
-/// not obeyed is worse than one too many: a short utterance that begins or ends with a stop word
-/// counts ("wait, stop", "stop, that is the wrong one"). With `may_go_on` the user may still be
-/// adding to the request ("... and stop the timer"), so only words that say nothing else may
-/// stand around the stop.
+/// Looser than [`is_stop`], for when there is no request it could be instead, and a stop that is
+/// not obeyed is worse than one too many: a sentence that begins or ends with a stop word counts
+/// ("wait, stop", "stop, that is the wrong one", "Stop! Don't do that!"). With `may_go_on` the
+/// user may still be adding to a request ("... and stop the timer"), so the stop must be a
+/// sentence of its own, or the words with it must say nothing else.
 pub fn stops_work(text: &str, may_go_on: bool) -> bool {
     if is_stop(text) {
         return true;
     }
-    let n = norm(&clean_transcript(text));
-    let words: Vec<&str> = n.split(' ').collect();
-    if words.len() > STOP_WORDS_MAX || words.iter().any(|w| NOT_A_STOP.contains(w)) {
+    let clauses = clauses(text);
+    let parts: Vec<Vec<&str>> = clauses.iter().map(|c| c.split(' ').collect()).collect();
+    // While the request may go on, a stop between commas can be a part of it: then only the first
+    // words count ("Whoa, stop, ..."), or the last.
+    let opens = parts
+        .iter()
+        .find(|c| !c.iter().all(|w| among(AROUND_OBJECTION, w)));
+    if opens.is_some_and(|c| only_a_stop(c))
+        || parts.last().is_some_and(|c| only_a_stop(c))
+        || !may_go_on && parts.iter().any(|c| only_a_stop(c))
+    {
+        return true;
+    }
+    // Speech-to-text often leaves the punctuation out.
+    let words: Vec<&str> = parts.concat();
+    let (Some(first), Some(last)) = (words.first(), words.last()) else {
+        return false;
+    };
+    // "Stop don't do that", "stop not that one".
+    let and_no = is_stop_word(first) && words.get(1).is_some_and(|w| among(NOT_A_STOP, w));
+    if and_no || only_a_stop(&words) {
+        return true;
+    }
+    if may_go_on {
         return false;
     }
-    let is_stop_word =
-        |w: &str| STOP_WORDS.iter().any(|x| norm(x) == w) && !WEAK_STOPS.iter().any(|x| norm(x) == w);
-    let only_a_stop = words.iter().any(|w| is_stop_word(w))
-        && words
-            .iter()
-            .all(|w| is_stop_word(w) || AROUND_STOP.iter().any(|x| norm(x) == *w));
-    let at_an_end = [words.first(), words.last()]
-        .into_iter()
-        .flatten()
-        .any(|w| is_stop_word(w));
-    only_a_stop || (!may_go_on && at_an_end)
+    let begins = is_stop_word(first) && words.len() <= STOP_FIRST_WORDS_MAX;
+    let before = words.len() - 1;
+    let ends = is_stop_word(last)
+        && words.len() <= STOP_WORDS_MAX
+        && !turned_around(&words, before)
+        && !words[..before]
+            .last()
+            .is_some_and(|w| A_STOP_IS_A_THING.contains(w));
+    begins || ends
+}
+
+/// True when `text`, said while Parachute works, means that it must not go on: a stop
+/// ([`stops_work`]), or an objection to what it is doing ("Wait!", "No, no, no!", "Don't delete
+/// that!"). An objection is not a stop word: as an answer to a question it is only a no.
+pub fn halts_work(text: &str, may_go_on: bool) -> bool {
+    if stops_work(text, may_go_on) {
+        return true;
+    }
+    let clauses = clauses(text);
+    let said = clauses.join(" ");
+    let words: Vec<&str> = said.split(' ').collect();
+    let says_more = |w: &&&str| !among(AROUND_OBJECTION, w);
+    let objection = (1..=3).any(|n| words.windows(n).any(|w| among(OBJECTIONS, &w.join(" "))));
+    let rest: Vec<&str> = words.iter().filter(says_more).copied().collect();
+    if objection && (rest.is_empty() || among(OBJECTIONS, &rest.join(" "))) {
+        return true;
+    }
+    // "Oh no, don't delete that". The user may also be adding "and don't send it": not then.
+    let forbids = match rest[..] {
+        ["don't" | "dont" | "đừng", verb, ..] | ["do", "not", verb, ..] => among(FORBIDDEN, verb),
+        _ => false,
+    };
+    forbids && !may_go_on && words.len() <= STOP_WORDS_MAX + 2
 }
 
 #[cfg(test)]
@@ -471,6 +643,15 @@ mod tests {
         ] {
             assert!(!stops_work(s, false), "{s}");
         }
+        // Things, not orders.
+        for s in [
+            "Where is the next stop?",
+            "The bus stop",
+            "I can't stop.",
+            "don't you ever stop",
+        ] {
+            assert!(!stops_work(s, false), "{s}");
+        }
         // Said right after the request, this is more of it, not a stop.
         for s in ["stop the timer", "and stop the timer", "cancel my meeting"] {
             assert!(!stops_work(s, true), "{s}");
@@ -478,5 +659,83 @@ mod tests {
         // As a request, "stop the timer" stays a task.
         assert!(!is_stop("Stop the timer."));
         assert!(is_stop("Dừng lại."));
+    }
+
+    #[test]
+    fn a_stop_with_a_reason_is_a_stop() {
+        for s in [
+            "Stop! Don't do that!",
+            "Stop, don't do that.",
+            "stop don't do that",
+            "Stop, not that one.",
+            "stop not that one",
+            "Don't do that, stop!",
+            "Please stop what you are doing right now.",
+            "Whoa, stop, that is the wrong folder.",
+            "That is the wrong folder and I still need every file in it. Stop!",
+            "Dừng, đừng xóa.",
+        ] {
+            assert!(stops_work(s, false), "{s}");
+            assert!(halts_work(s, false), "{s}");
+        }
+        // Also when the request may still go on.
+        for s in [
+            "Stop! Don't do that!",
+            "stop don't do that",
+            "Stop, not that one.",
+        ] {
+            assert!(stops_work(s, true), "{s}");
+        }
+        assert!(stops_work(
+            "stop that is the wrong folder and I still need it",
+            false
+        ));
+        for s in ["Don't stop, go on.", "đừng dừng lại"] {
+            assert!(!halts_work(s, false), "{s}");
+        }
+    }
+
+    #[test]
+    fn an_objection_stops_the_work_but_is_no_stop_word() {
+        for s in [
+            "Wait!",
+            "Wait, wait.",
+            "Wait a second.",
+            "Hold on.",
+            "Hang on a minute.",
+            "No, no, no!",
+            "Don't!",
+            "No, don't!",
+            "No, not that one!",
+            "đừng",
+            "Khoan đã.",
+        ] {
+            assert!(halts_work(s, false), "{s}");
+            assert!(halts_work(s, true), "{s}");
+            assert!(!stops_work(s, false), "{s}");
+        }
+        for s in [
+            "Don't do that!",
+            "No, don't delete that.",
+            "Do not send it.",
+            "Đừng xóa.",
+        ] {
+            assert!(halts_work(s, false), "{s}");
+        }
+        assert!(!halts_work("don't send it", true), "more of the request");
+        for s in [
+            "No.",
+            "Yes.",
+            "Don't worry about it.",
+            "Don't forget the milk.",
+            "I don't know.",
+            "Wait for the page to load.",
+            "Wait until it is done.",
+            "I am on hold on the phone.",
+            "The weather is nice.",
+            "",
+        ] {
+            assert!(!halts_work(s, false), "{s}");
+        }
     }
 }
