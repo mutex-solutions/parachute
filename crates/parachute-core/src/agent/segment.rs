@@ -273,6 +273,9 @@ impl<B: Backend + ?Sized> Backend for Sent<'_, B> {
     fn advance(&mut self, until: u64) {
         self.inner.advance(until)
     }
+    fn asking(&mut self, effect: &Effect) {
+        self.inner.asking(effect)
+    }
     fn dispatch(&mut self, effect: Effect) -> Result<(), DispatchError> {
         // An `open` now lasts until the app's window is up: the action is on screen from the
         // moment it is sent, so that moment is the "first action", not the return.
@@ -308,6 +311,9 @@ impl<B: Backend + ?Sized> Backend for Typing<'_, B> {
     }
     fn advance(&mut self, until: u64) {
         self.inner.advance(until)
+    }
+    fn asking(&mut self, effect: &Effect) {
+        self.inner.asking(effect)
     }
     fn dispatch(&mut self, effect: Effect) -> Result<(), DispatchError> {
         let typed = match &effect {
