@@ -36,9 +36,6 @@ pub trait Platform: Backend {
     fn watch_files(&mut self, files: Vec<String>);
     /// Effects delivered since the last call, one line each, for the log.
     fn drain_log(&mut self) -> Vec<String>;
-    /// The user's Stop for the run that starts now, for a platform whose single effects can take
-    /// long (typing a page of text). The default ignores it.
-    fn set_cancel(&mut self, _cancel: Option<Arc<AtomicBool>>) {}
     /// Platform-specific rules appended to the system prompt (empty on Linux, whose
     /// rules are the prompt's defaults).
     fn notes(&mut self) -> String {
@@ -54,6 +51,10 @@ pub trait Platform: Backend {
     fn changed_since(&mut self, _path: &str, _since: SystemTime) -> bool {
         false
     }
+
+    /// The user's Stop for the run that starts: a platform whose single effects take long (a long
+    /// text typed key by key) checks it on the way. The default leaves it to the step boundaries.
+    fn set_cancel(&mut self, _cancel: Option<Arc<AtomicBool>>) {}
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

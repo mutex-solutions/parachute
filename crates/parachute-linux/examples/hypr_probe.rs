@@ -69,7 +69,7 @@ fn main() -> anyhow::Result<()> {
                 }
             }
         }
-        Some("open") => println!("{}", parachute_linux::launch::open(&args[1])?),
+        Some("open") => println!("{}", parachute_linux::launch::open(&args[1])?.note),
         Some("exec") => hypr::dispatch(&Dispatch::Exec {
             cmd: args[1..].join(" "),
             rule: None,
