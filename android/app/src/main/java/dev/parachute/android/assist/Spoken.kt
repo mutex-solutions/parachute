@@ -21,8 +21,12 @@ object Spoken {
     /**
      * [answer]: `yes`, `no` or `unclear` to the question. [stop], [goodbye]: nothing but that was said. [stopsWork]:
      * the looser test during a task. [next]: the words read against an [Offer]; [task] is what to run for `told`.
+     * [onlyAnswer]: a bare yes or no, which is no request when nothing was asked.
      */
-    data class Meaning(val answer: String, val stop: Boolean, val goodbye: Boolean, val stopsWork: Boolean, val next: String, val task: String)
+    data class Meaning(
+        val answer: String, val stop: Boolean, val goodbye: Boolean, val stopsWork: Boolean, val next: String, val task: String,
+        val onlyAnswer: Boolean,
+    )
 
     private fun core(request: JSONObject): JSONObject =
         runCatching { JSONObject(Core.nativeRun(AndroidHost.shared, request.toString())) }.getOrDefault(JSONObject())
@@ -40,7 +44,7 @@ object Spoken {
         val r = core(request)
         return Meaning(
             r.optString("answer").ifBlank { "unclear" }, r.optBoolean("stop"), r.optBoolean("goodbye"), r.optBoolean("stops_work"),
-            r.optString("next").ifBlank { "request" }, r.optString("task"),
+            r.optString("next").ifBlank { "request" }, r.optString("task"), r.optBoolean("only_answer"),
         )
     }
 }
