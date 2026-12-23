@@ -491,7 +491,7 @@ pub fn heard(request: &Value) -> Value {
         Consent::No => "no",
         Consent::Unclear => "unclear",
     };
-    let next = [Offer::TryAgain, Offer::DidItWork, Offer::Tell]
+    let next = [Offer::TryAgain, Offer::DidItWork, Offer::Tell, Offer::Retry]
         .into_iter()
         // "That's all, thanks" ends the session; it is no answer, whatever was asked.
         .find(|o| o.name() == part("offer") && !is_goodbye(text))
@@ -800,6 +800,11 @@ mod tests {
                 "{offer}: it closes"
             );
         }
+        // "I can't do that": nothing was asked, so a stop closes, and "try again" runs it again.
+        assert_eq!(offered("retry", "Try again.")["next"], "again");
+        assert_eq!(offered("retry", "No, stop.")["next"], "stopped");
+        assert_eq!(offered("retry", "Open the clock")["next"], "request");
+        assert_eq!(offered("retry", "yes")["next"], "later");
         let told = offered("tell", "Anna Schmidt");
         assert_eq!(told["next"], "told");
         assert!(
@@ -860,7 +865,7 @@ mod tests {
 
     #[test]
     fn settings_need_a_key_and_a_model_and_refuse_public_cleartext() {
-        let ok = json!({"api": "anthropic", "base_url": "http://192.0.2.10:8317", "key": "k", "model": "m", "check_model": " "});
+        let ok = json!({"api": "anthropic", "base_url": "http://10.0.0.5:8317", "key": "k", "model": "m", "check_model": " "});
         let s = Settings::parse(&ok).unwrap();
         assert_eq!((s.api, s.check_model, s.jev_key), (Api::Anthropic, None, None));
         assert_eq!(
@@ -888,7 +893,7 @@ mod tests {
     #[test]
     fn cleartext_is_for_private_hosts_only() {
         for url in [
-            "http://192.0.2.10:8317",
+            "http://10.0.0.5:8317",
             "http://192.168.1.5/v1",
             "http://172.20.0.1",
             "http://100.101.102.103:8080",

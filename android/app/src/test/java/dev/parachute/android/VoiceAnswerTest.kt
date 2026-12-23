@@ -602,6 +602,38 @@ class VoiceAnswerTest : AppTest() {
         assertEquals(listOf("first", "first"), started)
     }
 
+    /** "I can't do that": nothing is asked, and "try again" still runs the same task (first-run bug M4). */
+    @Test fun tryAgainAlsoWorksWhenNothingWasAsked() {
+        offered("retry", ""); say("yes"); idle(500)
+        assertEquals(listOf("first"), started)
+        say("try again")
+        until("it runs again") { started.size == 2 }
+        assertEquals(listOf("first", "first"), started)
+    }
+
+    @Test fun aStopClosesWhenNothingWasAsked() {
+        for (stop in listOf("stop", "wait, stop")) {
+            val s = offered("retry", ""); say(stop)
+            until("it closes") { idle(100); !AssistantService.isOpen }
+            assertEquals(stop, listOf("first"), started)
+            s.onDestroy(); idle(); started.clear()
+        }
+    }
+
+    @Test fun aNewRequestRunsWhenNothingWasAsked() {
+        offered("retry", ""); say("open the calculator")
+        until("it runs") { started.size == 2 }
+        assertEquals(listOf("first", "open the calculator"), started)
+    }
+
+    @Test fun tryAgainIsOnlyForAWhile() {
+        offered("retry", "")
+        TaskRunner.offer = TaskRunner.offer?.copy(until = 0)
+        say("try again")
+        until("a request of its own") { started.size == 2 }
+        assertEquals("try again", started[1])
+    }
+
     @Test fun aHesitationLeavesTheOfferOpen() {
         val s = offered("try_again", "Want me to try again?")
         val offer = TaskRunner.offer

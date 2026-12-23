@@ -81,6 +81,7 @@ const DANGLING_PAIRS: &[&str] = &[
     "a message",
     "an email",
     "plan first",
+    "plan 1st",
     "you know",
     "i mean",
     "let's see",
@@ -157,6 +158,12 @@ pub fn completeness(text: &str) -> Sense {
     if WHOLE.contains(&whole.as_str()) || crate::utterance::is_stop(text) {
         return Sense::Complete;
     }
+    // "Plan first" as speech recognition may write it. Only alone: "open plan 1" is a request.
+    let opening = ["hey", "ok", "okay", "please", "parachute", "and", "so"];
+    let said = w.iter().position(|x| !opening.contains(&x.as_str())).unwrap_or(0);
+    if ["plan 1", "plan one"].contains(&w[said..].join(" ").as_str()) {
+        return Sense::Incomplete;
+    }
     if DANGLING.contains(&last.as_str()) {
         return Sense::Incomplete;
     }
@@ -191,6 +198,9 @@ mod tests {
             "I want to, um",
             "open Firefox,",
             "Plan first:",
+            "Plan 1.",
+            "Plan 1st.",
+            "Okay, plan 1.",
             "rename the folder…",
             "Ouvre les",
         ] {
@@ -208,6 +218,7 @@ mod tests {
             "Stop!",
             "Okay, cancel that.",
             "Turn on dark mode.",
+            "Open plan 1.",
         ] {
             assert_eq!(completeness(s), Sense::Complete, "{s}");
         }

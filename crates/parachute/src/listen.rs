@@ -443,6 +443,11 @@ pub fn run(a: ListenArgs) -> Result<i32> {
                 standing = Some(o);
                 continue;
             }
+            // Nothing was asked, so the stop is for the session.
+            Some((Next::Stopped, o)) if !o.offer.asks() => {
+                say(STOPPED, true);
+                break;
+            }
             Some((Next::No | Next::Stopped, _)) => {
                 say(STOPPED, true);
                 continue;
@@ -975,6 +980,11 @@ mod tests {
             outcome(End::GaveUp, "Which Anna should I write to?").offer(),
             Some(Offer::Tell)
         );
+        // Bug M4 of the first-run test: "try again" was a new request after this end.
+        assert_eq!(
+            outcome(End::GaveUp, "The app called Zebra Planner was not found.").offer(),
+            Some(Offer::Retry)
+        );
         // Never after a no, a stop, or a key that is refused again.
         assert_eq!(outcome(End::Refused, "x").offer(), None);
         assert_eq!(outcome(End::Stopped, "x").offer(), None);
@@ -991,7 +1001,7 @@ mod tests {
             "Dừng lại.",
             "Stop! Don't do that!",
         ] {
-            for offer in [Offer::Tell, Offer::TryAgain, Offer::DidItWork] {
+            for offer in [Offer::Tell, Offer::TryAgain, Offer::DidItWork, Offer::Retry] {
                 assert_eq!(after_offer(offer, stop), Next::Stopped, "{offer:?} {stop}");
             }
         }
@@ -999,6 +1009,7 @@ mod tests {
         assert_eq!(after_offer(Offer::Tell, "The next bus stop."), Next::Told);
         assert_eq!(after_offer(Offer::TryAgain, "yes"), Next::Again);
         assert_eq!(after_offer(Offer::DidItWork, "no"), Next::No);
+        assert_eq!(after_offer(Offer::Retry, "Try again."), Next::Again);
     }
 
     #[test]

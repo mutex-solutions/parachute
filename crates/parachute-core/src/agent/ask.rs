@@ -35,6 +35,8 @@ pub enum Offer {
     DidItWork,
     /// The planner needs something only the user knows; its words already ask for it.
     Tell,
+    /// It cannot be done, and the user was told why. Nothing is asked; "try again" still works.
+    Retry,
 }
 
 impl Offer {
@@ -44,15 +46,23 @@ impl Offer {
             Self::TryAgain => "try_again",
             Self::DidItWork => "did_it_work",
             Self::Tell => "tell",
+            Self::Retry => "retry",
         }
     }
 
-    /// What is said after the outcome. Empty when the outcome's own words are the question.
+    /// Whether the user was asked something. If not, a stop does not answer the offer: it closes
+    /// the session.
+    pub fn asks(self) -> bool {
+        self != Self::Retry
+    }
+
+    /// What is said after the outcome. Empty when the outcome's own words are the question, or when
+    /// nothing is asked.
     pub fn question(self) -> &'static str {
         match self {
             Self::TryAgain => TRY_AGAIN,
             Self::DidItWork => "Did that work?",
-            Self::Tell => "",
+            Self::Tell | Self::Retry => "",
         }
     }
 }
@@ -62,8 +72,12 @@ pub const TRY_AGAIN: &str = "Want me to try again?";
 
 /// "Try again", "retry": a yes to [`TRY_AGAIN`] in the user's own words.
 pub fn asks_again(reply: &str) -> bool {
-    let words: Vec<String> = word_list(reply)
+    let words = word_list(reply);
+    // "No, try again."
+    let from = usize::from(words.first().is_some_and(|w| w == "no"));
+    let words: Vec<String> = words
         .into_iter()
+        .skip(from)
         .filter(|w| {
             ![
                 "please",
@@ -75,6 +89,16 @@ pub fn asks_again(reply: &str) -> bool {
                 "parachute",
                 "it",
                 "that",
+                "can",
+                "could",
+                "you",
+                "let's",
+                "hey",
+                "thanks",
+                "thank",
+                "now",
+                "so",
+                "well",
             ]
             .contains(&w.as_str())
         })
@@ -86,6 +110,10 @@ pub fn asks_again(reply: &str) -> bool {
         "do again",
         "one more time",
         "once more",
+        "do one more time",
+        "do once more",
+        "try once more",
+        "try one more time",
     ]
     .contains(&words.join(" ").as_str())
 }
@@ -185,6 +213,10 @@ pub fn after_offer(offer: Offer, reply: &str) -> Next {
     let plain_no = plan::interpret(reply) == PlanDecision::Reject && consent(reply, "") == Consent::No;
     let yes = consent(reply, offer.question()) == Consent::Yes;
     match offer {
+        Offer::Retry if asks_again(reply) => Next::Again,
+        // Nothing was asked, so a bare yes or no answers nothing. "Try again" may still come.
+        Offer::Retry if only_an_answer(reply) => Next::Later,
+        Offer::Retry => Next::Request,
         _ if hesitates(reply) => Next::Later,
         _ if plain_no => Next::No,
         Offer::Tell => Next::Told,
@@ -229,7 +261,8 @@ impl Outcome {
             End::ModelError => Some(Offer::TryAgain),
             End::Unverified => Some(Offer::DidItWork),
             End::GaveUp if self.summary.trim_end().ends_with(['?', '？']) => Some(Offer::Tell),
-            End::Done | End::Refused | End::Stopped | End::GaveUp => None,
+            End::GaveUp => Some(Offer::Retry),
+            End::Done | End::Refused | End::Stopped => None,
         }
     }
 }
@@ -506,6 +539,14 @@ mod tests {
             (Offer::DidItWork, "turn on dark mode", Request),
             (Offer::Tell, "Anna Schmidt", Told),
             (Offer::Tell, "never mind", No),
+            (Offer::Retry, "Try again.", Again),
+            (Offer::Retry, "yes, try again", Again),
+            (Offer::Retry, "Could you try that again, please?", Again),
+            (Offer::Retry, "Yes.", Later),
+            (Offer::Retry, "No.", Later),
+            (Offer::Retry, "um", Later),
+            (Offer::Retry, "Don't try again", Request),
+            (Offer::Retry, "Open the calculator", Request),
         ] {
             assert_eq!(after_offer(offer, said), next, "{offer:?} {said}");
         }
@@ -519,10 +560,24 @@ mod tests {
             "retry",
             "Again",
             "one more time",
+            "Can you try again?",
+            "Let's try it once more.",
+            "Hey Parachute, try again",
+            "Try again, thank you.",
+            "No, try again.",
+            "Do it one more time.",
         ] {
             assert!(asks_again(y), "{y}");
         }
-        for n in ["again tomorrow", "yes", "open the clock", "don't try again"] {
+        for n in [
+            "again tomorrow",
+            "yes",
+            "open the clock",
+            "don't try again",
+            "no, don't try again",
+            "not again",
+            "no thanks",
+        ] {
             assert!(!asks_again(n), "{n}");
         }
     }
