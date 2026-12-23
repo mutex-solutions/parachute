@@ -4,7 +4,7 @@
 # Not published yet. How to publish and update it: docs/maintainers/releasing.md.
 # scripts/aur-update.sh sets pkgver and the checksums from a release's SHA256SUMS.
 pkgname=parachute-bin
-pkgver=0.4.3
+pkgver=0.4.4
 pkgrel=1
 pkgdesc="An open, voice-triggered screen agent for Omarchy (Hyprland) and GNOME"
 arch=('x86_64' 'aarch64')
