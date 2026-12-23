@@ -201,7 +201,10 @@ impl VoiceStep<'_> {
                 Consent::No
             } else {
                 match ask::consent(&h.text, &short) {
-                    Consent::Yes if h.over_own_voice => Consent::Unclear,
+                    Consent::Yes if h.over_own_voice => {
+                        eprintln!("parachute listen: said over my own voice, no yes: {:?}", h.text);
+                        Consent::Unclear
+                    }
                     Consent::Yes if !pcm::said_to_the_microphone(&h.pcm) => {
                         eprintln!("parachute listen: too quiet for a yes: {:?}", h.text);
                         Consent::Unclear

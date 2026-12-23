@@ -29,6 +29,9 @@ const SECRETS: &[&str] = &[
     "credential",
     "credentials",
     "contraseña",
+    "clave",
+    "kennwort",
+    "geheimzahl",
     "senha",
     "wachtwoord",
     "hasło",
@@ -70,6 +73,8 @@ const WITH_NUMBER: &[&str] = &[
     "код",
     "combination",
 ];
+/// How many words may stand between "code" and its number.
+const NEAR: usize = 8;
 /// "The key is …", "login: …": what follows is the secret, whatever it looks like.
 const NAMED: &[&str] = &["key", "login", "code", "código", "codice", "код"];
 /// After "the key is", these begin where it is or how it is, and not what.
@@ -84,16 +89,9 @@ const NO_VALUE: &[&str] = &[
 pub fn holds_secret(text: &str) -> bool {
     let words = word_list(text);
     let joined = format!(" {} ", words.join(" "));
-    let digits = |w: &str| w.chars().filter(char::is_ascii_digit).count();
     words.iter().any(|w| SECRETS.contains(&w.as_str()))
         || SECRET_PHRASES.iter().any(|p| joined.contains(&format!(" {p} ")))
-        || words.iter().any(|w| WITH_NUMBER.contains(&w.as_str()))
-            && words.iter().map(|w| digits(w)).sum::<usize>() >= 3
-        || words.windows(3).any(|w| {
-            NAMED.contains(&w[0].as_str())
-                && matches!(w[1].as_str(), "is" | "es" | "ist" | "est" | "è")
-                && !NO_VALUE.contains(&w[2].as_str())
-        })
+        || (0..words.len()).any(|i| numbered(&words, i) || named(&words[i..]))
         || text
             .to_lowercase()
             .split_whitespace()
@@ -102,6 +100,37 @@ pub fn holds_secret(text: &str) -> bool {
             .any(|w| w[0].strip_suffix(':').is_some_and(|n| NAMED.contains(&n)) && !NO_VALUE.contains(&w[1]))
         || text.split_whitespace().any(looks_generated)
         || long_number(text)
+}
+
+/// A word such as "code" at `i`, with three digits or more in the words around it. Not the program
+/// "Visual Studio Code".
+fn numbered(words: &[String], i: usize) -> bool {
+    let near = &words[i.saturating_sub(NEAR)..words.len().min(i + NEAR + 1)];
+    WITH_NUMBER.contains(&words[i].as_str())
+        && !(i > 0 && matches!(words[i - 1].as_str(), "studio" | "vs" | "claude"))
+        && near
+            .iter()
+            .map(|w| w.chars().filter(char::is_ascii_digit).count())
+            .sum::<usize>()
+            >= 3
+}
+
+/// "key is sunshine", "key for the Wi-Fi is sunshine".
+fn named(words: &[String]) -> bool {
+    let is = |w: &String| matches!(w.as_str(), "is" | "es" | "ist" | "est" | "è");
+    if !words.first().is_some_and(|w| NAMED.contains(&w.as_str())) {
+        return false;
+    }
+    let reach = match words.get(1).map(String::as_str) {
+        Some("for" | "of" | "to" | "für" | "de" | "del" | "di") => 7,
+        _ => 2,
+    };
+    words
+        .iter()
+        .take(reach)
+        .position(is)
+        .and_then(|at| words.get(at + 1))
+        .is_some_and(|v| !NO_VALUE.contains(&v.as_str()))
 }
 
 /// "sk-4fTq9ZxA…", "s3cr3t-Pass", "ghp_x1…": letters and digits mixed the way no name is.
@@ -173,6 +202,9 @@ mod tests {
             "The Wi-Fi key is sunshine.",
             "Wi-Fi key: sunshine",
             "Your code is 12 34 56.",
+            "The key for the Wi-Fi is sunshine.",
+            "La clave es girasol.",
+            "Das Kennwort ist sonnenblume.",
             "Tu código es 204913.",
             "The key is AKIAIOSFODNN7EXAMPLE.",
             "It is AKIAIOSFODNN7EXAMPLE.",
@@ -196,6 +228,7 @@ mod tests {
             "github.com/dinhlongviolin1/parachute has 12 stars.",
             "Meeting on 2026-12-24 at 10:00",
             "The key is under the mat.",
+            "Open Visual Studio Code and tell me the date Today is Thursday, 24 December 2026.",
             "The code is ready.",
             "The file is android/app/src/main/Main2Activity.kt",
             "It is in ~/Documents/Work/Projects/Plan2026",

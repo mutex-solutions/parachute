@@ -561,21 +561,66 @@ fn id_parts(ui: &Ui) -> Vec<String> {
 pub fn on_payment_page(ui: &Ui) -> bool {
     !in_terminal(ui)
         && !id_parts(ui).iter().any(|p| DOCUMENT_APPS.contains(&p.as_str()))
+        && !title_parts(ui)
+            .iter()
+            .any(|p| DOCUMENT_SITES.contains(&p.as_str()))
         && has_any(&fold(ui.window.as_deref().unwrap_or("")), CHECKOUT_TITLES)
 }
 
 /// Whether the keyboard goes to a browser's address bar ("Address line 1" is a field of a form).
-pub fn in_address_bar(ui: &Ui) -> bool {
-    focused(ui).is_some_and(|n| {
-        let name = fold(&n.name);
-        name.contains("address bar")
-            || name.contains("search bar")
-            || name.contains("search or enter address")
-    })
+pub fn is_address_bar(node: &Node) -> bool {
+    let name = fold(&node.name);
+    name.contains("address bar") || name.contains("search bar") || name.contains("search or enter address")
+}
+
+/// Everyday words that name a bank or a shop's till only as the name of the site, which stands last.
+const MONEY_WORDS: &[&str] = &["bank", "banking", "wallet", "momo", "stripe"];
+/// Titles of pages that move money, wherever they are.
+const MONEY_TITLES: &[&str] = &[
+    "send money",
+    "transfer money",
+    "bank transfer",
+    "money transfer",
+    "transfer funds",
+    "überweisung",
+    "virement",
+    "transferencia",
+    "bonifico",
+    "chuyển tiền",
+    "chuyển khoản",
+];
+/// Sites whose titles name a document.
+const DOCUMENT_SITES: &[&str] = &[
+    "google docs",
+    "google sheets",
+    "google slides",
+    "google drive",
+    "google keep",
+    "notion",
+    "overleaf",
+    "github",
+    "gitlab",
+    "gmail",
+];
+
+/// The parts of the window's title without the browser's name: "Your order", "Demo Shop".
+fn title_parts(ui: &Ui) -> Vec<String> {
+    let title = fold(ui.window.as_deref().unwrap_or(""));
+    let mut parts: Vec<String> = title
+        .split(['|', '–', '—', ':', '·'])
+        .flat_map(|p| p.split(" - "))
+        .map(|p| p.trim().to_string())
+        .filter(|p| !p.is_empty())
+        .collect();
+    let browser = |p: &String| p.split_whitespace().any(|w| super::policy::BROWSERS.contains(&w));
+    if parts.len() > 1 && parts.last().is_some_and(browser) {
+        parts.pop();
+    }
+    parts
 }
 
 /// Whether the app or the site in front is one where any risky press can move money. A site is a
-/// short part of the title: "Accounts | Chase Bank" is one, "Bank holiday plans - Gmail" is not.
+/// part of the title: "Accounts | Bank of America" is one, "Bank holiday plans - Gmail" is not.
 fn money_place(ui: &Ui) -> bool {
     let names_money = |p: &str| {
         MONEY_APPS
@@ -589,17 +634,15 @@ fn money_place(ui: &Ui) -> bool {
     if parts.iter().any(|p| DOCUMENT_APPS.contains(&p.as_str())) {
         return false;
     }
-    let title = fold(ui.window.as_deref().unwrap_or(""));
-    title
-        .split(['|', '–', '—', ':', '·'])
-        .flat_map(|p| p.split(" - "))
-        .any(|site| {
-            let words: Vec<&str> = site
+    let parts = title_parts(ui);
+    let last = parts.len().saturating_sub(1);
+    parts.iter().enumerate().any(|(i, part)| {
+        has_any(part, MONEY_TITLES)
+            || part
                 .split(|c: char| !c.is_alphanumeric())
-                .filter(|w| !w.is_empty())
-                .collect();
-            words.len() <= 2 && words.iter().any(|w| names_money(w))
-        })
+                .filter(|w| names_money(w))
+                .any(|w| i == last || !MONEY_WORDS.iter().any(|m| w.starts_with(m) || w.ends_with(m)))
+    })
 }
 
 /// Whether a command line spends money.

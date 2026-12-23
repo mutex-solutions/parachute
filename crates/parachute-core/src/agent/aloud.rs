@@ -159,6 +159,7 @@ fn press(label: &str, subject: &str, to: Option<&str>, app: Option<&str>) -> Str
         let verb = capital(verb);
         return match (named, to) {
             (_, Some(to)) if sends => format!("{verb} it to {to}{in_app}?"),
+            (Some(it), None) if verb == "Send" => format!("{NO_RECIPIENT} {verb} {it}?"),
             (Some(it), _) => format!("{verb} {it}?"),
             _ if hidden => format!("{NOT_NAMED} {verb} it{place}?"),
             _ if verb == "Send" => format!("{NO_RECIPIENT} {verb} it{place}?"),
@@ -195,7 +196,7 @@ fn press(label: &str, subject: &str, to: Option<&str>, app: Option<&str>) -> Str
         // A word the lists do not know, maybe of another language.
         Some(l) if hidden => format!("{NOT_NAMED} Press {}{place}?", capital(&l)),
         Some(l) if !which.is_empty() => format!("Press {}, for{which}{in_app}?", capital(&l)),
-        Some(l) => format!("Press {}{place}?", capital(&l)),
+        Some(l) => format!("{LOOK} Press {}{place}?", capital(&l)),
         // The control has a verb we know, but the rest is not for reading out.
         None if VERBS.contains(&verb) => format!("{NOT_NAMED} {} it{place}?", capital(verb)),
         None => format!("{LOOK} Press the button I marked{place}?"),

@@ -81,22 +81,21 @@ fn risky_action(ui: &Ui, effect: &Effect) -> Option<String> {
                 Action::Focus => None,
                 // Where a value cannot be set, the platform focuses the node and types.
                 Action::SetValue(text) => {
-                    risky_typing(ui, Some(node), text).or_else(|| line_break_sends(ui, text))
+                    risky_typing(ui, Some(node), text).or_else(|| line_break_sends(ui, Some(node), text))
                 }
             }
         }
         Effect::Key { chord, .. } => risky_key(ui, chord),
-        Effect::Type { text, .. } => {
-            risky_typing(ui, risk::focused(ui), text).or_else(|| line_break_sends(ui, text))
-        }
+        Effect::Type { text, .. } => risky_typing(ui, risk::focused(ui), text)
+            .or_else(|| line_break_sends(ui, risk::focused(ui), text)),
         Effect::Shell(cmd) => risky_shell(cmd).then(|| format!("run `{}`", printable(cmd))),
         _ => None,
     }
 }
 
 /// A line break in typed text presses Enter in the middle of it.
-fn line_break_sends(ui: &Ui, text: &str) -> Option<String> {
-    if text.contains(['\n', '\r']) && enter_pays(ui) {
+fn line_break_sends(ui: &Ui, node: Option<&Node>, text: &str) -> Option<String> {
+    if text.contains(['\n', '\r']) && enter_pays(ui, node) {
         return Some(format!(
             "type text with a line break in {} (a payment page)",
             app_name(ui, "this app")
@@ -110,9 +109,10 @@ fn line_break_sends(ui: &Ui, text: &str) -> Option<String> {
     })
 }
 
-/// Whether Enter now may place an order: the keyboard is in a field of a payment page.
-fn enter_pays(ui: &Ui) -> bool {
-    risk::on_payment_page(ui) && !risk::in_address_bar(ui) && risk::focused(ui).is_none_or(risk::takes_text)
+/// Whether Enter in `node` may place an order: it is a field of a payment page, or nobody knows
+/// where the keyboard is.
+fn enter_pays(ui: &Ui, node: Option<&Node>) -> bool {
+    risk::on_payment_page(ui) && node.is_none_or(|n| risk::takes_text(n) && !risk::is_address_bar(n))
 }
 
 /// Whether a chord presses Enter, alone or with other keys.
@@ -159,7 +159,7 @@ fn risky_key(ui: &Ui, chord: &str) -> Option<String> {
         return None;
     }
     // Enter in a field of a checkout form places the order.
-    if has("enter") && enter_pays(ui) {
+    if has("enter") && enter_pays(ui, risk::focused(ui)) {
         return Some(format!(
             "press {chord} in {} (a payment page)",
             app_name(ui, "this app")
@@ -216,7 +216,7 @@ const SEND_ON_ENTER: &[&str] = &[
 ];
 /// The same by a part of the id: `org.telegram.desktop`, `TelegramDesktop`, `chrome-discord.com__…`.
 const CHATS: &[&str] = &["telegram", "signal", "slack", "discord", "whatsapp"];
-const BROWSERS: &[&str] = &[
+pub(super) const BROWSERS: &[&str] = &[
     "chromium",
     "chrome",
     "firefox",
@@ -667,6 +667,17 @@ mod tests {
         let what = risky_label(&ui, &typed("123\n")).expect("asks");
         assert!(About::step(&ui, &what).payment, "{what}");
         assert_eq!(risky_label(&ui, &typed("123")), None);
+        // Set, and not typed, while the focus is elsewhere: the platform may type it all the same.
+        ui.nodes.push(Node::new(9, "button", "Show details"));
+        ui.focus = Some(9);
+        let set = Effect::Act {
+            window: "w".into(),
+            id: 1,
+            action: Action::SetValue("123\n".into()),
+        };
+        let what = risky_label(&ui, &set).expect("asks");
+        assert!(About::step(&ui, &what).payment, "{what}");
+        ui.focus = Some(1);
         ui.nodes[0].name = "Address and search bar".into();
         assert_eq!(risky_label(&ui, &typed("a.example\n")), None);
     }
@@ -689,6 +700,14 @@ mod tests {
         let send = "click \"Send\"";
         assert!(pays("com.squareup.cash", "", send));
         assert!(pays("chromium", "Accounts | Chase Bank - Chromium", send));
+        for title in [
+            "Send money with Zelle - Bank of America - Chromium",
+            "Accounts - Bank of America - Chromium",
+            "Zelle | Your bank account overview - Chromium",
+        ] {
+            assert!(pays("chromium", title, send), "{title}");
+        }
+        assert!(!pays("chromium", "Payment plan - Google Docs - Chromium", send));
         assert!(pays("com.paypal.android.p2pmobile", "", send));
         assert!(pays("foot", "", "run `bitcoin-cli sendtoaddress abc 1`"));
         assert!(!pays("foot", "", "run `mv payment.pdf old`"));

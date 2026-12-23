@@ -128,6 +128,10 @@ class VoiceAnswerTest : AppTest() {
         // 200 ms of knocking, 600 ms of quiet, a faint "yes" of 400 ms, quiet: all within the last 2.5 s.
         for (i in 0 until 100) both.add(when (i) { in 5..14 -> 6000.0; in 45..64 -> 80.0; else -> 12.0 }, i * 20L)
         assertTrue("the last sound is the faint one", !both.loud(0, 2000))
+        // The same in a room with a fan, where a faint "yes" hardly stands out.
+        val fan = dev.parachute.android.voice.Loudness()
+        for (i in 0 until 140) fan.add(when (i) { in 5..12 -> 2000.0; in 45..64 -> 78.0; else -> 40.0 }, i * 20L)
+        assertTrue("the knock is long over", !fan.loud(0, 2100))
         val clicks = dev.parachute.android.voice.Loudness()
         for (i in 0 until 100) clicks.add(if (i % 12 == 0) 9000.0 else 80.0, i * 20L)
         assertTrue("clicks far apart", !clicks.loud(0, 2000))

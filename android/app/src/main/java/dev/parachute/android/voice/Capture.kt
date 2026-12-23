@@ -103,12 +103,15 @@ class Loudness {
      * few clicks far apart, do not lend a faint "yes" their level.
      */
     fun loud(from: Long, to: Long): Boolean = synchronized(lock) {
-        val heard = frames.filter { it.first in maxOf(from, to - LAST_WORDS_MS)..to }.map { it.second }
-        lastSound(heard).map { it >= ANSWER_RMS }.windowed(ANSWER_WINDOW, partialWindows = true).any { w -> w.count { it } >= ANSWER_FRAMES }
+        val heard = frames.filter { it.first in maxOf(from, to - LAST_WORDS_MS)..to }
+        // The words are the last thing before the end. A knock long before it says nothing about them.
+        val sound = lastSound(heard.map { it.second })
+        if (sound.last < 0 || heard[sound.last].first < to - END_NOTICED_MS) return false
+        heard.slice(sound).map { it.second }.map { it >= ANSWER_RMS }.windowed(ANSWER_WINDOW, partialWindows = true).any { w -> w.count { it } >= ANSWER_FRAMES }
     }
 
     /** The last stretch of [heard] that stands out from the room; all of it when nothing does. */
-    private fun lastSound(heard: List<Double>): List<Double> {
+    private fun lastSound(heard: List<Double>): IntRange {
         val room = maxOf(heard.sorted().getOrElse(heard.size / 5) { 0.0 }, QUIETEST_ROOM)
         var end = -1
         var begin = -1
@@ -125,7 +128,7 @@ class Loudness {
                 sounds = 0
             }
         }
-        return if (end >= 0 && sounds >= ANSWER_FRAMES) heard.subList(begin, end + 1) else heard
+        return if (end >= 0 && sounds >= ANSWER_FRAMES) begin..end else heard.indices
     }
 
     companion object {
@@ -137,10 +140,11 @@ class Loudness {
 
         /** An answer is short, and the end is noticed up to a second after it. */
         private const val LAST_WORDS_MS = 2_500L
+        private const val END_NOTICED_MS = 1_500L
         private const val KEPT = 500
 
-        /** 8 dB over the quietest fifth. */
-        private const val STANDS_OUT = 2.5
+        /** 6 dB over the quietest fifth. */
+        private const val STANDS_OUT = 2.0
         private const val QUIETEST_ROOM = 10.0
 
         /** 300 ms without sound end a stretch. */

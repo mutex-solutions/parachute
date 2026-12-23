@@ -220,37 +220,31 @@ fn repeats(said: &[&str], question: &str) -> bool {
     if question.contains(THEN) || !repeats_action {
         return false;
     }
-    // "photos and notes": a yes to one of them is no yes to both.
+    // "photos and notes": a yes to one of them is no yes to both, so it takes the whole list.
     let whole = question.replace(" and everything in it", "");
     let several = whole.contains(" and ");
-    // What stands behind the list is no part of it.
-    let end = [", in ", ", as administrator", ", for "]
-        .iter()
-        .filter_map(|e| whole.find(e))
-        .min();
-    let whole = &whole[..end.unwrap_or(whole.len())];
     if let [one] = object {
         match *one {
             "it" | "them" => return true,
             "that" | "this" => return !several,
-            "both" if several => return true,
+            "all" if several => return true,
+            "both" if several => return whole.matches(" and ").count() == 1 && !whole.contains(", "),
             _ => {}
         }
     }
     if several {
-        let each_named = whole
-            .split(" and ")
-            .flat_map(|p| p.split(", "))
-            .enumerate()
-            .all(|(i, part)| {
-                let name = word_list(part);
-                // The first part begins with the verb.
-                name.get(usize::from(i == 0))
-                    .is_some_and(|n| object.contains(&n.as_str()))
-            });
-        if !each_named {
-            return false;
-        }
+        let end = [" for good", " to ", ", "]
+            .iter()
+            .filter_map(|e| {
+                whole
+                    .rfind(" and ")
+                    .and_then(|a| whole[a..].find(e).map(|n| a + n))
+            })
+            .min();
+        let things = word_list(&whole[..end.unwrap_or(whole.len())]);
+        return things
+            .get(1..)
+            .is_some_and(|t| t.iter().map(String::as_str).eq(object.iter().copied()));
     }
     let mut left = asked[1..].iter();
     let follows = object
@@ -536,6 +530,27 @@ mod tests {
         ] {
             assert_eq!(consent(said, q), Consent::Yes, "{said}");
         }
+        for (q, said) in [
+            (
+                "Delete old photos and old notes for good?",
+                "Yes, delete old notes.",
+            ),
+            (
+                "Delete every log file in Downloads and every txt file in Downloads for good?",
+                "Yes, delete every txt file.",
+            ),
+            (
+                "Delete everything in photos and notes, for good?",
+                "Yes, delete everything in notes.",
+            ),
+            ("Delete a1, b2 and c3 for good?", "Yes, delete both."),
+        ] {
+            assert_eq!(consent(said, q), Consent::Unclear, "{said} / {q}");
+        }
+        assert_eq!(
+            consent("Yes, delete a1, b2 and c3", "Delete a1, b2 and c3 for good?"),
+            Consent::Yes
+        );
         let q = "Delete a1, b2 and c3 for good?";
         assert_eq!(consent("Yes, delete a1 and c3", q), Consent::Unclear);
         let q = "Delete old and everything in it for good?";
