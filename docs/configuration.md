@@ -249,7 +249,11 @@ API keys. Stored in secrets.toml (mode 0600), never in config.toml.
 - **Other environment variables.** When the `PARACHUTE_*` variables and the files say
   nothing, Parachute also reads `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`,
   `ANTHROPIC_BASE_URL`, `OPENAI_API_KEY` and `OPENAI_BASE_URL`. `ANTHROPIC_MODEL` is used
-  only when the Anthropic style is spoken. `PARACHUTE_ENV_FILE` names
+  only when the Anthropic style is spoken. A key from these variables goes only to that
+  vendor's own address, or to the one in its `*_BASE_URL`. With any other
+  `model.base_url` (Ollama, a gateway) it is not sent; if that server wants it, save it as
+  `secrets.api_key`. `parachute config show` says which of them is used or left out.
+  `PARACHUTE_ENV_FILE` names
   the old-format env file to read instead; set it to nothing to read none.
 
 ## Launch overrides

@@ -171,7 +171,6 @@ pub fn pages() -> Vec<Page> {
                     ],
                     None,
                 ),
-                group("Speech server", "", &["secrets.speech_api_key"], None),
             ],
         ),
         page(

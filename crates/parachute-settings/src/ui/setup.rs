@@ -18,6 +18,9 @@ const PAUSE: Duration = Duration::from_millis(700);
 /// The line next to the button before a test.
 const BEFORE: &str = "Tries every section with one tiny request.";
 
+/// Shows what the settings mean in one control.
+type Show = Rc<dyn Fn(&Config)>;
+
 /// Saves a field at once instead of after [`PAUSE`].
 type Flush = Box<dyn Fn()>;
 
@@ -40,6 +43,8 @@ struct Page {
     /// Per section: its id, the help line and the result that takes its place after a test.
     results: RefCell<Vec<(&'static str, gtk::Label, gtk::Label)>>,
     summary: gtk::Label,
+    /// Show what the settings mean in "Voice in" and in "Voice out".
+    pickers: RefCell<Vec<Show>>,
 }
 
 /// The whole page, with its bottom bar.
@@ -86,6 +91,7 @@ pub fn page(ctx: &Rc<Ctx>) -> gtk::Widget {
         flushes: RefCell::new(Vec::new()),
         results: RefCell::new(Vec::new()),
         summary: label(BEFORE, "field-hint"),
+        pickers: RefCell::new(Vec::new()),
     });
     column.append(&page.model_section());
     let places = Places::from_env();
@@ -579,17 +585,32 @@ impl Page {
                 "secrets.elevenlabs_api_key",
                 |t| t.trim().into(),
                 |cfg| cfg.file_value("secrets.elevenlabs_api_key").unwrap_or_default(),
-                |_| {},
+                |page| page.sync_pickers(),
             );
             self.bind(
                 &server,
                 "voice.speech_base_url",
                 |t| t.trim().trim_end_matches('/').into(),
                 |cfg| cfg.effective("voice.speech_base_url").0,
+                |page| page.sync_pickers(),
+            );
+            let server_key = secret("Paste its key, if it wants one");
+            self.bind(
+                &server_key,
+                "secrets.speech_api_key",
+                |t| t.trim().into(),
+                |cfg| cfg.file_value("secrets.speech_api_key").unwrap_or_default(),
                 |_| {},
             );
             let eleven = field("ElevenLabs key", &eleven, None);
-            let server = field("Speech server address", &server, None);
+            let address = field("Speech server address", &server, None);
+            let server_key = field("Speech server key", &server_key, None);
+            let server = gtk::Box::builder()
+                .orientation(gtk::Orientation::Vertical)
+                .spacing(8)
+                .build();
+            server.append(&address);
+            server.append(&server_key);
             section.append(&eleven);
             section.append(&server);
             column.append(&section);
@@ -653,15 +674,29 @@ impl Page {
         }
         {
             let (drop, choices) = (drop.clone(), choices.clone());
-            self.ctx.on_reload(move |cfg| {
+            let show: Show = Rc::new(move |cfg| {
                 let at = setup::current(&choices, cfg, path);
                 drop.set_selected(u32::try_from(at).unwrap_or(0));
                 let note = overridden(cfg, path);
                 drop.set_sensitive(note.is_none());
                 drop.set_tooltip_text(note.as_deref());
             });
+            self.pickers.borrow_mut().push(show.clone());
+            self.ctx.on_reload(move |cfg| show(cfg));
         }
         (drop, choices, note)
+    }
+
+    /// Show what the settings mean now in "Voice in" and "Voice out": without a choice of its
+    /// own, each follows the speech server address and the ElevenLabs key.
+    fn sync_pickers(&self) {
+        let was = self.ctx.loading.replace(true);
+        let cfg = self.ctx.cfg.borrow();
+        for show in self.pickers.borrow().iter() {
+            show(&cfg);
+        }
+        drop(cfg);
+        self.ctx.loading.set(was);
     }
 
     fn checker_section(self: &Rc<Self>) -> gtk::Box {

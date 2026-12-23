@@ -223,9 +223,13 @@ fn run_program(src: &str) -> Result<(LinuxBackend, Result<()>)> {
 }
 
 fn terminal_step() -> Outcome {
-    const FIX: &str = "Install tmux. On Omarchy:\nomarchy-pkg-add tmux";
+    const FIX: &str =
+        "Open the session yourself and look at what tmux says:\ntmux new-session -A -s parachute";
     if !terminal::available() {
-        return failed(anyhow!("The program tmux is missing"), FIX);
+        return failed(
+            anyhow!("The program tmux is missing"),
+            "Install tmux. On Omarchy:\nomarchy-pkg-add tmux",
+        );
     }
     let (a, b) = sum_parts();
     let (src, marker) = terminal_program(a, b);

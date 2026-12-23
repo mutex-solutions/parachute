@@ -12,7 +12,7 @@ pub const SESSION: &str = "parachute";
 /// The session by its exact name. A bare name also matches one that only starts with it, so
 /// commands ended up in the user's own `parachute-lab` session.
 const EXACT: &str = "=parachute";
-/// The same where tmux expects a window: without the colon it would look for one of that name
+/// The same where tmux expects a window or a pane: without the colon it would look for one of that name
 /// and then fall back to the start of a session's name after all.
 const EXACT_WINDOWS: &str = "=parachute:";
 
@@ -43,25 +43,22 @@ pub fn available() -> bool {
 
 pub fn ensure() -> Result<()> {
     if !exists() {
-        let home = std::env::var("HOME").unwrap_or_else(|_| "/".into());
-        tmux(&[
-            "new-session",
-            "-d",
-            "-s",
-            SESSION,
-            "-x",
-            "200",
-            "-y",
-            "50",
-            "-c",
-            &home,
-            PAGER_ENV[0],
-            PAGER_ENV[1],
-        ])?;
-        tmux(&["set-option", "-t", EXACT, "history-limit", "5000"])?;
+        create(&[])?;
         wait_for_prompt();
     }
     Ok(())
+}
+
+fn create(server: &[&str]) -> Result<()> {
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/".into());
+    let mut new = server.to_vec();
+    new.extend(["new-session", "-d", "-s", SESSION, "-x", "200", "-y", "50"]);
+    new.extend(["-c", &home, PAGER_ENV[0], PAGER_ENV[1]]);
+    tmux(&new)?;
+    // tmux reads this target as a pane, so without the colon it looks for a window of that name.
+    let mut history = server.to_vec();
+    history.extend(["set-option", "-t", EXACT_WINDOWS, "history-limit", "5000"]);
+    tmux(&history).map(drop)
 }
 
 /// The agent's pane, by its id: the oldest one of the session. The user may open more windows in
@@ -403,6 +400,21 @@ mod tests {
         ]);
         let theirs = bash.tmux(&["list-panes", "-s", "-t", "=parachute-lab", "-F", "#{pane_id}"]);
         assert_ne!(bash.pane(), theirs.trim());
+    }
+
+    /// The first command of a new tmux server failed with "no such session: =parachute".
+    #[test]
+    fn a_new_session_is_set_up_without_an_error() {
+        let Some(bash) = Bash::start("fresh") else { return };
+        let socket = bash.socket();
+        let server = ["-S", socket.as_str()];
+        // Another session keeps the server, and its name only starts with ours.
+        bash.tmux(&["rename-session", "-t", SESSION, "parachute-lab"]);
+        create(&server).unwrap();
+        let limit = |session: &str| bash.tmux(&["show-options", "-t", session, "-v", "history-limit"]);
+        assert_eq!(limit(EXACT_WINDOWS).trim(), "5000");
+        assert_eq!(limit("=parachute-lab:").trim(), "");
+        assert!(pane(&server).is_ok());
     }
 
     /// cross-linux-opus E: scrolled up (copy mode), and with a second window in front.

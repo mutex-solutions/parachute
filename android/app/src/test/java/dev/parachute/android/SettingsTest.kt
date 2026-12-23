@@ -1,5 +1,6 @@
 package dev.parachute.android
 
+import dev.parachute.android.app.SetupCheck
 import dev.parachute.android.app.SetupForm
 import android.content.Intent
 import android.view.View
@@ -49,6 +50,15 @@ class SettingsTest : AppTest() {
     @Test fun aClearedKeyIsCleared() {
         settings { it.copy(key = "") }
         assertEquals("", SettingsStore(app).load().key)
+    }
+
+    @Test fun theDefaultModelIsTheNewestOfItsFamily() {
+        // Gateways list old models first.
+        val claude = listOf("claude-sonnet-4-20250514", "claude-sonnet-4-5-20250929", "claude-sonnet-5-6-thinking", "claude-sonnet-5-6", "claude-sonnet-5-5")
+        assertEquals("claude-sonnet-5-6", SetupCheck.pickDefault("", claude))
+        assertEquals("claude-sonnet-5-5", SetupCheck.pickDefault("claude-sonnet-5-5", claude))
+        val gpt = listOf("gpt-5-2025-08-07", "gpt-5.4-mini", "openai/gpt-5.10", "gpt-5.5")
+        assertEquals("openai/gpt-5.10", SetupCheck.pickDefault("", gpt))
     }
 
     @Test fun aLateAnswerDoesNotCertifyAnotherKey() {

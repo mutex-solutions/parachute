@@ -120,7 +120,7 @@ fn guess_api(get: &impl Fn(&[&str]) -> Option<String>) -> Result<Api> {
         return Ok(api);
     }
     let Some(key) = get(&["PARACHUTE_API_KEY"]) else {
-        let anthropic = get(&["ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY"]).is_some();
+        let anthropic = vendor_key(Api::Anthropic, get).is_some();
         return Ok(if anthropic { Api::Anthropic } else { Api::OpenAi });
     };
     if base.is_some() {
@@ -143,10 +143,46 @@ fn guess_api(get: &impl Fn(&[&str]) -> Option<String>) -> Result<Api> {
     }
 }
 
+/// The variables a vendor's own tools read, for its key and for its address.
+const fn vendor_vars(api: Api) -> (&'static [&'static str], &'static str) {
+    match api {
+        Api::Anthropic => (
+            &["ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY"],
+            "ANTHROPIC_BASE_URL",
+        ),
+        Api::OpenAi => (&["OPENAI_API_KEY"], "OPENAI_BASE_URL"),
+    }
+}
+
+/// The variable that holds a vendor's key, and the key.
+type NamedKey = (&'static str, String);
+
+fn named(get: &impl Fn(&[&str]) -> Option<String>, names: &[&'static str]) -> Option<NamedKey> {
+    names.iter().find_map(|n| Some((*n, get(&[*n])?)))
+}
+
+/// The key in a vendor's own variable, when the model address is that vendor's: its public host,
+/// or the address its own variable names. `OPENAI_API_KEY` is exported for other programs too, so
+/// it says nothing about a server that was set up for Parachute alone (Ollama, a gateway).
+fn vendor_key(api: Api, get: &impl Fn(&[&str]) -> Option<String>) -> Option<NamedKey> {
+    let (keys, address) = vendor_vars(api);
+    let bare = |url: String| {
+        let url = url.trim().trim_end_matches('/');
+        url.trim_end_matches("/v1").trim_end_matches('/').to_string()
+    };
+    if let Some(base) = get(&["PARACHUTE_BASE_URL"])
+        && vendor_of(&base) != Some(api)
+        && get(&[address]).map(bare) != Some(bare(base))
+    {
+        return None;
+    }
+    named(get, keys)
+}
+
 /// The vendor whose own host `url` names.
-fn vendor_of(url: &str) -> Option<Api> {
+pub fn vendor_of(url: &str) -> Option<Api> {
     let rest = url.trim().split_once("://").map_or(url.trim(), |(_, r)| r);
-    let authority = rest.split(['/', '?', '#']).next()?;
+    let authority = rest.split(['/', '\\', '?', '#']).next()?;
     let host = authority
         .rsplit('@')
         .next()?
@@ -174,7 +210,8 @@ impl HttpModel {
     /// the vendor a run would send it to. `var` looks up a variable; first match wins:
     /// PARACHUTE_BASE_URL / PARACHUTE_API_KEY / PARACHUTE_MODEL / PARACHUTE_API (anthropic|openai),
     /// then ANTHROPIC_BASE_URL + ANTHROPIC_AUTH_TOKEN or ANTHROPIC_API_KEY,
-    /// then OPENAI_BASE_URL + OPENAI_API_KEY.
+    /// then OPENAI_BASE_URL + OPENAI_API_KEY. A vendor's key is left out when PARACHUTE_BASE_URL
+    /// is someone else's address.
     pub fn resolve(var: impl Fn(&str) -> Option<String>, model_override: Option<&str>) -> Result<Self> {
         let get = |names: &[&str]| names.iter().find_map(|n| var(n).filter(|v| !v.trim().is_empty()));
         let api = match get(&["PARACHUTE_API"]).as_deref().map(str::trim) {
@@ -183,20 +220,19 @@ impl HttpModel {
             None | Some("auto") => guess_api(&get)?,
             Some(other) => bail!("PARACHUTE_API must be anthropic or openai, not {other:?}"),
         };
-        let (base, key, default_model) = match api {
+        let (base, default_model) = match api {
             Api::Anthropic => (
                 get(&["PARACHUTE_BASE_URL", "ANTHROPIC_BASE_URL"])
                     .unwrap_or_else(|| "https://api.anthropic.com".into()),
-                get(&["PARACHUTE_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY"]),
                 "claude-sonnet-5-5",
             ),
             Api::OpenAi => (
                 get(&["PARACHUTE_BASE_URL", "OPENAI_BASE_URL"])
                     .unwrap_or_else(|| "https://api.openai.com".into()),
-                get(&["PARACHUTE_API_KEY", "OPENAI_API_KEY"]),
                 "gpt-6.3-astra",
             ),
         };
+        let key = get(&["PARACHUTE_API_KEY"]).or_else(|| Some(vendor_key(api, &get)?.1));
         // A server of one's own (Ollama, llama.cpp) often wants no key.
         let own_server = api == Api::OpenAi && get(&["PARACHUTE_BASE_URL", "OPENAI_BASE_URL"]).is_some();
         let key = key.or_else(|| own_server.then(String::new)).context(
@@ -209,6 +245,28 @@ impl HttpModel {
             .or_else(|| get(&["ANTHROPIC_MODEL"]).filter(|_| api == Api::Anthropic))
             .unwrap_or_else(|| default_model.into());
         Ok(Self::new(api, &base, &key, &model))
+    }
+
+    /// The key a run takes from a vendor's own variable, because PARACHUTE_API_KEY has none.
+    pub fn vendor_key(api: Api, var: impl Fn(&str) -> Option<String>) -> Option<NamedKey> {
+        let get = |names: &[&str]| names.iter().find_map(|n| var(n).filter(|v| !v.trim().is_empty()));
+        if get(&["PARACHUTE_API_KEY"]).is_some() {
+            return None;
+        }
+        vendor_key(api, &get)
+    }
+
+    /// The variable with a vendor's key that is not sent, because PARACHUTE_BASE_URL is not that
+    /// vendor's address, when no other key is set.
+    pub fn withheld_key(var: impl Fn(&str) -> Option<String>) -> Option<&'static str> {
+        let get = |names: &[&str]| names.iter().find_map(|n| var(n).filter(|v| !v.trim().is_empty()));
+        let both = [Api::OpenAi, Api::Anthropic];
+        if get(&["PARACHUTE_API_KEY"]).is_some() || both.iter().any(|a| vendor_key(*a, &get).is_some()) {
+            return None;
+        }
+        both.iter()
+            .find_map(|a| named(&get, vendor_vars(*a).0))
+            .map(|(name, _)| name)
     }
 
     /// A client from explicit settings, for hosts that have no environment (the Android app).
@@ -661,6 +719,58 @@ mod tests {
         assert_eq!(at("https://api.anthropic.com"), Api::Anthropic);
         assert_eq!(vendor_of("https://gw.example/anthropic.com"), None);
         assert_eq!(vendor_of("https://api.openai.com@gw.example"), None);
+        assert_eq!(vendor_of("https://gw.example\\@api.openai.com"), None);
+    }
+
+    /// A key exported for other programs went to the local server that was set up without one.
+    #[test]
+    fn a_vendors_key_goes_only_to_that_vendors_address() {
+        let sent = |vars: &[(&str, &str)]| {
+            let var = |n: &str| vars.iter().find(|(k, _)| *k == n).map(|(_, v)| v.to_string());
+            let m = HttpModel::resolve(var, None).unwrap();
+            (m.api, m.key, HttpModel::withheld_key(var))
+        };
+        const LOCAL: (&str, &str) = ("PARACHUTE_BASE_URL", "http://localhost:11434/v1");
+        const OPENAI: (&str, &str) = ("OPENAI_API_KEY", "made-up-openai");
+        const ANTHROPIC: (&str, &str) = ("ANTHROPIC_API_KEY", "made-up-anthropic");
+        let none = |withheld| (Api::OpenAi, String::new(), Some(withheld));
+        assert_eq!(sent(&[LOCAL, OPENAI]), none("OPENAI_API_KEY"));
+        assert_eq!(
+            sent(&[LOCAL, OPENAI, ("PARACHUTE_API", "openai")]),
+            none("OPENAI_API_KEY")
+        );
+        // Nor does such a key decide how the server is spoken to.
+        assert_eq!(sent(&[LOCAL, ANTHROPIC]), none("ANTHROPIC_API_KEY"));
+        // Another vendor's address, and one that only looks right.
+        for url in ["https://api.anthropic.com.example", "https://api.openai.com"] {
+            assert!(
+                sent(&[("PARACHUTE_BASE_URL", url), ANTHROPIC]).1.is_empty(),
+                "{url}"
+            );
+        }
+        // Its own address, or the one its own variable names.
+        let openai = (Api::OpenAi, "made-up-openai".to_string(), None);
+        assert_eq!(sent(&[OPENAI]), openai);
+        assert_eq!(
+            sent(&[OPENAI, ("PARACHUTE_BASE_URL", "https://api.openai.com/v1")]),
+            openai
+        );
+        assert_eq!(sent(&[OPENAI, ("OPENAI_BASE_URL", "https://gw.example")]), openai);
+        assert_eq!(
+            sent(&[LOCAL, OPENAI, ("OPENAI_BASE_URL", "http://localhost:11434/")]),
+            openai
+        );
+        // Parachute's own key always goes to the address the user chose.
+        assert_eq!(
+            sent(&[
+                LOCAL,
+                OPENAI,
+                ("PARACHUTE_API", "openai"),
+                ("PARACHUTE_API_KEY", "mine")
+            ])
+            .1,
+            "mine"
+        );
     }
 
     #[test]

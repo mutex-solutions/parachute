@@ -3,6 +3,7 @@
 use anyhow::{Context, Result, bail};
 use clap::Subcommand;
 use parachute_config::{Config, Paths, schema, store};
+use parachute_core::agent::model::HttpModel;
 
 #[derive(Subcommand)]
 pub enum ConfigCmd {
@@ -78,6 +79,9 @@ pub fn run(cmd: ConfigCmd) -> Result<()> {
             let k = schema::key(&key).with_context(|| unknown(&key))?;
             let (value, _) = Config::load()?.effective(k.path);
             println!("{}", if reveal { value } else { k.shown(&value) });
+            if let Some(key) = other_key(&Config::load()?).filter(|_| k.path == MODEL_KEY) {
+                eprintln!("note: {}", key.said());
+            }
         }
         ConfigCmd::Set { key, value } => {
             let secret = schema::key(&key).with_context(|| unknown(&key))?.is_secret();
@@ -212,12 +216,53 @@ fn unknown(key: &str) -> String {
     format!("unknown setting `{key}` (list them with `parachute config schema`)")
 }
 
+const MODEL_KEY: &str = "secrets.api_key";
+
+/// What becomes of a key in a vendor's own variable when `secrets.api_key` is not set.
+enum OtherKey {
+    /// Runs send it: the variable and the key.
+    Used(&'static str, String),
+    /// `model.base_url` is not that vendor's address, so it stays here.
+    Withheld(&'static str),
+}
+
+impl OtherKey {
+    fn said(&self) -> String {
+        match self {
+            Self::Used(name, _) => format!("{name} is used"),
+            Self::Withheld(name) => format!("{name} is set too, but is not sent to model.base_url"),
+        }
+    }
+}
+
+fn other_key(c: &Config) -> Option<OtherKey> {
+    let var = |n: &str| c.var(n);
+    if let Some(name) = HttpModel::withheld_key(var) {
+        return Some(OtherKey::Withheld(name));
+    }
+    let api = HttpModel::resolve(var, None).ok()?.api;
+    HttpModel::vendor_key(api, var).map(|(name, key)| OtherKey::Used(name, key))
+}
+
 fn show(json: bool) -> Result<()> {
     let c = Config::load()?;
+    let other = other_key(&c);
+    // The model key in use, the vendors' own variables included.
+    let in_use = |k: &schema::Key| match &other {
+        Some(OtherKey::Used(name, key)) if k.path == MODEL_KEY => {
+            let from = if store::env_overrides(name) {
+                store::Source::Env
+            } else {
+                store::Source::LegacyEnv
+            };
+            (key.clone(), from)
+        }
+        _ => c.effective(k.path),
+    };
     if json {
         let mut map = serde_json::Map::new();
         for k in schema::KEYS {
-            let (value, source) = c.effective(k.path);
+            let (value, source) = in_use(k);
             let value = k.shown(&value);
             map.insert(
                 k.path.into(),
@@ -234,20 +279,18 @@ fn show(json: bool) -> Result<()> {
             section = k.section();
             out.push_str(&format!("\n[{section}]\n"));
         }
-        let (value, source) = c.effective(k.path);
+        let (value, source) = in_use(k);
         let value = k.shown(&value);
         let shown = if value.is_empty() {
             "(unset)".to_string()
         } else {
             value
         };
-        out.push_str(&format!(
-            "{:<20} {:<40} # {}
-",
-            k.name(),
-            shown,
-            source.name()
-        ));
+        out.push_str(&format!("{:<20} {:<40} # {}", k.name(), shown, source.name()));
+        if let Some(key) = other.as_ref().filter(|_| k.path == MODEL_KEY) {
+            out.push_str(&format!("; {}", key.said()));
+        }
+        out.push('\n');
     }
     let problems = c.problems();
     if !problems.is_empty() {

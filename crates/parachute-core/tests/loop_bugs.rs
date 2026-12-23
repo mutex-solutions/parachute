@@ -34,6 +34,9 @@ struct Desk {
     slow: Duration,
     /// Added to the screen by the second effect.
     second: Option<Node>,
+    /// What every read after the first one shows.
+    settled: Option<Ui>,
+    reads: usize,
 }
 
 impl Desk {
@@ -49,6 +52,8 @@ impl Desk {
             fails: None,
             slow: Duration::ZERO,
             second: None,
+            settled: None,
+            reads: 0,
         }
     }
 }
@@ -59,6 +64,14 @@ impl Backend for Desk {
     }
     fn snapshot(&self) -> &Ui {
         self.mock.snapshot()
+    }
+    fn refresh(&mut self) {
+        self.reads += 1;
+        if self.reads > 1
+            && let Some(ui) = self.settled.take()
+        {
+            self.mock = Mock::new(ui, Vec::new());
+        }
     }
     fn advance(&mut self, until: u64) {
         self.mock.advance(until)
@@ -1158,6 +1171,41 @@ fn a_claude_model_name_is_not_sent_to_openai() {
     let claude = ("ANTHROPIC_MODEL", "claude-x");
     assert_eq!(resolve(&[("OPENAI_API_KEY", "made-up"), claude]), "gpt-6.3-astra");
     assert_eq!(resolve(&[("ANTHROPIC_API_KEY", "made-up"), claude]), "claude-x");
+}
+
+/// smoke-040 #4: the battery level stood in the status bar, which only the first read showed, so
+/// a right answer was "not confirmed".
+#[test]
+fn the_checker_gets_the_screen_an_answer_was_read_from() {
+    let asked = |task: &str, settled: Option<Ui>| {
+        let mut first = ui();
+        first
+            .nodes
+            .push(Node::new(2, "text", "Battery charging, 100 percent."));
+        let mut desk = Desk {
+            settled,
+            ..Desk::new(first)
+        };
+        let mut check = checker(&[Verdict::Confirmed]);
+        let model = script(&[r#"{"done":"Your battery is at 100%."}"#]);
+        let opts = Options::default();
+        run_task(
+            &mut desk,
+            &model,
+            &mut check,
+            &mut AllowAll,
+            task,
+            &opts,
+            &mut |_| (),
+        );
+        check.asked.take().pop().unwrap()
+    };
+    let gone = asked("What is my battery level", Some(ui()));
+    assert!(gone.contains("SCREEN THE ANSWER WAS READ FROM"), "{gone}");
+    assert!(gone.contains("100 percent"), "{gone}");
+    // The same screen is not sent twice, and an action is judged by how the screen is now.
+    assert!(!asked("What is my battery level", None).contains("100 percent"));
+    assert!(!asked("Charge the battery", Some(ui())).contains("100 percent"));
 }
 
 // ---- what the person hears ------------------------------------------------------------------

@@ -4,6 +4,7 @@
 
 use parachute_config::Config;
 use parachute_config::speech::{DICTATION, Places};
+use parachute_core::agent::model::{Api, HttpModel, vendor_of};
 
 pub const TITLE: &str = "Set up Parachute";
 pub const HELP: &str = "One key is enough. Everything else has a working default.";
@@ -32,6 +33,7 @@ pub const KEYS: &[&str] = &[
     "voice.stt",
     "voice.tts",
     "voice.speech_base_url",
+    "secrets.speech_api_key",
     "secrets.elevenlabs_api_key",
     "secrets.typesafe_api_key",
 ];
@@ -125,17 +127,15 @@ pub struct Endpoint {
 
 impl Endpoint {
     pub fn of(cfg: &Config) -> Self {
-        let env = |names: &[&str]| {
-            names
-                .iter()
-                .find_map(|n| std::env::var(n).ok().filter(|v| !v.trim().is_empty()))
-                .unwrap_or_default()
-        };
+        // As runs do: a vendor's own key counts only for that vendor's address.
+        let vendor = |api| HttpModel::vendor_key(api, |n| cfg.var(n)).map_or(String::new(), |(_, key)| key);
         let eff = |k: &str| cfg.effective(k).0.trim().to_string();
-        let anthropic = env(&["ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY"]);
-        let openai = env(&["OPENAI_API_KEY"]);
+        let anthropic = vendor(Api::Anthropic);
+        let openai = vendor(Api::OpenAi);
         let (key, address) = (eff("secrets.api_key"), eff("model.base_url"));
-        let openai_only = key.is_empty() && anthropic.is_empty() && !openai.is_empty();
+        // A server of one's own without a key is spoken to in the OpenAI style.
+        let own_server = !address.is_empty() && vendor_of(&address).is_none();
+        let openai_only = key.is_empty() && anthropic.is_empty() && (own_server || !openai.is_empty());
         let provider = Provider::of(&eff("model.provider"), &address, openai_only);
         let key = match provider {
             _ if !key.is_empty() => key,
@@ -197,8 +197,19 @@ pub fn chat_models(ids: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// The model to select from a list: the current one when it is listed, else the first of
-/// the preferred families, else the first that can plan. Empty for an empty list.
+/// The version in `id` after the name of its `family`: `[4, 5]` for `claude-sonnet-4-5-20250929`.
+/// Four digits or more are a date.
+fn version(id: &str, family: &str) -> Vec<u32> {
+    let rest = id.split_once(family).map_or("", |(_, rest)| rest);
+    rest.split(['-', '.', '@', ':', '_'])
+        .skip_while(|part| part.is_empty())
+        .map_while(|part| part.parse().ok().filter(|_| part.len() < 4))
+        .collect()
+}
+
+/// The model to select from a list: the current one when it is listed, else the newest of
+/// the preferred families (the plain name before its variants), else the first that can plan.
+/// Empty for an empty list.
 pub fn pick_default(current: &str, ids: &[String]) -> String {
     if !current.is_empty() && ids.iter().any(|id| id == current) {
         return current.to_string();
@@ -206,7 +217,12 @@ pub fn pick_default(current: &str, ids: &[String]) -> String {
     let chat = chat_models(ids);
     PREFERRED
         .iter()
-        .find_map(|w| chat.iter().find(|id| id.to_lowercase().contains(w)))
+        .find_map(|w| {
+            // The first of equals wins, whatever order the server lists them in.
+            chat.iter()
+                .filter(|id| id.to_lowercase().contains(w))
+                .min_by_key(|id| (std::cmp::Reverse(version(&id.to_lowercase(), w)), id.len()))
+        })
         .or(chat.first())
         .cloned()
         .unwrap_or_default()
@@ -368,6 +384,15 @@ mod tests {
     }
 
     #[test]
+    fn a_server_without_a_key_is_shown_as_other() {
+        let c = cfg("own-server", &[("model.base_url", "http://localhost:11434/v1")]);
+        let e = Endpoint::of(&c);
+        assert_eq!((e.provider, e.key.as_str()), (Provider::Other, ""));
+        let c = cfg("vendor", &[("model.base_url", "https://api.anthropic.com")]);
+        assert_eq!(Endpoint::of(&c).provider, Provider::Anthropic);
+    }
+
+    #[test]
     fn an_address_needs_a_scheme() {
         assert!(has_scheme("") && has_scheme("https://a.b/v1") && has_scheme("http://localhost:1"));
         assert!(!has_scheme("api.openai.com/v1") && !has_scheme("file:///etc/passwd"));
@@ -381,6 +406,17 @@ mod tests {
         assert_eq!(pick_default("gone", &ids), "claude-sonnet-5-6");
         assert_eq!(pick_default("", &list(&["whisper-1", "qwen4", "llama"])), "qwen4");
         assert_eq!(pick_default("", &[]), "");
+        // Gateways list old models first.
+        let ids = [
+            "claude-sonnet-4-20250514",
+            "claude-sonnet-4-5-20250929",
+            "claude-sonnet-5-6-thinking",
+            "claude-sonnet-5-6",
+            "claude-sonnet-5-5",
+        ];
+        assert_eq!(pick_default("", &list(&ids)), "claude-sonnet-5-6");
+        let ids = ["gpt-5-2025-08-07", "gpt-5.4-mini", "openai/gpt-5.10", "gpt-5.5"];
+        assert_eq!(pick_default("", &list(&ids)), "openai/gpt-5.10");
         assert_eq!(
             parse_models(r#"{"data":[{"id":"a"},{"x":1},{"id":"b"}]}"#),
             ["a", "b"]
@@ -402,6 +438,8 @@ mod tests {
         assert_eq!(choices[current(&choices, &c, "voice.stt")].backend, "elevenlabs");
         let c = cfg("server", &[("voice.speech_base_url", "http://h/v1")]);
         assert_eq!(choices[current(&choices, &c, "voice.stt")].backend, "local");
+        // The address alone turns the voice on too.
+        assert_eq!(outs[current(&outs, &c, "voice.tts")].backend, "local");
 
         // A tool that was removed since, and a command written by hand, stay visible.
         let c = cfg(

@@ -100,7 +100,17 @@ fn model() -> Found {
     let start = Instant::now();
     match model.complete("You are a connection test.", &[ask]) {
         Ok(_) => works(&model.model, start),
-        Err(e) => (Some(false), plain(&format!("{e:#}"), &model.model)),
+        Err(e) => {
+            let error = format!("{e:#}");
+            let refused = ["HTTP 401", "HTTP 403"].iter().any(|s| error.contains(s));
+            match HttpModel::withheld_key(|n| std::env::var(n).ok()).filter(|_| refused) {
+                Some(name) => (
+                    Some(false),
+                    format!("This address wants a key. {name} is not sent there: paste the key in Settings."),
+                ),
+                None => (Some(false), plain(&error, &model.model)),
+            }
+        }
     }
 }
 
@@ -147,6 +157,18 @@ fn plain(error: &str, model: &str) -> String {
     }
 }
 
+/// A speech service's error. A speech server has its own key, not the model's.
+fn speech_error(error: &str, name: &str) -> String {
+    let refused = ["HTTP 401", "HTTP 403"].iter().any(|s| error.contains(s));
+    if refused && name == SPEECH_SERVER {
+        "The speech server refused the key, or needs one. Check Speech server key.".into()
+    } else {
+        plain(error, "")
+    }
+}
+
+const SPEECH_SERVER: &str = "speech server";
+
 /// The name people know a speech backend by.
 fn service(backend: &str, command: Option<String>) -> String {
     match backend {
@@ -167,7 +189,7 @@ fn service(backend: &str, command: Option<String>) -> String {
                     |d| d.title.to_string(),
                 )
         }
-        _ => "speech server".into(),
+        _ => SPEECH_SERVER.into(),
     }
 }
 
@@ -196,7 +218,7 @@ fn voice_in() -> Found {
         .collect();
     match stt.transcribe(&tone, parachute_voice::pcm::RATE) {
         Ok(_) => works(&name, start),
-        Err(e) => (Some(false), plain(&format!("{e:#}"), "")),
+        Err(e) => (Some(false), speech_error(&format!("{e:#}"), &name)),
     }
 }
 
@@ -252,7 +274,7 @@ fn voice_out() -> Found {
             Some(false),
             format!("{name} made no sound. Check it, or pick another option."),
         ),
-        Err(e) => (Some(false), plain(&format!("{e:#}"), "")),
+        Err(e) => (Some(false), speech_error(&format!("{e:#}"), &name)),
     }
 }
 
@@ -308,5 +330,9 @@ mod tests {
         assert_eq!(service("command", Some("superwhisper".into())), "Superwhisper");
         assert_eq!(service("command", Some("espeak-ng --stdin".into())), "espeak-ng");
         assert_eq!(service("local", None), "speech server");
+        // Its key is not the model's.
+        let refused = "speech-to-text request failed: HTTP 401: no";
+        assert!(speech_error(refused, "speech server").contains("Speech server key"));
+        assert!(speech_error(refused, "ElevenLabs").starts_with("The key was refused"));
     }
 }

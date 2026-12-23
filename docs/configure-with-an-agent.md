@@ -315,7 +315,9 @@ Notes on keys:
 - `checker.jev` only matters when a TypeSafe key is set, here or in the environment.
 - Environment variables that Parachute also honours without a config key:
   `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL`, `OPENAI_API_KEY`,
-  `OPENAI_BASE_URL` (used when the `PARACHUTE_*` ones and the files say nothing).
+  `OPENAI_BASE_URL` (used when the `PARACHUTE_*` ones and the files say nothing). Their keys
+  are not sent to another `model.base_url`, such as a local server; `parachute config show`
+  says which one is used or left out.
 
 ## Android
 
