@@ -18,7 +18,7 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 fn runtime_dir() -> Option<PathBuf> {
     if let Some(v) = std::env::var_os("XDG_RUNTIME_DIR") {
@@ -30,13 +30,41 @@ fn runtime_dir() -> Option<PathBuf> {
 
 /// The running instance: `HYPRLAND_INSTANCE_SIGNATURE`, or, when that is
 /// missing (started from systemd, SSH or another terminal), the live
-/// instance found under `$XDG_RUNTIME_DIR/hypr`.
+/// instance found under `$XDG_RUNTIME_DIR/hypr`. A signature left over from a compositor that
+/// is gone (a tmux session outlives a Hyprland restart) is replaced by the live one.
 pub fn instance_dir() -> Option<PathBuf> {
-    let sig = std::env::var("HYPRLAND_INSTANCE_SIGNATURE")
+    let hypr = runtime_dir()?.join("hypr");
+    let named = std::env::var("HYPRLAND_INSTANCE_SIGNATURE")
         .ok()
-        .filter(|v| !v.trim().is_empty())
-        .or_else(infer_instance_signature)?;
-    Some(runtime_dir()?.join("hypr").join(sig))
+        .filter(|v| !v.trim().is_empty());
+    let wayland = std::env::var("WAYLAND_DISPLAY").ok();
+    choose_instance(&hypr, named.as_deref(), wayland.as_deref())
+}
+
+fn choose_instance(hypr: &Path, named: Option<&str>, wayland: Option<&str>) -> Option<PathBuf> {
+    let live = live_instances(hypr, wayland);
+    let Some(named) = named else {
+        return select_instance(live).map(|c| hypr.join(c.signature));
+    };
+    let dir = hypr.join(named);
+    if is_live(&dir) {
+        return Some(dir);
+    }
+    // Never guess between seats: only our own display's instance, or the only one there is.
+    let only = live.len() == 1;
+    match select_instance(live) {
+        Some(c) if only || c.wayland_display_matches => Some(hypr.join(c.signature)),
+        _ => Some(dir),
+    }
+}
+
+/// Its socket is there and, if its lock file names a process, that process runs.
+fn is_live(dir: &Path) -> bool {
+    dir.join(".socket.sock").exists()
+        && std::fs::read_to_string(dir.join("hyprland.lock")).map_or(true, |lock| {
+            let pid = lock.lines().next().unwrap_or("").trim();
+            !pid.is_empty() && Path::new("/proc").join(pid).exists()
+        })
 }
 
 pub fn socket() -> Option<PathBuf> {
@@ -55,19 +83,16 @@ struct InstanceCandidate {
     modified: SystemTime,
 }
 
-fn infer_instance_signature() -> Option<String> {
-    let hypr = runtime_dir()?.join("hypr");
-    let wayland = std::env::var("WAYLAND_DISPLAY").ok();
-    let candidates = std::fs::read_dir(hypr)
-        .ok()?
-        .filter_map(|e| {
-            let e = e.ok()?;
-            let path = e.path();
-            let sig = path.file_name()?.to_string_lossy().into_owned();
-            instance_candidate(&path, sig, wayland.as_deref())
-        })
-        .collect();
-    select_instance(candidates).map(|c| c.signature)
+fn live_instances(hypr: &Path, wayland: Option<&str>) -> Vec<InstanceCandidate> {
+    let Ok(dirs) = std::fs::read_dir(hypr) else {
+        return Vec::new();
+    };
+    dirs.filter_map(|e| {
+        let path = e.ok()?.path();
+        let sig = path.file_name()?.to_string_lossy().into_owned();
+        instance_candidate(&path, sig, wayland)
+    })
+    .collect()
 }
 
 /// A directory counts if its `.socket.sock` is a socket and the PID in its
@@ -97,16 +122,42 @@ fn select_instance(c: Vec<InstanceCandidate>) -> Option<InstanceCandidate> {
         .max_by_key(|c| (c.wayland_display_matches, c.modified))
 }
 
+/// How long one request to the compositor may take.
+const IPC_TIMEOUT: Duration = Duration::from_millis(1500);
+
 fn request_at(path: &Path, cmd: &str) -> Result<String> {
+    request_within(path, cmd, IPC_TIMEOUT)
+}
+
+/// One request, answered in full within `limit`. A window title may hold any bytes, so the
+/// reply is not required to be UTF-8.
+fn request_within(path: &Path, cmd: &str, limit: Duration) -> Result<String> {
+    let end = Instant::now() + limit;
+    // A zero timeout would mean "wait forever" to the socket.
+    let left = || {
+        end.saturating_duration_since(Instant::now())
+            .max(Duration::from_millis(1))
+    };
     let mut s = UnixStream::connect(path).with_context(|| format!("connect {}", path.display()))?;
-    s.set_read_timeout(Some(Duration::from_millis(1500)))?;
-    s.set_write_timeout(Some(Duration::from_millis(1500)))?;
+    s.set_write_timeout(Some(left()))?;
     s.write_all(cmd.as_bytes())?;
     // Close our half so the reply never waits on the read timeout.
     let _ = s.shutdown(std::net::Shutdown::Write);
-    let mut out = String::new();
-    s.read_to_string(&mut out)?;
-    Ok(out)
+    let mut out = Vec::new();
+    let mut chunk = [0u8; 16 * 1024];
+    loop {
+        s.set_read_timeout(Some(left()))?;
+        match s.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => out.extend_from_slice(&chunk[..n]),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e).context("no answer from Hyprland"),
+        }
+        if Instant::now() >= end {
+            bail!("Hyprland's answer took longer than {} ms", limit.as_millis());
+        }
+    }
+    Ok(String::from_utf8_lossy(&out).into_owned())
 }
 
 fn request(cmd: &str) -> Result<String> {
@@ -317,15 +368,37 @@ pub fn parse_clients(json: &str) -> Vec<Window> {
         .unwrap_or_default()
 }
 
-pub fn active_window() -> Option<Window> {
-    let reply = request("j/activewindow").ok()?;
-    window(serde_json::from_str::<Client>(reply.trim()).ok()?)
+/// The focused window; `Ok(None)` when the compositor says there is none (an empty workspace).
+/// An error means it could not be asked, which says nothing about the desktop.
+pub fn active_within(limit: Duration) -> Result<Option<Window>> {
+    let path = socket().context("not a Hyprland session")?;
+    parse_active(&request_within(&path, "j/activewindow", limit)?)
 }
 
+fn parse_active(reply: &str) -> Result<Option<Window>> {
+    let v: Value = serde_json::from_str(reply.trim()).context("j/activewindow")?;
+    if v.as_object().is_some_and(serde_json::Map::is_empty) {
+        return Ok(None);
+    }
+    Ok(window(serde_json::from_value(v)?))
+}
+
+/// Every open window. An error is not "no windows".
+pub fn clients_within(limit: Duration) -> Result<Vec<Window>> {
+    let path = socket().context("not a Hyprland session")?;
+    let reply = request_within(&path, "j/clients", limit)?;
+    let all: Vec<Client> = serde_json::from_str(reply.trim()).context("j/clients")?;
+    Ok(all.into_iter().filter_map(window).collect())
+}
+
+/// [`active_within`] for callers that only show things: no answer reads as no window.
+pub fn active_window() -> Option<Window> {
+    active_within(IPC_TIMEOUT).ok().flatten()
+}
+
+/// [`clients_within`] for callers that only show things: no answer reads as no windows.
 pub fn clients() -> Vec<Window> {
-    request("j/clients")
-        .map(|r| parse_clients(&r))
-        .unwrap_or_default()
+    clients_within(IPC_TIMEOUT).unwrap_or_default()
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -412,17 +485,27 @@ const WAKE_EVENTS: &[&str] = &[
 /// lets its queue fill, so a thread drains the socket continuously.
 pub struct Events {
     rx: Receiver<String>,
+    /// The reader's socket, to end it with.
+    stream: UnixStream,
+}
+
+/// Ends the reader thread, which otherwise lives until the next window event.
+impl Drop for Events {
+    fn drop(&mut self) {
+        let _ = self.stream.shutdown(std::net::Shutdown::Both);
+    }
 }
 
 impl Events {
     pub fn open() -> Option<Events> {
         let path = instance_dir()?.join(".socket2.sock");
         let stream = UnixStream::connect(path).ok()?;
+        let reader = stream.try_clone().ok()?;
         let (tx, rx) = channel();
         std::thread::Builder::new()
             .name("hypr-events".into())
             .spawn(move || {
-                for line in BufReader::new(stream).lines() {
+                for line in BufReader::new(reader).lines() {
                     let Ok(line) = line else { return };
                     let name = line.split(">>").next().unwrap_or("");
                     if WAKE_EVENTS.contains(&name) && tx.send(line).is_err() {
@@ -431,7 +514,7 @@ impl Events {
                 }
             })
             .ok()?;
-        Some(Events { rx })
+        Some(Events { rx, stream })
     }
 
     /// Wait up to `timeout` for an event; drain the rest. True if one came.
@@ -580,6 +663,112 @@ mod tests {
         );
         assert_eq!(w.stable_id.as_deref(), Some("18a2b"));
         assert_eq!(w.selector(), "address:0x1");
+    }
+
+    fn test_dir(name: &str) -> PathBuf {
+        let dir = PathBuf::from(format!("../../target/hypr-test-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// hunt-linux-fable #14.
+    #[test]
+    fn a_title_that_is_not_utf8_hides_no_window() {
+        let dir = test_dir("latin1");
+        let path = dir.join(".socket.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            s.read_to_end(&mut Vec::new()).unwrap();
+            s.write_all(
+                b"[{\"address\":\"0x1\",\"title\":\"caf\xe9\"},{\"address\":\"0x2\",\"title\":\"Notes\"}]",
+            )
+            .unwrap();
+        });
+        let ws = parse_clients(&request_at(&path, "j/clients").unwrap());
+        assert_eq!(ws.len(), 2);
+        assert_eq!(ws[1].title, "Notes");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// hunt-linux-astra #31: a slow trickle must not restart the clock with every read.
+    #[test]
+    fn a_request_ends_at_its_limit() {
+        let dir = test_dir("slow");
+        let path = dir.join(".socket.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            while s.write_all(b" ").is_ok() {
+                std::thread::sleep(Duration::from_millis(30));
+            }
+        });
+        let start = Instant::now();
+        assert!(request_within(&path, "j/clients", Duration::from_millis(100)).is_err());
+        assert!(
+            start.elapsed() < Duration::from_millis(600),
+            "{:?}",
+            start.elapsed()
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// hunt-linux-astra #18.
+    #[test]
+    fn no_window_and_no_answer_are_different() {
+        assert_eq!(parse_active("{}").unwrap(), None);
+        assert!(parse_active("").is_err());
+        assert_eq!(
+            parse_active(r#"{"address":"0x7"}"#).unwrap().unwrap().address,
+            "0x7"
+        );
+    }
+
+    /// hunt-linux-fable #19.
+    #[test]
+    fn a_stale_signature_gives_way_to_the_live_instance() {
+        let hypr = test_dir("stale");
+        let live = hypr.join("live");
+        std::fs::create_dir_all(&live).unwrap();
+        let _l = std::os::unix::net::UnixListener::bind(live.join(".socket.sock")).unwrap();
+        std::fs::write(
+            live.join("hyprland.lock"),
+            format!("{}\nwayland-1\n", std::process::id()),
+        )
+        .unwrap();
+        assert_eq!(choose_instance(&hypr, Some("deadbeef"), None), Some(live.clone()));
+        assert_eq!(choose_instance(&hypr, None, None), Some(live.clone()));
+        // Two live seats and no hint which is ours: keep what was named.
+        let other = hypr.join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        let _o = std::os::unix::net::UnixListener::bind(other.join(".socket.sock")).unwrap();
+        std::fs::write(
+            other.join("hyprland.lock"),
+            format!("{}\nwayland-2\n", std::process::id()),
+        )
+        .unwrap();
+        assert_eq!(
+            choose_instance(&hypr, Some("deadbeef"), None),
+            Some(hypr.join("deadbeef"))
+        );
+        assert_eq!(
+            choose_instance(&hypr, Some("deadbeef"), Some("wayland-2")),
+            Some(other.clone())
+        );
+        assert_eq!(choose_instance(&hypr, Some("other"), None), Some(other));
+        let _ = std::fs::remove_dir_all(hypr);
+    }
+
+    /// hunt-linux-astra #32.
+    #[test]
+    fn dropping_the_event_reader_closes_its_socket() {
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        let (_tx, rx) = channel();
+        drop(Events { rx, stream: ours });
+        let mut left = Vec::new();
+        theirs.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        assert_eq!((&theirs).read_to_end(&mut left).unwrap(), 0);
     }
 
     fn mon(id: i32, x: i32, y: i32, scale: f64) -> Monitor {

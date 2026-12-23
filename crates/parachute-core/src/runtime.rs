@@ -221,7 +221,13 @@ impl<'p, B: Backend> Session<'p, B> {
             }
             _ => {
                 self.backend.refresh();
-                let effect = resolve(self.backend.snapshot(), step)?;
+                let mut effect = resolve(self.backend.snapshot(), step);
+                if effect.is_err() && self.backend.snapshot().partial {
+                    // Something in the window gave no answer; often it does a moment later.
+                    self.backend.refresh();
+                    effect = resolve(self.backend.snapshot(), step);
+                }
+                let effect = effect?;
                 self.backend.dispatch(effect).map_err(Reason::Dispatch)?;
                 self.stats.acknowledged += 1;
             }
@@ -416,13 +422,19 @@ fn resolve(ui: &Ui, step: &Step) -> Result<Effect, Reason> {
             target,
             action,
         } => {
+            let missing = if ui.partial {
+                Reason::Unknown
+            } else {
+                Reason::Missing
+            };
             let mut hits = ui.nodes.iter().filter(|n| n.matches(target));
             let node = match target.nth {
                 // The planner chose one of several identical nodes by its place in the view.
-                Some(n) => hits.nth(n as usize - 1).ok_or(Reason::Missing)?,
+                Some(n) => hits.nth(n as usize - 1).ok_or(missing)?,
                 None => {
-                    let node = hits.next().ok_or(Reason::Missing)?;
-                    if hits.next().is_some() {
+                    let node = hits.next().ok_or(missing)?;
+                    // Part of the window was not read: a twin may be there.
+                    if ui.partial || hits.next().is_some() {
                         return Err(Reason::Ambiguous);
                     }
                     node

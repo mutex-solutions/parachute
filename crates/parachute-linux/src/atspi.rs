@@ -13,14 +13,15 @@
 use anyhow::{Context, Result, anyhow};
 use futures_util::future::join_all;
 use parachute_core::{Node, Ui};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Mutex;
 use std::time::Duration;
-use tokio::time::{Instant, timeout_at};
-use zbus::zvariant::{OwnedObjectPath, OwnedValue};
+use tokio::time::{Instant, timeout, timeout_at};
+use zbus::zvariant::OwnedObjectPath;
 use zbus::{Connection, Proxy};
 
 const ACC: &str = "org.a11y.atspi.Accessible";
+const EDITABLE: &str = "org.a11y.atspi.EditableText";
 const REGISTRY: &str = "org.a11y.atspi.Registry";
 const ROOT: &str = "/org/a11y/atspi/accessible/root";
 const NULL_PATH: &str = "/org/a11y/atspi/null";
@@ -159,6 +160,8 @@ struct Raw {
     value: String,
     /// x, y, width, height relative to the window, if the node has a Component.
     extents: Option<Rect>,
+    /// Part of it gave no answer.
+    partial: bool,
 }
 
 /// A rectangle in window coordinates: x, y, width, height.
@@ -173,14 +176,119 @@ const COORD_WINDOW: u32 = 1;
 
 /// True if `r` lies wholly outside `view`. Empty rectangles (zero width or
 /// height, as toolkits report for nodes they have not laid out) never count
-/// as offscreen, because their position says nothing.
+/// as offscreen, because their position says nothing. Nothing is inside an
+/// empty `view` (two panes that do not overlap).
 fn outside(r: Rect, view: Rect) -> bool {
-    let (x, y, w, h) = r;
-    let (vx, vy, vw, vh) = view;
-    if w <= 0 || h <= 0 || vw <= 0 || vh <= 0 {
+    if r.2 <= 0 || r.3 <= 0 {
         return false;
     }
-    x + w <= vx || y + h <= vy || x >= vx + vw || y >= vy + vh
+    let (_, _, w, h) = intersect(r, view);
+    w <= 0 || h <= 0
+}
+
+/// The common part of two rectangles; without one, its width or height is 0.
+fn intersect(a: Rect, b: Rect) -> Rect {
+    // Toolkits report i32::MIN or MAX for "nowhere", so edges are added in 64 bits.
+    let span = |a: i32, al: i32, b: i32, bl: i32| {
+        let start = a.max(b);
+        let end = (i64::from(a) + i64::from(al)).min(i64::from(b) + i64::from(bl));
+        let len = (end - i64::from(start)).clamp(0, i64::from(i32::MAX));
+        (start, i32::try_from(len).unwrap_or(i32::MAX))
+    };
+    let (x, w) = span(a.0, a.2, b.0, b.2);
+    let (y, h) = span(a.1, a.3, b.1, b.3);
+    (x, y, w, h)
+}
+
+/// Why an action did not happen, or may not have.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Failed {
+    /// The app said no, or was never asked: nothing happened.
+    Refused(String),
+    /// Asked, but no answer came: it may have happened.
+    Unanswered(String),
+}
+
+/// How long an app may take to answer an action. Some answer only when the dialog they opened
+/// is closed again.
+const ACTION_TIMEOUT: Duration = Duration::from_secs(3);
+/// How long one app may take to say its name or state, where others are asked too.
+const APP_TIMEOUT: Duration = Duration::from_millis(250);
+
+fn error_name(e: &zbus::Error) -> Option<&str> {
+    match e {
+        zbus::Error::MethodError(name, _, _) => Some(name.as_str()),
+        _ => None,
+    }
+}
+
+/// The answer to a call got lost, as opposed to an answer that says no.
+fn answer_lost(e: &zbus::Error) -> bool {
+    error_name(e).is_none_or(|n| {
+        ["NoReply", "Timeout", "TimedOut", "Disconnected"]
+            .iter()
+            .any(|lost| n == format!("org.freedesktop.DBus.Error.{lost}"))
+    })
+}
+
+/// The object is gone, as opposed to there but unreadable.
+fn object_gone(e: &zbus::Error) -> bool {
+    error_name(e).is_some_and(|n| {
+        [
+            "UnknownObject",
+            "UnknownMethod",
+            "UnknownInterface",
+            "ServiceUnknown",
+            "NameHasNoOwner",
+        ]
+        .iter()
+        .any(|gone| n == format!("org.freedesktop.DBus.Error.{gone}"))
+    })
+}
+
+/// Which of a node's actions a click means. An app may list "show menu" first, so only known
+/// names count, and then the first that is not known to be something else.
+fn click_action(names: &[&str]) -> Option<usize> {
+    const CLICKS: [&str; 9] = [
+        "click",
+        "press",
+        "doDefault",
+        "do default",
+        "activate",
+        "toggle",
+        "open",
+        "jump",
+        "select",
+    ];
+    const OTHERS: [&str; 10] = [
+        "menu",
+        "scroll",
+        "expand",
+        "collapse",
+        "edit",
+        "focus",
+        "increment",
+        "decrement",
+        "increase",
+        "decrease",
+    ];
+    CLICKS
+        .iter()
+        .find_map(|want| names.iter().position(|n| n.eq_ignore_ascii_case(want)))
+        .or_else(|| {
+            names.iter().position(|n| {
+                let n = n.to_lowercase();
+                !OTHERS.iter().any(|other| n.contains(other))
+            })
+        })
+}
+
+/// The part of a window that identifies it: its address in the compositor, where there is one,
+/// and its accessible object.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Front {
+    pub address: Option<String>,
+    pub root: Option<ObjRef>,
 }
 
 pub struct Atspi {
@@ -189,6 +297,10 @@ pub struct Atspi {
     refs: HashMap<u64, ObjRef>,
     next_id: u64,
     pub max_nodes: usize,
+    /// The window of the last snapshot.
+    pub front: Front,
+    /// The window and the objects of the last snapshot, to retire the ids of those that went.
+    walked: Option<(ObjRef, HashSet<ObjRef>)>,
     /// How long one snapshot may take; the walk stops there and keeps what it read.
     pub deadline: Duration,
     /// Bus name -> process id (0 = unknown). Unique bus names are never
@@ -203,7 +315,22 @@ pub struct Picked {
     /// The window itself, first, then what Chromium hangs beside it
     /// (popups, menus, dialogs) under the same app root.
     pub roots: Vec<ObjRef>,
+    /// Its address in the compositor, if that is where it was found.
+    pub address: Option<String>,
 }
+
+/// What a snapshot is of.
+enum Choice {
+    /// No window is in front, or none belongs to the wanted app.
+    Nothing,
+    /// The compositor knows the window, but its contents cannot be read, for the reason given
+    /// (none = it simply has no accessibility tree, e.g. a terminal).
+    Bare(Box<crate::hypr::Window>, Option<&'static str>),
+    Tree(Picked),
+}
+
+/// Why the contents of a window are not shown.
+const TWINS: &str = "(tree incomplete: this app has several windows that look alike, so their contents are not shown; keys and typing go to the one in front)";
 
 /// U+FFFC, the character AT-SPI text uses for each embedded child object.
 const OBJECT_REPLACEMENT: char = '\u{fffc}';
@@ -221,14 +348,28 @@ fn readable_text(text: &str) -> String {
     }
 }
 
+/// The text of an input field: spaces the user typed are text, so a field with only blanks is
+/// not an empty one. (An empty rich-text field reads as one line break.)
+fn typed_text(text: &str) -> String {
+    if text.contains(OBJECT_REPLACEMENT) || text.chars().all(|c| c == '\n' || c == '\r') {
+        return readable_text(text);
+    }
+    text.to_string()
+}
+
 /// Which app-root children (`(role, name)`) stay when `chosen` is the
-/// targeted window: it, and every child that is not another named frame.
-fn kept_beside_window(children: &[(String, Option<String>)], chosen: usize) -> Vec<bool> {
+/// targeted window: it, and every child that is not a window of its own:
+/// a named frame (GTK 4 calls it `window`), or a dialog whose title is in
+/// `others`, the titles of the app's other windows in the compositor.
+fn kept_beside_window(children: &[(String, Option<String>)], chosen: usize, others: &[String]) -> Vec<bool> {
     children
         .iter()
         .enumerate()
         .map(|(index, (role, name))| {
-            index == chosen || role != "frame" || name.as_deref().is_none_or(|name| name.trim().is_empty())
+            let name = name.as_deref().unwrap_or("").trim();
+            let own_window = matches!(role.as_str(), "frame" | "window")
+                || is_window_role(role) && others.iter().any(|o| o.trim() == name);
+            index == chosen || name.is_empty() || !own_window
         })
         .collect()
 }
@@ -247,13 +388,15 @@ fn is_window_role(role: &str) -> bool {
 
 /// Index of the one window among an app root's children (`(role, name)`)
 /// that `title` names, when the root has at least two windows. An exact name
-/// wins, then a case-insensitive one, then the one name that contains
-/// `title`, ignoring case. A tie at the first rule that matches returns
-/// `None`. With no match at all, the longest name that `title` starts with,
-/// followed by a decoration (` (...)`, ` - ...` or ` — ...`), wins: the
-/// compositor title "PlanetScale - Chromium (Profile 1)" decorates the
-/// AT-SPI frame name "PlanetScale - Chromium".
-fn matching_window(children: &[(String, Option<String>)], title: &str) -> Option<usize> {
+/// wins, then a case-insensitive one. Then come names that only resemble the
+/// title ([`resembles`]): the one the app says is `active`, if it is among
+/// them, else the longest that the title decorates, else the only one that
+/// contains it. A tie at the first rule that matches returns `None`.
+fn matching_window(
+    children: &[(String, Option<String>)],
+    active: Option<usize>,
+    title: &str,
+) -> Option<usize> {
     let windows: Vec<(usize, &str)> = children
         .iter()
         .enumerate()
@@ -264,31 +407,62 @@ fn matching_window(children: &[(String, Option<String>)], title: &str) -> Option
         return None;
     }
     let title = title.trim();
-    let lowered = title.to_lowercase();
-    let rules: [&dyn Fn(&str) -> bool; 3] = [
-        &|name| name == title,
-        &|name| name.to_lowercase() == lowered,
-        &|name| name.to_lowercase().contains(&lowered),
-    ];
-    for rule in rules {
-        let mut matches = windows.iter().filter(|(_, name)| rule(name));
-        if let Some((index, _)) = matches.next() {
-            return matches.next().is_none().then_some(*index);
+    let only = |of: Vec<usize>| (of.len() == 1).then(|| of[0]);
+    let named = |rule: &dyn Fn(&str) -> bool| -> Vec<usize> {
+        windows.iter().filter(|(_, n)| rule(n)).map(|(i, _)| *i).collect()
+    };
+    for exact in [
+        named(&|n| n == title),
+        named(&|n| n.to_lowercase() == title.to_lowercase()),
+    ] {
+        if !exact.is_empty() {
+            return only(exact);
         }
     }
-    let decorated = |name: &str| {
-        let name = name.to_lowercase();
-        !name.is_empty()
-            && lowered.strip_prefix(&name).is_some_and(|rest| {
+    if let Some(a) = active
+        && windows.iter().any(|(i, n)| *i == a && resembles(n, title))
+    {
+        return Some(a);
+    }
+    let longest = windows
+        .iter()
+        .filter(|(_, n)| decorates(title, n))
+        .map(|(_, n)| n.len())
+        .max();
+    if let Some(longest) = longest {
+        return only(named(&|n| n.len() == longest && decorates(title, n)));
+    }
+    only(named(&|n| resembles(n, title)))
+}
+
+/// `title` is `name` with a decoration (` (...)`, ` - ...` or ` — ...`): the
+/// compositor title "PlanetScale - Chromium (Profile 1)" decorates the
+/// AT-SPI frame name "PlanetScale - Chromium".
+fn decorates(title: &str, name: &str) -> bool {
+    let name = name.trim().to_lowercase();
+    !name.is_empty()
+        && title
+            .trim()
+            .to_lowercase()
+            .strip_prefix(&name)
+            .is_some_and(|rest| {
                 rest.starts_with(" (") || rest.starts_with(" - ") || rest.starts_with(" \u{2014} ")
             })
-    };
-    let decorated_matches = windows.iter().filter(|(_, name)| decorated(name));
-    let longest = decorated_matches.clone().map(|(_, name)| name.len()).max()?;
-    let mut longest_matches = decorated_matches.filter(|(_, name)| name.len() == longest);
-    let (index, _) = longest_matches.next()?;
-    longest_matches.next().is_none().then_some(*index)
 }
+
+/// A frame called `name` can be the window the compositor calls `title`.
+fn resembles(name: &str, title: &str) -> bool {
+    let (n, t) = (name.trim().to_lowercase(), title.trim().to_lowercase());
+    !t.is_empty() && n.contains(&t) || decorates(title, name)
+}
+
+/// The process that speaks for a Flatpak app on the bus; its id is not the window's.
+fn is_flatpak_proxy(pid: u32) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/comm")).is_ok_and(|c| c.trim() == "xdg-dbus-proxy")
+}
+
+/// How many objects one snapshot visits, shown or not.
+const MAX_OBJECTS: usize = 6000;
 
 /// How much of one field's or paragraph's text is read.
 const MAX_TEXT: usize = 2000;
@@ -331,14 +505,22 @@ async fn a11y_connection() -> Result<Connection> {
     Ok(conn)
 }
 
+/// How long the accessibility bus may take to let us in.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
+
 impl Atspi {
     pub async fn connect() -> Result<Self> {
+        let conn = tokio::time::timeout(CONNECT_TIMEOUT, a11y_connection())
+            .await
+            .map_err(|_| anyhow!("no answer from the accessibility service: is at-spi2-core running?"))??;
         Ok(Self {
-            conn: a11y_connection().await?,
+            conn,
             ids: HashMap::new(),
             refs: HashMap::new(),
             next_id: 1,
-            max_nodes: 2000,
+            max_nodes: MAX_OBJECTS,
+            front: Front::default(),
+            walked: None,
             deadline: Duration::from_secs(2),
             pids: Mutex::new(HashMap::new()),
         })
@@ -348,17 +530,17 @@ impl Atspi {
         &self.conn
     }
 
-    async fn proxy(&self, obj: &ObjRef, iface: &'static str) -> Result<Proxy<'static>> {
-        Ok(zbus::proxy::Builder::new(&self.conn)
+    async fn proxy(&self, obj: &ObjRef, iface: &'static str) -> zbus::Result<Proxy<'static>> {
+        zbus::proxy::Builder::new(&self.conn)
             .destination(obj.bus.clone())?
             .path(obj.path.clone())?
             .interface(iface)?
             .cache_properties(zbus::proxy::CacheProperties::No)
             .build()
-            .await?)
+            .await
     }
 
-    async fn children(&self, obj: &ObjRef) -> Result<Vec<ObjRef>> {
+    async fn children(&self, obj: &ObjRef) -> zbus::Result<Vec<ObjRef>> {
         let p = self.proxy(obj, ACC).await?;
         let kids: Vec<(String, OwnedObjectPath)> = p.call("GetChildren", &()).await?;
         Ok(kids
@@ -371,12 +553,27 @@ impl Atspi {
             .collect())
     }
 
-    async fn raw(&self, obj: ObjRef, want_children: bool) -> Option<Raw> {
-        let p = self.proxy(&obj, ACC).await.ok()?;
+    async fn states(&self, obj: &ObjRef) -> zbus::Result<BTreeSet<String>> {
+        let p = self.proxy(obj, ACC).await?;
+        let words: Vec<u32> = p.call("GetState", &()).await?;
+        let bits = words.iter().enumerate().flat_map(|(word, bits)| {
+            (0..32)
+                .filter(move |b| bits & (1 << b) != 0)
+                .map(move |b| word * 32 + b)
+        });
+        Ok(bits
+            .filter_map(|b| STATES.get(b))
+            .map(|s| (*s).to_string())
+            .collect())
+    }
+
+    /// Reads one object. `Ok(None)` if it is gone; an error if it is there but gave no answer.
+    async fn raw(&self, obj: ObjRef, want_children: bool) -> zbus::Result<Option<Raw>> {
+        let p = self.proxy(&obj, ACC).await?;
         let (name, role, state, ifaces, extents) = tokio::join!(
             p.get_property::<String>("Name"),
             p.call::<_, _, String>("GetRoleName", &()),
-            p.call::<_, _, Vec<u32>>("GetState", &()),
+            self.states(&obj),
             p.call::<_, _, Vec<String>>("GetInterfaces", &()),
             self.extents(&obj),
         );
@@ -389,21 +586,17 @@ impl Atspi {
                 state.as_ref().err()
             );
         }
-        let mut states = BTreeSet::new();
-        for (word, bits) in state.ok()?.iter().enumerate() {
-            for bit in 0..32 {
-                if bits & (1 << bit) != 0
-                    && let Some(s) = STATES.get(word * 32 + bit)
-                {
-                    states.insert((*s).to_string());
-                }
-            }
-        }
+        let (role, mut states) = match (role, state) {
+            (Ok(role), Ok(states)) => (role, states),
+            (Err(e), _) | (_, Err(e)) if object_gone(&e) => return Ok(None),
+            (Err(e), _) | (_, Err(e)) => return Err(e),
+        };
+        // A node whose name or children gave no answer may hold what a query looks for.
+        let mut partial = name.as_ref().is_err_and(|e| !object_gone(e));
         if states.contains("sensitive") {
             states.insert("enabled".into());
         }
         let interfaces = ifaces.unwrap_or_default();
-        let role = role.ok()?;
         let children = if want_children {
             match self.children(&obj).await {
                 Ok(c) => c,
@@ -411,6 +604,7 @@ impl Atspi {
                     if debug {
                         eprintln!("children fail {} ({role}): {e}", obj.path);
                     }
+                    partial |= !object_gone(&e);
                     vec![]
                 }
             }
@@ -418,26 +612,25 @@ impl Atspi {
             vec![]
         };
         let mut value = String::new();
-        let texty = matches!(
-            role.as_str(),
-            "entry"
-                | "text"
-                | "text box"
-                | "password text"
-                | "spin button"
-                | "combo box"
-                | "search box"
-                | "paragraph"
-        );
-        if texty
-            && role != "password text"
-            && interfaces.iter().any(|i| i == "org.a11y.atspi.Text")
-            && let Ok(t) = self.proxy(&obj, "org.a11y.atspi.Text").await
-            // End offset -1 means "to the end". A fixed end past the text is an error in
-            // LibreOffice, which left every paragraph of a document empty in the view.
-            && let Ok(s) = t.call::<_, _, String>("GetText", &(0i32, -1i32)).await
-        {
-            value = s.chars().take(MAX_TEXT).collect();
+        let input = short_role(&role, &states) == "input";
+        let texty = input
+            || matches!(
+                role.as_str(),
+                "text" | "text box" | "spin button" | "combo box" | "paragraph"
+            );
+        if texty && role != "password text" && interfaces.iter().any(|i| i == "org.a11y.atspi.Text") {
+            let read = async {
+                let t = self.proxy(&obj, "org.a11y.atspi.Text").await?;
+                // End offset -1 means "to the end". A fixed end past the text is an error in
+                // LibreOffice, which left every paragraph of a document empty in the view.
+                t.call::<_, _, String>("GetText", &(0i32, -1i32)).await
+            };
+            match read.await {
+                Ok(text) => value = text.chars().take(MAX_TEXT).collect(),
+                Err(_) => {
+                    states.insert(parachute_core::UNREADABLE.into());
+                }
+            }
         }
         if value.is_empty()
             && interfaces.iter().any(|i| i == "org.a11y.atspi.Value")
@@ -446,10 +639,15 @@ impl Atspi {
             && let Ok(x) = v.get_property::<f64>("CurrentValue").await
         {
             value = format!("{x}");
+            states.remove(parachute_core::UNREADABLE);
         }
-        let value = readable_text(&value);
+        let value = if input {
+            typed_text(&value)
+        } else {
+            readable_text(&value)
+        };
         let name = readable_text(&name.unwrap_or_default());
-        Some(Raw {
+        Ok(Some(Raw {
             obj,
             name,
             role,
@@ -458,7 +656,8 @@ impl Atspi {
             interfaces,
             value,
             extents,
-        })
+            partial,
+        }))
     }
 
     /// The node's rectangle in window coordinates, if it has a Component.
@@ -467,18 +666,19 @@ impl Atspi {
         p.call::<_, _, Rect>("GetExtents", &(COORD_WINDOW,)).await.ok()
     }
 
-    /// Top-level apps: (name, root object).
-    pub async fn apps(&self) -> Result<Vec<(String, ObjRef)>> {
-        let root = ObjRef {
+    /// The root objects on the accessibility bus.
+    async fn roots(&self) -> Result<Vec<ObjRef>> {
+        let registry = ObjRef {
             bus: REGISTRY.into(),
             path: ROOT.into(),
         };
-        let apps = self.children(&root).await?;
-        let names = join_all(apps.iter().map(|a| async move {
-            let p = self.proxy(a, ACC).await.ok()?;
-            p.get_property::<String>("Name").await.ok()
-        }))
-        .await;
+        Ok(self.children(&registry).await?)
+    }
+
+    /// Top-level apps: (name, root object). An app that does not answer is left out.
+    pub async fn apps(&self) -> Result<Vec<(String, ObjRef)>> {
+        let apps = self.roots().await?;
+        let names = join_all(apps.iter().map(|a| self.name_of(a))).await;
         Ok(apps
             .into_iter()
             .zip(names)
@@ -487,19 +687,33 @@ impl Atspi {
             .collect())
     }
 
-    /// Windows of every app: (app name, window title, states, object).
+    /// Windows of every app: (app name, window title, states, object). An app that does not
+    /// answer in time is left out; it must not hide the others.
     pub async fn windows(&self) -> Result<Vec<(String, String, BTreeSet<String>, ObjRef)>> {
         let apps = self.apps().await?;
         let per_app = join_all(apps.iter().map(|(name, app)| async move {
-            let wins = self.children(app).await.unwrap_or_default();
-            let raws = join_all(wins.into_iter().map(|w| self.raw(w, false))).await;
+            let read = async {
+                let wins = self.children(app).await.unwrap_or_default();
+                join_all(wins.into_iter().map(|w| self.raw(w, false))).await
+            };
+            let raws = timeout(APP_TIMEOUT * 2, read).await.unwrap_or_default();
             raws.into_iter()
-                .flatten()
+                .filter_map(|r| r.ok().flatten())
                 .map(|r| (name.clone(), r.name, r.states, r.obj))
                 .collect::<Vec<_>>()
         }))
         .await;
         Ok(per_app.into_iter().flatten().collect())
+    }
+
+    /// Whether the process has joined the accessibility bus.
+    pub async fn knows_pid(&self, pid: u32) -> bool {
+        let Ok(roots) = self.roots().await else {
+            return false;
+        };
+        join_all(roots.iter().map(|r| self.pid_of(&r.bus)))
+            .await
+            .contains(&Some(pid))
     }
 
     async fn pid_of(&self, bus: &str) -> Option<u32> {
@@ -513,27 +727,26 @@ impl Atspi {
         (pid != 0).then_some(pid)
     }
 
+    /// An app's name, if it answers soon: one hung app must not cost the whole snapshot.
     async fn name_of(&self, obj: &ObjRef) -> Option<String> {
-        self.proxy(obj, ACC)
-            .await
-            .ok()?
-            .get_property::<String>("Name")
-            .await
-            .ok()
+        timeout(APP_TIMEOUT, async {
+            let p = self.proxy(obj, ACC).await.ok()?;
+            p.get_property::<String>("Name").await.ok()
+        })
+        .await
+        .ok()?
     }
 
     /// The compositor's active window, found PID first: the app root whose
     /// bus belongs to the window's process (one cached PID lookup per bus),
     /// then the frame whose name matches the title among that app's windows.
     /// A Flatpak app registers through a proxy whose PID is not the window's,
-    /// so with no PID match the app name is matched against the window class.
+    /// so with no PID match the app name is matched against the window class;
+    /// a root of another ordinary process then needs a frame with the title.
     /// A window with no app root at all is never widened to another app.
-    async fn pick_hypr(&self, hw: &crate::hypr::Window) -> Result<Option<Picked>> {
-        let registry = ObjRef {
-            bus: REGISTRY.into(),
-            path: ROOT.into(),
-        };
-        let roots = self.children(&registry).await?;
+    async fn pick_hypr(&self, hw: &crate::hypr::Window) -> Result<Choice> {
+        let bare = |why| Ok(Choice::Bare(Box::new(hw.clone()), why));
+        let roots = self.roots().await?;
         let pids = join_all(roots.iter().map(|r| self.pid_of(&r.bus))).await;
         let mut apps: Vec<ObjRef> = roots
             .iter()
@@ -541,11 +754,13 @@ impl Atspi {
             .filter(|(_, p)| **p == Some(hw.pid))
             .map(|(r, _)| r.clone())
             .collect();
+        let mut by_title_only = false;
         if apps.is_empty() && !hw.class.is_empty() {
             let class = hw.class.to_lowercase();
             let names = join_all(roots.iter().map(|r| self.name_of(r))).await;
-            apps = roots
+            let same_class: Vec<(&ObjRef, Option<u32>)> = roots
                 .iter()
+                .zip(&pids)
                 .zip(names)
                 .filter(|(_, n)| {
                     n.as_deref().is_some_and(|n| {
@@ -554,93 +769,171 @@ impl Atspi {
                             && (n == class || class.ends_with(&format!(".{n}")) || class.contains(&n))
                     })
                 })
-                .map(|(r, _)| r.clone())
+                .map(|((r, p), _)| (r, *p))
                 .collect();
+            by_title_only = !same_class.iter().all(|(_, p)| p.is_none_or(is_flatpak_proxy));
+            apps = same_class.into_iter().map(|(r, _)| r.clone()).collect();
         }
-        let Some(first) = apps.first() else {
-            return Ok(None);
-        };
-        let app = self.name_of(first).await.unwrap_or_else(|| hw.class.clone());
-        // The app's top-level children, with role and name.
+        if apps.is_empty() {
+            return bare(None);
+        }
+        // The apps' top-level children, each with the root it belongs to.
         let mut children = Vec::new();
-        for a in &apps {
-            children.extend(self.children(a).await.unwrap_or_default());
+        for (owner, a) in apps.iter().enumerate() {
+            children.extend(
+                self.children(a)
+                    .await
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|c| (owner, c)),
+            );
         }
-        let raws = join_all(children.iter().cloned().map(|c| self.raw(c, false))).await;
+        let raws = join_all(children.iter().map(|(_, c)| self.raw(c.clone(), false))).await;
         let mut labels = Vec::new();
-        let mut objs = Vec::new();
-        let mut states = Vec::new();
-        for r in raws.into_iter().flatten() {
-            labels.push((r.role.clone(), Some(r.name.clone())));
-            objs.push(r.obj);
-            states.push(r.states);
+        let mut found = Vec::new();
+        for ((owner, _), r) in children.iter().zip(raws) {
+            if let Ok(Some(r)) = r {
+                labels.push((r.role.clone(), Some(r.name.clone())));
+                found.push((*owner, r));
+            }
         }
         let windows: Vec<usize> = (0..labels.len())
             .filter(|i| is_window_role(&labels[*i].0))
             .collect();
+        let only = |of: Vec<usize>| (of.len() == 1).then(|| of[0]);
+        let active = only(
+            windows
+                .iter()
+                .copied()
+                .filter(|i| found[*i].1.states.contains("active"))
+                .collect(),
+        );
+        let titled = |i: &usize| found[*i].1.name.trim() == hw.title.trim();
         let chosen = match windows.len() {
-            0 => return Ok(None),
+            0 => return bare(None),
+            1 if by_title_only
+                && !titled(&windows[0])
+                && !resembles(&found[windows[0]].1.name, &hw.title) =>
+            {
+                return bare(None);
+            }
             1 => Some(windows[0]),
-            _ => matching_window(&labels, &hw.title).or_else(|| {
-                let active: Vec<usize> = windows
-                    .iter()
-                    .copied()
-                    .filter(|i| states[*i].contains("active"))
-                    .collect();
-                (active.len() == 1).then(|| active[0])
+            _ => matching_window(&labels, active, &hw.title).or_else(|| {
+                // Several with this very title: the app or the size may tell them apart.
+                let mut tied: Vec<usize> = windows.iter().copied().filter(titled).collect();
+                if tied.is_empty() && !by_title_only {
+                    tied = windows.clone();
+                }
+                active.filter(|a| tied.contains(a)).or_else(|| {
+                    let size = hw.size?;
+                    let fits = |i: &usize| {
+                        found[*i].1.extents.is_some_and(|(_, _, w, h)| {
+                            i64::from(w) == i64::from(size[0]) && i64::from(h) == i64::from(size[1])
+                        })
+                    };
+                    only(tied.into_iter().filter(fits).collect())
+                })
             }),
         };
-        let roots: Vec<ObjRef> = match chosen {
-            Some(c) => {
-                let keep = kept_beside_window(&labels, c);
-                std::iter::once(objs[c].clone())
-                    .chain(
-                        objs.iter()
-                            .enumerate()
-                            .filter(|(i, _)| *i != c && keep[*i])
-                            .map(|(_, o)| o.clone()),
-                    )
-                    .collect()
-            }
-            // Several windows and none matches: keep them all, as CUL does.
-            None => windows.iter().map(|i| objs[*i].clone()).collect(),
+        let Some(c) = chosen else {
+            // Showing them together would offer buttons of a window that is not in front.
+            return bare((!by_title_only).then_some(TWINS));
         };
-        Ok(Some(Picked {
-            app,
+        let others: Vec<String> = if windows.len() > 1 {
+            let all = crate::hypr::clients_within(APP_TIMEOUT).unwrap_or_default();
+            let siblings = all
+                .into_iter()
+                .filter(|w| w.pid == hw.pid && w.address != hw.address);
+            siblings.map(|w| w.title).collect()
+        } else {
+            Vec::new()
+        };
+        let keep = kept_beside_window(&labels, c, &others);
+        let owner = found[c].0;
+        let beside = (0..found.len()).filter(|i| *i != c && keep[*i] && found[*i].0 == owner);
+        let roots = std::iter::once(c)
+            .chain(beside)
+            .map(|i| found[i].1.obj.clone())
+            .collect();
+        Ok(Choice::Tree(Picked {
+            app: self
+                .name_of(&apps[owner])
+                .await
+                .unwrap_or_else(|| hw.class.clone()),
             title: hw.title.clone(),
             roots,
+            address: Some(hw.address.clone()),
         }))
     }
 
     /// The window to work in. On Hyprland, the compositor says which window is
     /// active (AT-SPI has no focus there); elsewhere the AT-SPI `active` state does.
     /// With `app`, the newest showing window of that app.
-    pub async fn pick_window(&self, app: Option<&str>) -> Result<Option<Picked>> {
-        if app.is_none()
-            && let Some(hw) = crate::hypr::active_window()
-        {
-            return self.pick_hypr(&hw).await;
+    async fn pick_window(&self, app: Option<&str>) -> Result<Choice> {
+        let on_hyprland = crate::hypr::detected();
+        // Blocks the walk's clock, so it gets no more than the walk has.
+        let active = || crate::hypr::active_within(self.deadline.min(Duration::from_millis(1000)));
+        if app.is_none() && on_hyprland {
+            return match active()? {
+                Some(hw) => self.pick_hypr(&hw).await,
+                None => Ok(Choice::Nothing),
+            };
         }
         let wins = self.windows().await?;
         let want = |a: &str| {
             app.is_none_or(|x| a.eq_ignore_ascii_case(x) || a.to_lowercase().contains(&x.to_lowercase()))
         };
-        let active = wins.iter().find(|(a, _, s, _)| want(a) && s.contains("active"));
-        let chosen = active.or_else(|| {
-            if app.is_some() {
-                wins.iter()
-                    .rev()
+        let chosen = wins
+            .iter()
+            .find(|(a, _, s, _)| want(a) && s.contains("active"))
+            .or_else(|| {
+                app?;
+                let mut newest = wins.iter().rev();
+                newest
                     .find(|(a, _, s, _)| want(a) && s.contains("showing"))
                     .or_else(|| wins.iter().rev().find(|(a, ..)| want(a)))
-            } else {
-                None
+            });
+        if let Some((a, t, _, o)) = chosen {
+            return Ok(Choice::Tree(Picked {
+                app: a.clone(),
+                title: t.clone(),
+                roots: vec![o.clone()],
+                address: None,
+            }));
+        }
+        // The wanted app may be one without a tree, but then it must be the one in front.
+        Ok(match on_hyprland.then(active).transpose()?.flatten() {
+            Some(hw) if want(&hw.class) || want(&hw.title) => Choice::Bare(Box::new(hw), None),
+            _ => Choice::Nothing,
+        })
+    }
+
+    /// Checks that the window of the last snapshot is the one in front now, and returns its
+    /// address in the compositor (none off Hyprland, or when no window is in front).
+    pub async fn check_front(&self) -> Result<Option<String>> {
+        let Front { address, root } = &self.front;
+        if !crate::hypr::detected() {
+            if let Some(root) = root {
+                let states = timeout(APP_TIMEOUT * 2, self.states(root))
+                    .await
+                    .map_err(|_| anyhow!("the app does not answer"))??;
+                anyhow::ensure!(states.contains("active"), "its window is not in front");
             }
-        });
-        Ok(chosen.map(|(a, t, _, o)| Picked {
-            app: a.clone(),
-            title: t.clone(),
-            roots: vec![o.clone()],
-        }))
+            return Ok(None);
+        }
+        let now =
+            crate::hypr::active_within(APP_TIMEOUT * 2).context("cannot tell which window is in front")?;
+        let same = match (&now, address, root) {
+            (Some(now), Some(address), _) => now.address == *address,
+            // Chosen by app name, so its address is not known: is the active window that one?
+            (Some(now), None, Some(root)) => timeout(APP_TIMEOUT * 4, self.pick_hypr(now))
+                .await
+                .is_ok_and(|p| matches!(p, Ok(Choice::Tree(p)) if p.roots.first() == Some(root))),
+            (None, None, None) => true,
+            _ => false,
+        };
+        anyhow::ensure!(same, "another window is in front");
+        Ok(now.map(|w| w.address))
     }
 
     fn id_for(&mut self, obj: &ObjRef) -> u64 {
@@ -654,6 +947,27 @@ impl Atspi {
         id
     }
 
+    /// After a complete read of `root`: objects it no longer shows lose their ids, so a new
+    /// object at the same address cannot pass for the old one.
+    fn retire(&mut self, root: &ObjRef, shown: HashSet<ObjRef>, complete: bool) {
+        let old = match self.walked.take() {
+            Some((r, old)) if r == *root => old,
+            _ => HashSet::new(),
+        };
+        let mut keep = shown;
+        for gone in old {
+            if keep.contains(&gone) {
+                continue;
+            }
+            if !complete {
+                keep.insert(gone);
+            } else if let Some(id) = self.ids.remove(&gone) {
+                self.refs.remove(&id);
+            }
+        }
+        self.walked = Some((root.clone(), keep));
+    }
+
     pub fn resolve(&self, id: u64) -> Option<&ObjRef> {
         self.refs.get(&id)
     }
@@ -661,31 +975,33 @@ impl Atspi {
     /// Walk a window breadth-first, one batch of calls per level, and prune.
     pub async fn snapshot(&mut self, app: Option<&str>) -> Result<(Ui, Option<String>)> {
         let deadline = Instant::now() + self.deadline;
-        let picked = timeout_at(deadline, self.pick_window(app))
+        self.front = Front::default();
+        let choice = timeout_at(deadline, self.pick_window(app))
             .await
             .map_err(|_| anyhow!("no answer from the accessibility bus within {:?}", self.deadline))??;
-        let Some(Picked {
+        let Picked {
             app: app_name,
             title,
             roots,
-        }) = picked
-        else {
-            if let Some(hw) = crate::hypr::active_window() {
-                // A window without an accessibility tree, e.g. a terminal.
+            address,
+        } = match choice {
+            Choice::Tree(picked) => picked,
+            Choice::Bare(hw, why) => {
+                self.front.address = Some(hw.address);
                 let ui = Ui {
-                    window: Some(hw.title.clone()),
+                    window: Some(hw.title),
                     app: Some(hw.class.clone()),
+                    partial: why.is_some(),
+                    context: why.map(String::from),
                     ..Ui::default()
                 };
                 return Ok((ui, Some(hw.class)));
             }
-            return Ok((
-                Ui {
-                    window: None,
-                    ..Ui::default()
-                },
-                None,
-            ));
+            Choice::Nothing => return Ok((Ui::default(), None)),
+        };
+        self.front = Front {
+            address,
+            root: roots.first().cloned(),
         };
         // Fetch breadth-first (one batch of calls per level), then print depth-first.
         // Each entry: (raw, depth among shown ancestors, nearest shown ancestor).
@@ -698,8 +1014,12 @@ impl Atspi {
             .enumerate()
             .map(|(i, r)| (r, 0, i == 0, None, None))
             .collect();
-        let mut budget = 6000usize; // objects visited, shown or not
+        // An app may list an object twice, or as its own descendant; each is read once.
+        let mut scheduled: HashSet<ObjRef> = level.iter().map(|(o, ..)| o.clone()).collect();
+        let mut budget = MAX_OBJECTS;
         let mut truncated = false;
+        let mut unanswered = 0usize;
+        let mut too_many = false;
         let this: &Self = self;
         while !level.is_empty() && budget > 0 {
             if Instant::now() >= deadline {
@@ -707,6 +1027,7 @@ impl Atspi {
                 break;
             }
             let take = level.len().min(budget);
+            let over = level.len() > take;
             budget -= take;
             // Each read has the snapshot's deadline, so one hung app costs at
             // most that, and the reads that did answer are kept.
@@ -723,8 +1044,12 @@ impl Atspi {
             let mut next = Vec::new();
             for (raw, depth, is_root, parent, view) in raws {
                 let mut raw = match raw {
-                    Ok(Some(r)) => r,
-                    Ok(None) => continue,
+                    Ok(Ok(Some(r))) => r,
+                    Ok(Ok(None)) => continue,
+                    Ok(Err(_)) => {
+                        unanswered += 1;
+                        continue;
+                    }
                     Err(_) => {
                         truncated = true;
                         continue;
@@ -742,6 +1067,7 @@ impl Atspi {
                             .collect::<Vec<_>>()
                     );
                 }
+                unanswered += usize::from(raw.partial);
                 // Hidden subtrees are skipped whole. The window root itself always counts.
                 if !is_root && !raw.states.contains("showing") && !raw.states.contains("visible") {
                     continue;
@@ -751,9 +1077,11 @@ impl Atspi {
                 {
                     raw.states.insert("offscreen".into());
                 }
-                // A document or a scrolled pane clips what is inside it.
-                let view = match raw.extents {
-                    Some(r) if is_viewport(&raw.role) => Some(r),
+                // A document or a scrolled pane clips what is inside it, within what clips itself.
+                let view = match (raw.extents, view) {
+                    (Some(r), outer) if is_viewport(&raw.role) && r.2 > 0 && r.3 > 0 => {
+                        Some(outer.map_or(r, |o| intersect(r, o)))
+                    }
                     _ => view,
                 };
                 let role = short_role(&raw.role, &raw.states);
@@ -770,12 +1098,14 @@ impl Atspi {
                 if shown {
                     order.push((raw, depth, parent));
                 }
-                for c in kids {
+                for c in kids.into_iter().filter(|c| scheduled.insert(c.clone())) {
                     next.push((c, child_depth, false, child_parent, view));
                 }
             }
             level = next;
+            too_many |= over;
         }
+        too_many |= !truncated && !level.is_empty();
         let mut kids: HashMap<Option<usize>, Vec<usize>> = HashMap::new();
         for (i, (_, _, parent)) in order.iter().enumerate() {
             kids.entry(*parent).or_default().push(i);
@@ -795,6 +1125,22 @@ impl Atspi {
             .filter_map(|i| slots[i].take())
             .map(|(r, d, _)| (r, d))
             .collect();
+        too_many |= order.len() > self.max_nodes;
+        let partial = truncated || too_many || unanswered > 0;
+        if let Some(root) = self.front.root.clone() {
+            let shown = order.iter().map(|(r, _)| r.obj.clone()).collect();
+            self.retire(&root, shown, !partial);
+        }
+        let context = if truncated {
+            Some(format!(
+                "(tree incomplete: stopped after {} ms)",
+                self.deadline.as_millis()
+            ))
+        } else if too_many {
+            Some("(tree incomplete: too many elements)".to_string())
+        } else {
+            (unanswered > 0).then(|| format!("(tree incomplete: {unanswered} parts gave no answer)"))
+        };
         let mut nodes = Vec::new();
         let mut focus = None;
         for (raw, depth) in order.into_iter().take(self.max_nodes) {
@@ -828,75 +1174,286 @@ impl Atspi {
                 app: None,
                 focus,
                 nodes,
-                unavailable: false,
-                files: BTreeSet::new(),
-                terminal: None,
-                context: truncated.then(|| format!("(tree cut off after {} ms)", self.deadline.as_millis())),
-                // Set by the backend, which asks the compositor.
-                terminal_in_front: false,
+                partial,
+                context,
+                ..Ui::default()
             },
             Some(app_name),
         ))
     }
 
-    pub async fn do_click(&self, obj: &ObjRef) -> Result<()> {
-        let p = self.proxy(obj, "org.a11y.atspi.Action").await?;
-        let actions: Vec<(String, String, String)> = p
-            .call("GetActions", &())
+    /// One action call, answered within [`ACTION_TIMEOUT`].
+    async fn act<B, R>(
+        &self,
+        obj: &ObjRef,
+        iface: &'static str,
+        method: &'static str,
+        body: &B,
+    ) -> Result<R, Failed>
+    where
+        B: serde::Serialize + zbus::zvariant::DynamicType,
+        R: for<'d> zbus::zvariant::DynamicDeserialize<'d>,
+    {
+        let p = self
+            .proxy(obj, iface)
             .await
-            .map_err(|_| anyhow!("no Action interface"))?;
-        let pick = ["click", "press", "activate", "toggle", "open", "jump", "select"]
-            .iter()
-            .find_map(|want| actions.iter().position(|(n, _, _)| n.eq_ignore_ascii_case(want)))
-            .or(if actions.is_empty() { None } else { Some(0) })
-            .ok_or_else(|| anyhow!("node has no actions"))?;
-        let _: bool = p.call("DoAction", &(pick as i32)).await?;
-        Ok(())
+            .map_err(|e| Failed::Refused(e.to_string()))?;
+        match timeout(ACTION_TIMEOUT, p.call(method, body)).await {
+            Ok(Ok(answer)) => Ok(answer),
+            Ok(Err(e)) if answer_lost(&e) => Err(Failed::Unanswered(format!("{method}: {e}"))),
+            Ok(Err(e)) => Err(Failed::Refused(format!("{method}: {e}"))),
+            Err(_) => Err(Failed::Unanswered(format!(
+                "{method}: the app did not answer within {} s; it may still act on it",
+                ACTION_TIMEOUT.as_secs()
+            ))),
+        }
     }
 
-    pub async fn grab_focus(&self, obj: &ObjRef) -> Result<()> {
-        let p = self.proxy(obj, "org.a11y.atspi.Component").await?;
-        let _: bool = p.call("GrabFocus", &()).await?;
-        Ok(())
+    /// An action whose answer says whether it was done.
+    async fn done<B>(
+        &self,
+        obj: &ObjRef,
+        iface: &'static str,
+        method: &'static str,
+        body: &B,
+    ) -> Result<(), Failed>
+    where
+        B: serde::Serialize + zbus::zvariant::DynamicType,
+    {
+        if self.act::<_, bool>(obj, iface, method, body).await? {
+            return Ok(());
+        }
+        Err(Failed::Refused(format!("{method}: the app refused")))
     }
 
-    pub async fn set_text(&self, obj: &ObjRef, text: &str) -> Result<bool> {
-        let p = self.proxy(obj, "org.a11y.atspi.EditableText").await?;
-        Ok(p.call("SetTextContents", &(text,)).await?)
+    pub async fn do_click(&self, obj: &ObjRef) -> Result<(), Failed> {
+        const ACTION: &str = "org.a11y.atspi.Action";
+        // Asking for the list does nothing, so a failure here is never "it may have happened".
+        let actions: Vec<(String, String, String)> = self
+            .act(obj, ACTION, "GetActions", &())
+            .await
+            .map_err(|e| Failed::Refused(format!("no actions to click with: {e:?}")))?;
+        let names: Vec<&str> = actions.iter().map(|(n, ..)| n.as_str()).collect();
+        let pick = click_action(&names)
+            .ok_or_else(|| Failed::Refused(format!("none of its actions is a click: {names:?}")))?;
+        self.done(obj, ACTION, "DoAction", &(pick as i32)).await
+    }
+
+    /// A click on a text field puts the caret there. Its own action would not do: in GTK 3 the
+    /// only one is "activate", which is Enter, and in GTK 4 it reports success and does nothing.
+    pub async fn click_input(&self, obj: &ObjRef) -> Result<(), Failed> {
+        match self.focus_input(obj).await {
+            Err(Failed::Refused(why)) => {
+                const ACTION: &str = "org.a11y.atspi.Action";
+                let actions: Vec<(String, String, String)> =
+                    self.act(obj, ACTION, "GetActions", &()).await.unwrap_or_default();
+                let names: Vec<&str> = actions.iter().map(|(n, ..)| n.as_str()).collect();
+                if let Some(pick) =
+                    click_action(&names).filter(|i| !names[*i].eq_ignore_ascii_case("activate"))
+                {
+                    self.done(obj, ACTION, "DoAction", &(pick as i32)).await?;
+                    if self.wait_focused(obj).await {
+                        return Ok(());
+                    }
+                }
+                Err(Failed::Refused(why))
+            }
+            r => r,
+        }
+    }
+
+    pub async fn grab_focus(&self, obj: &ObjRef) -> Result<(), Failed> {
+        self.done(obj, "org.a11y.atspi.Component", "GrabFocus", &()).await
+    }
+
+    /// Focus a text field, and see that it has the focus: what is typed next goes there.
+    pub async fn focus_input(&self, obj: &ObjRef) -> Result<(), Failed> {
+        const HINT: &str = "the field did not take the focus; use set_value, or reach it with Tab";
+        if self.has_focus(obj).await {
+            return Ok(());
+        }
+        self.grab_focus(obj).await.map_err(|e| match e {
+            Failed::Refused(why) => Failed::Refused(format!("{HINT} ({why})")),
+            e => e,
+        })?;
+        if self.wait_focused(obj).await {
+            return Ok(());
+        }
+        Err(Failed::Refused(HINT.into()))
+    }
+
+    async fn wait_focused(&self, obj: &ObjRef) -> bool {
+        let end = Instant::now() + Duration::from_millis(500);
+        loop {
+            if self.has_focus(obj).await {
+                return true;
+            }
+            if Instant::now() >= end {
+                return false;
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    }
+
+    /// The object has the keyboard focus, itself, through a part of it (the entry in a search
+    /// box), or as a part of the rich-text field that has it.
+    pub async fn has_focus(&self, obj: &ObjRef) -> bool {
+        let look = async {
+            let states = self.states(obj).await.ok()?;
+            if states.contains("focused") {
+                return Some(true);
+            }
+            let mut level = vec![obj.clone()];
+            for _ in 0..2 {
+                let kids = join_all(level.iter().map(|o| self.children(o))).await;
+                level = kids
+                    .into_iter()
+                    .filter_map(Result::ok)
+                    .flatten()
+                    .take(12)
+                    .collect();
+                let states = join_all(level.iter().map(|o| self.states(o))).await;
+                if states.iter().flatten().any(|s| s.contains("focused")) {
+                    return Some(true);
+                }
+            }
+            let mut at = obj.clone();
+            for _ in 0..6 {
+                let p = self.proxy(&at, ACC).await.ok()?;
+                let (bus, path) = p.get_property::<(String, OwnedObjectPath)>("Parent").await.ok()?;
+                at = ObjRef {
+                    bus,
+                    path: path.to_string(),
+                };
+                let states = self.states(&at).await.ok()?;
+                if !states.contains("editable") {
+                    return Some(false);
+                }
+                if states.contains("focused") {
+                    return Some(true);
+                }
+            }
+            Some(false)
+        };
+        timeout(APP_TIMEOUT * 2, look)
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or(false)
+    }
+
+    /// How long the app counts `text` in `InsertText`: the interface says bytes, Qt takes UTF-16
+    /// units. Too long a count makes Qt add rubbish, too short a one cuts the text.
+    async fn insert_length(&self, obj: &ObjRef, text: &str) -> i32 {
+        let root = ObjRef {
+            bus: obj.bus.clone(),
+            path: ROOT.into(),
+        };
+        let toolkit = timeout(APP_TIMEOUT, async {
+            let p = self.proxy(&root, "org.a11y.atspi.Application").await.ok()?;
+            p.get_property::<String>("ToolkitName").await.ok()
+        })
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+        let length = if toolkit.eq_ignore_ascii_case("qt") {
+            text.encode_utf16().count()
+        } else {
+            text.len()
+        };
+        i32::try_from(length).unwrap_or(i32::MAX)
+    }
+
+    async fn text_property(&self, obj: &ObjRef, name: &'static str) -> Result<i32, Failed> {
+        let read = timeout(APP_TIMEOUT * 2, async {
+            self.proxy(obj, "org.a11y.atspi.Text")
+                .await?
+                .get_property::<i32>(name)
+                .await
+        });
+        match read.await {
+            Ok(Ok(n)) if n >= 0 => Ok(n),
+            _ => Err(Failed::Refused(format!("the field does not tell its {name}"))),
+        }
+    }
+
+    /// Insert at the caret, without a keyboard.
+    pub async fn insert_text(&self, obj: &ObjRef, text: &str) -> Result<(), Failed> {
+        let caret = self.text_property(obj, "CaretOffset").await?;
+        let length = self.insert_length(obj, text).await;
+        self.done(obj, EDITABLE, "InsertText", &(caret, text, length))
+            .await
+    }
+
+    /// Replace the whole text, without a keyboard. (Inserting over a selection does not replace it.)
+    pub async fn replace_text(&self, obj: &ObjRef, text: &str) -> Result<(), Failed> {
+        let count = self.text_property(obj, "CharacterCount").await?;
+        let length = self.insert_length(obj, text).await;
+        if count > 0 {
+            self.done(obj, EDITABLE, "DeleteText", &(0i32, count)).await?;
+        }
+        if text.is_empty() {
+            return Ok(());
+        }
+        // The old text is gone by now, so a refusal here is not "nothing happened".
+        let inserted = self
+            .done(obj, EDITABLE, "InsertText", &(0i32, text, length))
+            .await;
+        inserted.map_err(|e| match e {
+            Failed::Refused(why) if count > 0 => Failed::Unanswered(why),
+            e => e,
+        })
+    }
+
+    pub async fn set_text(&self, obj: &ObjRef, text: &str) -> Result<(), Failed> {
+        self.done(obj, EDITABLE, "SetTextContents", &(text,)).await
     }
 
     /// `SetTextContents`, then read the text back for up to 1 s. Errors if
     /// the call failed or the toolkit answered false.
-    pub async fn set_text_verified(&self, obj: &ObjRef, text: &str) -> Result<crate::atspi_verify::Outcome> {
-        if !self.set_text(obj, text).await? {
-            anyhow::bail!("EditableText rejected the new contents");
-        }
-        let acc = self.proxy(obj, ACC).await?;
-        let role: String = acc.call("GetRoleName", &()).await.unwrap_or_default();
-        let t = self.proxy(obj, "org.a11y.atspi.Text").await?;
-        Ok(crate::atspi_verify::verify(&t, role == "password text", text).await)
+    pub async fn set_text_verified(
+        &self,
+        obj: &ObjRef,
+        text: &str,
+    ) -> Result<crate::atspi_verify::Outcome, Failed> {
+        use crate::atspi_verify::{Outcome, verify};
+        self.set_text(obj, text).await?;
+        // From here on the text is set; what fails now is only the check.
+        let role = timeout(APP_TIMEOUT * 2, async {
+            self.proxy(obj, ACC)
+                .await?
+                .call::<_, _, String>("GetRoleName", &())
+                .await
+        });
+        let password = matches!(role.await, Ok(Ok(r)) if r == "password text");
+        let Ok(t) = self.proxy(obj, "org.a11y.atspi.Text").await else {
+            return Ok(Outcome::ReadbackFailed);
+        };
+        Ok(verify(&t, password, text).await)
     }
 
     /// Key events through AT-SPI's device controller. Works on X11 and on
     /// compositors that implement it; the caller verifies the effect anyway.
-    pub async fn generate_key(&self, keysym: u32, kind: u32) -> Result<()> {
-        let p = zbus::proxy::Builder::<Proxy>::new(&self.conn)
-            .destination(REGISTRY)?
-            .path("/org/a11y/atspi/registry/deviceeventcontroller")?
-            .interface("org.a11y.atspi.DeviceEventController")?
-            .cache_properties(zbus::proxy::CacheProperties::No)
-            .build()
+    /// `code` is an evdev key code, as for uinput.
+    pub async fn key(&self, code: u16, down: bool) -> Result<()> {
+        let controller = ObjRef {
+            bus: REGISTRY.into(),
+            path: "/org/a11y/atspi/registry/deviceeventcontroller".into(),
+        };
+        let p = self
+            .proxy(&controller, "org.a11y.atspi.DeviceEventController")
             .await?;
-        // kind: 0 press, 1 release, 2 press+release, 3 string. keysym form uses kind 2 with "".
-        let _: () = p
-            .call("GenerateKeyboardEvent", &(keysym as i32, "", kind))
-            .await?;
+        // Kinds 0 (press) and 1 (release) take a hardware code, which X counts from 8.
+        let (code, kind) = (i32::from(code) + 8, if down { 0u32 } else { 1u32 });
+        let event = (code, "", kind);
+        let sent = p.call::<_, _, ()>("GenerateKeyboardEvent", &event);
+        timeout(ACTION_TIMEOUT, sent)
+            .await
+            .map_err(|_| anyhow!("no answer to a key event"))??;
         Ok(())
     }
 }
-
-#[allow(dead_code)]
-fn _unused(_: OwnedValue) {}
 
 #[cfg(test)]
 mod tests {
@@ -929,11 +1486,17 @@ mod tests {
             ("frame", "PlanetScale - Chromium"),
             ("menu", ""),
         ]);
-        assert_eq!(matching_window(&chromium, "PlanetScale - Chromium"), Some(1));
-        assert_eq!(matching_window(&chromium, "planetscale - chromium"), Some(1));
-        assert_eq!(matching_window(&chromium, "PlanetScale"), Some(1));
-        assert_eq!(matching_window(&chromium, "Chromium"), None);
-        assert_eq!(matching_window(&chromium, "Gmail"), None);
+        assert_eq!(
+            matching_window(&chromium, None, "PlanetScale - Chromium"),
+            Some(1)
+        );
+        assert_eq!(
+            matching_window(&chromium, None, "planetscale - chromium"),
+            Some(1)
+        );
+        assert_eq!(matching_window(&chromium, None, "PlanetScale"), Some(1));
+        assert_eq!(matching_window(&chromium, None, "Chromium"), None);
+        assert_eq!(matching_window(&chromium, None, "Gmail"), None);
     }
 
     #[test]
@@ -943,20 +1506,26 @@ mod tests {
             ("frame", "PlanetScale - Chromium"),
         ]);
         assert_eq!(
-            matching_window(&chromium, "PlanetScale - Chromium (Profile 1)"),
+            matching_window(&chromium, None, "PlanetScale - Chromium (Profile 1)"),
             Some(1)
         );
         let nested = app_children(&[("frame", "Docs"), ("frame", "Docs - Settings")]);
-        assert_eq!(matching_window(&nested, "Docs - Settings (Profile 1)"), Some(1));
+        assert_eq!(
+            matching_window(&nested, None, "Docs - Settings (Profile 1)"),
+            Some(1)
+        );
         let generic = app_children(&[("frame", "Settings"), ("frame", "Mail")]);
-        assert_eq!(matching_window(&generic, "Docs - Settings (Profile 1)"), None);
-        assert_eq!(matching_window(&generic, "Mailbox"), None);
+        assert_eq!(
+            matching_window(&generic, None, "Docs - Settings (Profile 1)"),
+            None
+        );
+        assert_eq!(matching_window(&generic, None, "Mailbox"), None);
     }
 
     #[test]
     fn an_exact_window_name_wins_over_a_substring_match() {
         let windows = app_children(&[("frame", "Docs"), ("frame", "Docs - Settings")]);
-        assert_eq!(matching_window(&windows, "Docs"), Some(0));
+        assert_eq!(matching_window(&windows, None, "Docs"), Some(0));
     }
 
     #[test]
@@ -968,17 +1537,63 @@ mod tests {
             ("dialog", "Open File"),
             ("menu", ""),
         ]);
-        let chosen = matching_window(&chromium, "PlanetScale").unwrap();
+        let chosen = matching_window(&chromium, None, "PlanetScale").unwrap();
         assert_eq!(
-            kept_beside_window(&chromium, chosen),
+            kept_beside_window(&chromium, chosen, &[]),
             [false, true, true, true, true]
         );
+        // A dialog the compositor lists as another window is one.
+        assert!(!kept_beside_window(&chromium, chosen, &["Open File".into()])[3]);
+        // hunt-linux-astra #17: GTK 4 calls its frames "window".
+        let gtk4 = app_children(&[("window", "Main"), ("window", "Private letter"), ("window", "")]);
+        assert_eq!(kept_beside_window(&gtk4, 0, &[]), [true, false, true]);
     }
 
     #[test]
     fn one_window_is_never_narrowed() {
         let single = app_children(&[("frame", "PlanetScale - Chromium"), ("menu", "")]);
-        assert_eq!(matching_window(&single, "PlanetScale"), None);
+        assert_eq!(matching_window(&single, None, "PlanetScale"), None);
+    }
+
+    /// cross-linux-astra new #1.
+    #[test]
+    fn the_active_frame_wins_over_one_that_only_contains_the_title() {
+        let app = app_children(&[("frame", "Notes"), ("frame", "Old Notes - Editor")]);
+        assert_eq!(matching_window(&app, Some(0), "Notes - Editor"), Some(0));
+        // An exact title is stronger than the active state, which toolkits get wrong.
+        assert_eq!(matching_window(&app, Some(0), "Old Notes - Editor"), Some(1));
+        assert_eq!(matching_window(&app, Some(1), "Notes"), Some(0));
+        assert!(!resembles("Notes", "Project - Chromium"));
+    }
+
+    /// hunt-linux-astra #27, #28.
+    #[test]
+    fn rectangles_never_overflow_and_clips_add_up() {
+        assert!(outside((i32::MAX, 80, 50, 50), (0, 0, 100, 100)));
+        assert!(outside((i32::MIN, i32::MIN, 50, 50), (0, 0, 100, 100)));
+        let clip = intersect((0, 50, 100, 400), (0, 0, 100, 100));
+        assert_eq!(clip, (0, 50, 100, 50));
+        assert!(outside((0, 250, 50, 50), clip));
+        let nothing = intersect((0, 0, 10, 10), (50, 50, 10, 10));
+        assert!(outside((0, 0, 5, 5), nothing));
+    }
+
+    /// cross-linux-astra new #5, cross-linux-opus B.
+    #[test]
+    fn a_click_is_not_whatever_action_comes_first() {
+        assert_eq!(click_action(&["show menu", "doDefault"]), Some(1));
+        assert_eq!(click_action(&["expand or contract", "edit", "activate"]), Some(2));
+        assert_eq!(click_action(&["ShowMenu", "SetFocus"]), None);
+        assert_eq!(click_action(&["", "showContextMenu"]), Some(0));
+        assert_eq!(click_action(&[]), None);
+    }
+
+    /// hunt-linux-astra #23.
+    #[test]
+    fn typed_blanks_are_not_an_empty_field() {
+        assert_eq!(typed_text("   "), "   ");
+        assert_eq!(typed_text("\n"), "");
+        assert_eq!(typed_text("\u{fffc}"), "");
     }
 
     #[test]
