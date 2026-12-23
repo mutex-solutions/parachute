@@ -47,22 +47,28 @@ fn risky_action(ui: &Ui, effect: &Effect) -> Option<String> {
                 Action::Click | Action::LongClick => risky_press(ui, node),
                 Action::Focus => None,
                 // Where a value cannot be set, the platform focuses the node and types.
-                Action::SetValue(text) => risky_typing(ui, Some(node), text),
+                Action::SetValue(text) => {
+                    risky_typing(ui, Some(node), text).or_else(|| line_break_sends(ui, text))
+                }
             }
         }
         Effect::Key { chord, .. } => risky_key(ui, chord),
-        Effect::Type { text, .. } => risky_typing(ui, risk::focused(ui), text).or_else(|| {
-            // A line break in typed text presses Enter in the middle of it.
-            (text.contains(['\n', '\r']) && sends_on_enter(ui)).then(|| {
-                format!(
-                    "type text with a line break in {} (may send a message)",
-                    app_name(ui, "a chat app")
-                )
-            })
-        }),
+        Effect::Type { text, .. } => {
+            risky_typing(ui, risk::focused(ui), text).or_else(|| line_break_sends(ui, text))
+        }
         Effect::Shell(cmd) => risky_shell(cmd).then(|| format!("run `{}`", printable(cmd))),
         _ => None,
     }
+}
+
+/// A line break in typed text presses Enter in the middle of it.
+fn line_break_sends(ui: &Ui, text: &str) -> Option<String> {
+    (text.contains(['\n', '\r']) && sends_on_enter(ui)).then(|| {
+        format!(
+            "type text with a line break in {} (may send a message)",
+            app_name(ui, "a chat app")
+        )
+    })
 }
 
 /// Whether a chord presses Enter, alone or with other keys.
@@ -150,30 +156,69 @@ fn risky_press_after_tab(ui: &Ui) -> Option<String> {
         .map(|label| format!("move with Tab and press a button (it may {label})"))
 }
 
-/// Apps where Enter in a text field usually sends what was typed.
+/// Apps where Enter in a text field usually sends what was typed, by the start of their id.
 const SEND_ON_ENTER: &[&str] = &[
     "com.google.android.apps.messaging",
-    "org.telegram",
     "org.thunderdog.challegram",
-    "com.whatsapp",
     "org.thoughtcrime.securesms",
-    "com.slack",
-    "com.discord",
     "com.facebook.orca",
-    "telegram",
-    "signal",
-    "slack",
-    "discord",
-    "whatsapp",
-    "element",
+];
+/// The same by a part of the id: `org.telegram.desktop`, `TelegramDesktop`, `chrome-discord.com__…`.
+const CHATS: &[&str] = &["telegram", "signal", "slack", "discord", "whatsapp"];
+const BROWSERS: &[&str] = &[
+    "chromium",
+    "chrome",
+    "firefox",
+    "brave",
+    "edge",
+    "msedge",
+    "vivaldi",
+    "opera",
+    "librewolf",
+    "zen",
+    "epiphany",
 ];
 
 fn sends_on_enter(ui: &Ui) -> bool {
-    let app = ui.app.as_deref().unwrap_or("").to_ascii_lowercase();
-    !app.is_empty()
-        && SEND_ON_ENTER
-            .iter()
-            .any(|a| app == *a || app.starts_with(&format!("{a}.")) || app.contains(a))
+    let app = ui.app.as_deref().unwrap_or("").to_lowercase();
+    let mut parts = app.split(|c: char| !c.is_alphanumeric());
+    SEND_ON_ENTER.iter().any(|a| app.starts_with(a))
+        // "element" only as a whole part: elementary OS apps are no chats.
+        || parts.clone().any(|p| p == "element" || CHATS.iter().any(|c| p.starts_with(c)))
+        || parts.any(|p| BROWSERS.contains(&p)) && chat_page(ui)
+}
+
+/// Whether the page in this browser window is a chat's web app, going by its title. Enter in the
+/// address bar goes to a page and sends nothing.
+fn chat_page(ui: &Ui) -> bool {
+    if risk::focused(ui).is_some_and(|n| n.name.to_lowercase().contains("address")) {
+        return false;
+    }
+    let title = ui.window.as_deref().unwrap_or("").to_lowercase();
+    // Without " - Chromium" at the end and "(3) " at the start.
+    let title = match title.rsplit_once(" - ") {
+        Some((page, app)) if app.split_whitespace().any(|w| BROWSERS.contains(&w)) => page,
+        _ => &title,
+    };
+    let title = title.trim_start_matches(|c: char| !c.is_alphabetic()).trim_end();
+    let starts = |name: &str| {
+        title
+            .strip_prefix(name)
+            .is_some_and(|rest| rest.is_empty() || rest.trim_start().starts_with('|'))
+    };
+    [
+        "discord",
+        "whatsapp",
+        "whatsapp web",
+        "whatsapp business",
+        "telegram",
+        "telegram web",
+        "messenger",
+        "slack",
+    ]
+    .iter()
+    .any(|n| starts(n))
+        || title.ends_with(" - slack")
 }
 
 /// Read-only commands run without asking; anything else that changes the system asks.
