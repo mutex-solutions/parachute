@@ -424,7 +424,7 @@ fn run_loop<P: Platform + ?Sized>(
         });
         if ok && whole {
             // Nothing else was asked: the checker alone can say the task is done.
-            let (v, _) = verify(platform, decider, &evidence(task, &history, ""), opts, log);
+            let (v, _) = verify(platform, decider, &evidence(task, &history, ""), None, opts, log);
             if v == Verdict::Confirmed {
                 return finish(End::Done, String::new(), Some(v), turns, calls, tin, tout);
             }
@@ -647,7 +647,16 @@ fn run_loop<P: Platform + ?Sized>(
                 // The checker sees what the planner saw: the steps, for what the screen no longer
                 // shows, and the answer, which may be nowhere on the screen.
                 let claim = format!("{}\n{done}", prompt::ANSWER);
-                let (v, why) = verify(platform, decider, &evidence(task, &history, &claim), opts, log);
+                let (v, why) = verify(
+                    platform,
+                    decider,
+                    &evidence(task, &history, &claim),
+                    // On a phone the first read may show the status bar (battery, time) and the
+                    // next one, with the app settled, no longer.
+                    is_question(task).then_some(view_text.as_str()),
+                    opts,
+                    log,
+                );
                 if v == Verdict::Contradicted {
                     typed_before_failure = std::mem::take(&mut live.no_retype);
                     history.push(format!(
@@ -925,7 +934,7 @@ fn run_loop<P: Platform + ?Sized>(
                             tout,
                         );
                     }
-                    let (v, why) = verify(platform, decider, &evidence, opts, log);
+                    let (v, why) = verify(platform, decider, &evidence, None, opts, log);
                     match v {
                         // `note` is the planner's instruction for this segment, not words for the user.
                         Verdict::Confirmed => return finish(End::Done, String::new(), Some(v), turns, calls, tin, tout),
@@ -1059,6 +1068,7 @@ fn verify<P: Platform + ?Sized>(
     platform: &mut P,
     decider: &mut dyn Decider,
     task: &str,
+    read_from: Option<&str>,
     opts: &Options,
     log: &mut dyn FnMut(&str),
 ) -> (Verdict, String) {
@@ -1071,7 +1081,10 @@ fn verify<P: Platform + ?Sized>(
         return (Verdict::Uncertain, STOPPED.into());
     }
     let t = Instant::now();
-    let decided = decider.is_done(task, &view_text);
+    let decided = match read_from.filter(|seen| *seen != view_text) {
+        Some(seen) => decider.is_done(&format!("{task}\n\n{}\n{seen}", prompt::READ_FROM), &view_text),
+        None => decider.is_done(task, &view_text),
+    };
     let ms = t.elapsed().as_millis() as u64;
     add_time(|x| x.check_ms += ms);
     match decided {
