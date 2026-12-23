@@ -117,6 +117,7 @@ class MainActivity : Activity(), TaskRunner.Listener {
 
     override fun onNewIntent(intent: Intent?) {
         super.onNewIntent(intent)
+        setIntent(intent) // [getReferrer] reads the activity's intent: the newest one counts.
         talkIfCalled()
     }
 

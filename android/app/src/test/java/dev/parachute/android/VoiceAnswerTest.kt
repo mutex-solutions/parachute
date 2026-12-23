@@ -211,6 +211,18 @@ class VoiceAnswerTest : AppTest() {
         until("it ends") { !TaskRunner.running }
     }
 
+    /** "Hey Google, open Parachute": the one opening without a touch that Android has. */
+    @Test fun openedByGooglesAssistantItListensAtOnce() {
+        fun from(app: String?) = android.content.Intent(this.app, MainActivity::class.java).apply { app?.let { putExtra(android.content.Intent.EXTRA_REFERRER_NAME, "android-app://$it") } }
+        fun talks(a: MainActivity) = generateSequence { org.robolectric.Shadows.shadowOf(a).nextStartedActivity }.any { it.component == dev.parachute.android.assist.Entry.intent(a, "google").component }
+        SettingsStore(app).welcomed = true
+        val c = org.robolectric.Robolectric.buildActivity(MainActivity::class.java, from("com.android.launcher3")).create()
+        assertFalse(talks(c.get()))
+        c.newIntent(from("com.google.android.googlequicksearchbox")); assertTrue(talks(c.get()))
+        c.newIntent(from("com.android.launcher3")); assertFalse(talks(c.get()))
+        c.destroy()
+    }
+
     @Test fun thatsAllAndStopCloseTheSession() {
         for (word in listOf("that's all", "stop")) {
             val s = session(); send(s, AssistantService.ACTION_OPEN)
