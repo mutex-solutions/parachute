@@ -93,6 +93,8 @@ object TaskRunner {
             if (latch.count > 0) { allowed = yes; this.clear = clear; latch.countDown() }
             else if (!yes && clear && !closed) allowed = false
         }
+        /** Something was said before the yes and could not be read: it counts no more, and nobody said no. */
+        @Synchronized fun takeBack() { if (allowed && !closed) { allowed = false; clear = false } }
         private var closed = false
         /** The last word: nothing said later changes it. */
         @Synchronized fun close(): Boolean { closed = true; return allowed }
@@ -510,7 +512,7 @@ object TaskRunner {
             if (p.allowed && !stopped) {
                 // The tap is taken: the pill goes back to work, with its Stop. The step waits for words begun before it.
                 publishWorking()
-                dev.parachute.android.assist.AssistantService.live?.hearOut()
+                if (dev.parachute.android.assist.AssistantService.live?.hearOut() == false) p.takeBack()
             }
             p.close()
             if (!p.allowed && !stopped) {

@@ -232,6 +232,8 @@ class AssistantService : Service(), TaskRunner.Listener {
         listeningSince = now
         micFor = asked() ?: if (TaskRunner.running) WORK else null
         speech = false
+        lost = false
+        closing = false
         main.removeCallbacks(overdue)
         voice.start(settings, audio)
         main.removeCallbacks(silence)
@@ -284,19 +286,35 @@ class AssistantService : Service(), TaskRunner.Listener {
         wordsOver()
     }
 
-    /** The words begun before an answer did not end in time: what is known of them counts, and the microphone closes. */
-    private val overdue = Runnable {
-        if (live === this && voice.listening && micFor != null && micFor !== WORK && micFor !== asked()) {
+    /**
+     * The words begun before an answer did not end in time: what is known of them counts. The step waits no longer,
+     * and no more is recorded. But what was recorded is still read (an engine without partial results has said nothing
+     * about it yet, and it may be a "stop" for the task), for [READ_MAX_MS] at most.
+     */
+    private val overdue = object : Runnable {
+        override fun run() {
+            if (live !== this@AssistantService || !voice.listening || micFor == null || micFor === WORK || micFor === asked()) return
             Log.i(TAG, "words begun before the answer did not end in time")
-            stopInWords(partial)
-            hush()
-            if (TaskRunner.running) listenForStop()
+            if (stopInWords(partial) || closing || (partial.isNotBlank() && !staysOpen)) {
+                hush()
+                if (TaskRunner.running) listenForStop()
+                return
+            }
+            closing = true
+            wordsOver()
+            voice.stop()
+            main.postDelayed(this, READ_MAX_MS)
         }
     }
+
+    /** [overdue] has ended the recording; its words are still to come. */
+    private var closing = false
 
     /** [words] said during a task: true when they are a stop, and then the task is told. */
     private fun stopInWords(words: String): Boolean {
         if (words.isBlank()) return false
+        // The answer to a step that a tap has just allowed: a no takes that back, as long as the step waits.
+        (micFor as? StepAsk.Question)?.let { if (it !== asked() && Spoken.heard(words, it.say).answer == "no") it.answer(false) }
         val means = Spoken.heard(words)
         // Begun as the answer to a plan, and overtaken by a tap: a no is meant for all of it.
         val noToPlan = means.answer == "no" && micFor != null && micFor !== WORK && micFor !is StepAsk.Question
@@ -308,19 +326,29 @@ class AssistantService : Service(), TaskRunner.Listener {
         return true
     }
 
-    @Volatile private var waiting: CountDownLatch? = null
+    /** Who waits for words that are being said ([hearOut]). */
+    private class Waiting { val over = CountDownLatch(1); @Volatile var lost = false }
+    private var waiting: Waiting? = null
 
-    private fun wordsOver() { waiting?.countDown(); waiting = null }
+    /** Words begun before an answer could not be read: nobody knows whether they were a "stop". */
+    private var lost = false
+
+    private fun wordsOver() { waiting?.let { it.lost = lost; it.over.countDown() }; waiting = null }
 
     /**
      * A tap allowed something risky. A "stop" may have begun before it and still be on its way: this waits until those
-     * words are understood, [HEAR_OUT_MS] at most, and at once when nobody speaks. Never on the main thread.
+     * words are understood, [HEAR_OUT_MS] at most, and at once when nobody speaks. False when they could not be read:
+     * they may have been a "stop", so the tap counts no more. Never on the main thread.
      */
-    fun hearOut() {
-        val over = CountDownLatch(1)
-        main.post { if (live === this && asked() == null && beingSaid()) waiting = over else over.countDown() }
+    fun hearOut(): Boolean {
+        val mine = Waiting()
+        main.post {
+            if (live === this && asked() == null && beingSaid()) waiting = mine
+            else { mine.lost = lost && micFor !== WORK; mine.over.countDown() }
+        }
         val until = SystemClock.elapsedRealtime() + HEAR_OUT_MS + 500
-        while (live === this && !TaskRunner.stopping && SystemClock.elapsedRealtime() < until && !over.await(50, TimeUnit.MILLISECONDS)) Unit
+        while (live === this && !TaskRunner.stopping && SystemClock.elapsedRealtime() < until && !mine.over.await(50, TimeUnit.MILLISECONDS)) Unit
+        return !mine.lost
     }
 
     /** A task is acting and the microphone stays closed: nothing is asked, and "stay open" is off. */
@@ -330,7 +358,13 @@ class AssistantService : Service(), TaskRunner.Listener {
      * Opens the microphone for the spoken answer to a plan ([PlanCheck]) or a risky step ([StepAsk]). What was being
      * said before the question is dropped with the old recording. Safe from any thread.
      */
-    fun listenForAnswer() = main.post { if (live === this && asked() != null) { hush(); listen() } }
+    fun listenForAnswer() = main.post {
+        if (live !== this || asked() == null) return@post
+        // A "stop" that began just before the question is no answer to it, but it is a stop.
+        if (TaskRunner.running && micFor != null && micFor !== asked() && beingSaid() && stopInWords(partial)) return@post
+        hush()
+        listen()
+    }
 
     private val openForStep = Runnable { if (live === this && StepAsk.current != null && !voice.listening) listen() }
 
@@ -399,7 +433,7 @@ class AssistantService : Service(), TaskRunner.Listener {
         val now = SystemClock.uptimeMillis()
         restNotComing()
         // Words begun before a tap, and lost: what was understood of them counts.
-        if (TaskRunner.running && micFor != null && micFor !== asked()) stopInWords(partial)
+        if (TaskRunner.running && micFor != null && micFor !== asked() && !stopInWords(partial)) lost = !nothingHeard && micFor !== WORK
         wordsOver()
         when {
             asked() != null -> listenLater(300)
@@ -461,8 +495,7 @@ class AssistantService : Service(), TaskRunner.Listener {
         // By when it was said, not when the text came: a transcript can take seconds. The microphone for a risky step
         // opened after the question: "Yes, delete the timer" repeats its words, and is an answer.
         val question = asked()
-        val toStep = question is StepAsk.Question && question === micFor
-        if (!toStep && Echo.isEcho(text, Speaker.speaking ?: recentLine(timing.lastVoiceAt))) {
+        if (micFor !is StepAsk.Question && Echo.isEcho(text, Speaker.speaking ?: recentLine(timing.lastVoiceAt))) {
             Log.i(TAG, "heard only my own voice; listening again")
             restNotComing()
             listenLater(200, keepQuiet = true)
@@ -470,9 +503,7 @@ class AssistantService : Service(), TaskRunner.Listener {
         }
         // By what the microphone was opened for, not by what happens now: the task, or the question, may just have ended.
         if ((TaskRunner.running || micFor != null) && (question == null || question !== micFor)) {
-            // Said during the task, or before the question was asked, or after its answer: only a stop counts. And a
-            // no to a step that a tap has just allowed, as long as the step waits.
-            (micFor as? StepAsk.Question)?.let { if (Spoken.heard(text, it.say).answer == "no") it.answer(false) }
+            // Said during the task, or before the question was asked, or after its answer: only a stop counts.
             if ((!TaskRunner.running || !stopInWords(text)) && staysOpen) listenForStop()
             return
         }
@@ -518,6 +549,8 @@ class AssistantService : Service(), TaskRunner.Listener {
         when {
             // Before everything else: as the answer to "Which Anna?" a stop would run the task again.
             offer != null && means.next == "stopped" -> reply("Okay.")
+            // "Um": the answer is still to come.
+            offer != null && means.next == "later" -> { TaskRunner.offer = offer; quietUntil = offer.until; listenLater(200, keepQuiet = true) }
             offer != null && means.next == "again" -> { UiBus.publish(UiState.Heard(text)); startTask(offer.task, timing) }
             offer != null && means.next == "told" -> { UiBus.publish(UiState.Heard(text)); startTask(means.task, timing) }
             offer != null && means.next == "fine" -> reply("Good.")
@@ -737,6 +770,9 @@ class AssistantService : Service(), TaskRunner.Listener {
 
         /** How long words that began before an answer may take to be understood. */
         private const val HEAR_OUT_MS = 3_000L
+
+        /** How long after that their transcript may still come. */
+        private const val READ_MAX_MS = 10_000L
 
         /** Between two listens for a "stop" while a task runs. */
         private const val WORK_LISTEN_MS = 300L

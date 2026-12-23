@@ -176,11 +176,13 @@ impl Ear {
     }
 
     /// Waits until the words being said now are understood, at most `max`, or until `give_up`.
-    /// A stop among them has then set the cancel flag. Returns what else was said meanwhile.
+    /// A stop among them has then set the cancel flag. What else was said, and nobody has asked
+    /// for yet, is in the result.
     ///
     /// For the moment between a click that allows a risky step and the step itself: "Stop!" may
-    /// have begun before the click.
-    pub fn hear_out(&self, max: Duration, give_up: &dyn Fn() -> bool) -> Vec<String> {
+    /// have begun before the click. Call it before the mode changes: with `once` nothing is heard
+    /// in [`Mode::Work`].
+    pub fn hear_out(&self, max: Duration, give_up: &dyn Fn() -> bool) -> HeardOut {
         let before = lock(&self.shared.ignored).len();
         let since = Instant::now();
         // The line is held while an entry is passed on: empty means that all of it was.
@@ -190,8 +192,20 @@ impl Ear {
         {
             std::thread::sleep(Duration::from_millis(10));
         }
-        self.catch_up();
-        lock(&self.shared.ignored).iter().skip(before).cloned().collect()
+        let mut failed = lock(&self.shared.failed).is_some();
+        while let Ok(h) = self.heard.try_recv() {
+            match h {
+                Ok(h) => self.shared.at_work(&h, &self.cancel),
+                Err(e) => {
+                    failed = true;
+                    *lock(&self.shared.failed) = Some(format!("{e:#}"));
+                }
+            }
+        }
+        HeardOut {
+            said: lock(&self.shared.ignored).iter().skip(before).cloned().collect(),
+            failed,
+        }
     }
 
     /// What the user said during the work, if it stopped or continued it.
@@ -236,6 +250,14 @@ impl Ear {
             }
         }
     }
+}
+
+/// What [`Ear::hear_out`] heard beside a stop.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct HeardOut {
+    pub said: Vec<String>,
+    /// Something was said that could not be transcribed. It may have been a stop.
+    pub failed: bool,
 }
 
 /// What the user did during the work so far, readable from any thread.
@@ -690,14 +712,13 @@ mod tests {
         e.work(None);
         e.set_mode(Mode::Reply);
         let quick = || e.hear_out(Duration::from_secs(60), &|| false);
-        assert!(quick().is_empty(), "nobody speaks: no wait");
+        assert_eq!(quick(), HeardOut::default(), "nobody speaks: no wait");
         // The word has begun when a click answers the question.
         assert!(source.play(&[quiet(300), voice(480, STOP)].concat()));
         let t0 = Instant::now();
         while !e.shared.speaking.load(Ordering::SeqCst) && t0.elapsed() < Duration::from_secs(60) {
             std::thread::sleep(Duration::from_millis(1));
         }
-        e.set_mode(Mode::Work);
         assert!(!cancel.load(Ordering::SeqCst), "it is not over yet");
         std::thread::scope(|s| {
             s.spawn(|| assert!(source.play(&quiet(600))));
@@ -710,6 +731,9 @@ mod tests {
         while !e.shared.speaking.load(Ordering::SeqCst) && t0.elapsed() < Duration::from_secs(60) {
             std::thread::sleep(Duration::from_millis(1));
         }
-        assert!(e.hear_out(Duration::from_millis(50), &|| false).is_empty());
+        assert_eq!(
+            e.hear_out(Duration::from_millis(50), &|| false),
+            HeardOut::default()
+        );
     }
 }

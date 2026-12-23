@@ -251,10 +251,11 @@ impl VoiceStep<'_> {
     }
 }
 
-/// Whether `h`, heard after `question`, is a stop or a no in the user's own voice.
-fn refuses(h: &Heard, question: &str) -> bool {
+/// Whether `h`, heard together with a yes that came another way, takes that yes back: a stop, a
+/// "Wait!" or a no in the user's own voice.
+pub fn refuses(h: &Heard, question: &str) -> bool {
     !h.over_own_voice
-        && (utterance::stops_work(&h.text, false) || ask::consent(&h.text, question) == Consent::No)
+        && (utterance::halts_work(&h.text, false) || ask::consent(&h.text, question) == Consent::No)
 }
 
 impl Approver for VoiceStep<'_> {
@@ -279,17 +280,20 @@ impl Approver for VoiceStep<'_> {
         if !self.over() || self.ctl.signals.dismissed() {
             self.voice.cut();
         }
+        // "Stop" may have begun before a click allowed the step, or stand behind a "Yes." No step
+        // runs until it is read.
+        if end == End::Yes {
+            let heard = self.ear.hear_out(HEAR_OUT, &|| self.over());
+            if heard.said.iter().any(|t| ask::consent(t, "") == Consent::No) {
+                end = End::No;
+            } else if heard.failed {
+                end = End::None; // It may have been a stop.
+            }
+        }
         self.ctl.set(Phase::Working);
         self.ear.set_mode(Mode::Work);
         // "Yes. Wait, stop!": both can come in one go.
         self.ear.catch_up();
-        // "Stop" may have begun before a click allowed the step. No step runs until it is read.
-        if end == End::Yes {
-            let said = self.ear.hear_out(HEAR_OUT, &|| self.over());
-            if said.iter().any(|t| ask::consent(t, "") == Consent::No) {
-                end = End::No;
-            }
-        }
         // A no, a stop or a close that came with the answer outranks it.
         if self.ctl.signals.take_answer() == Some(Answer::Reject) && end == End::Yes {
             end = End::No;
@@ -401,6 +405,8 @@ mod tests {
         card: RefCell<Option<Card>>,
         /// Heard before the question, and still waiting to be read.
         leftover: Option<i16>,
+        /// `parachute listen --once`.
+        once: bool,
         typed: Option<&'static Mutex<Receiver<String>>>,
         wait: Duration,
         /// Runs each time something is said: the text, the microphone, the control socket.
@@ -416,6 +422,7 @@ mod tests {
                 voice: Voice::silent(),
                 card: RefCell::new(None),
                 leftover: None,
+                once: false,
                 typed: None,
                 wait: Duration::from_millis(2500),
                 on_say: &silence,
@@ -437,6 +444,7 @@ mod tests {
             let (mic, rx) = Paced::new(&Clock::default());
             let opts = HearOptions {
                 voice: Some(self.voice.clone()),
+                once: self.once,
                 ..HearOptions::default()
             };
             let ear = Ear::spawn(
@@ -711,11 +719,18 @@ mod tests {
 
     #[test]
     fn a_stop_or_a_no_begun_before_the_click_outranks_it() {
-        for word in ["Stop.", "No."] {
+        for (word, once) in [
+            ("Stop.", false),
+            ("No.", false),
+            ("Wait!", false),
+            ("Stop.", true),
+            ("No.", true),
+        ] {
             let (tx, rx) = channel();
             let (ok, said, _) = std::thread::scope(|scope| {
                 Scene {
                     hears: vec![(8000, word)],
+                    once,
                     card: RefCell::new(Some(Card { id: 1, reply: rx })),
                     on_say: &|text, mic, _| {
                         if text == QUESTION {
@@ -730,28 +745,50 @@ mod tests {
                 }
                 .run()
             });
-            assert!(!ok, "{word}: {said:?}");
+            assert!(!ok, "{word} once={once}: {said:?}");
             assert!(!said.contains(&YES.to_string()), "{word}: {said:?}");
         }
     }
 
     #[test]
-    fn a_stop_that_was_read_before_a_typed_yes_outranks_it() {
-        let (tx, rx) = channel();
-        let (ok, said, _) = Scene {
-            hears: vec![(8000, "Stop.")],
-            typed: Some(Box::leak(Box::new(Mutex::new(rx)))),
-            on_say: &|text, mic, _| {
-                if text == QUESTION {
-                    // Both wait for the question to be over.
-                    assert!(speak(mic, 8000));
-                    tx.send("yes".into()).unwrap();
-                }
-            },
-            ..Scene::default()
+    fn a_no_right_behind_a_yes_takes_it_back() {
+        for (second, once) in [("No.", false), ("Wait, stop.", false), ("No.", true)] {
+            let (ok, said, _) = Scene {
+                hears: vec![(8000, "Yes."), (5000, second)],
+                once,
+                on_say: &|text, mic, _| {
+                    if text == QUESTION {
+                        // Both are read before anyone asks for them.
+                        assert!(speak(mic, 8000) && speak(mic, 5000));
+                    }
+                },
+                ..Scene::default()
+            }
+            .run();
+            assert!(!ok, "{second}: {said:?}");
+            assert!(!said.contains(&YES.to_string()), "{second}: {said:?}");
         }
-        .run();
-        assert!(!ok, "{said:?}");
-        assert_eq!(said, [QUESTION, NO]);
+    }
+
+    #[test]
+    fn a_stop_that_was_read_before_a_typed_yes_outranks_it() {
+        for word in ["Stop.", "Wait!", "No."] {
+            let (tx, rx) = channel();
+            let (ok, said, _) = Scene {
+                hears: vec![(8000, word)],
+                typed: Some(Box::leak(Box::new(Mutex::new(rx)))),
+                on_say: &|text, mic, _| {
+                    if text == QUESTION {
+                        // Both wait for the question to be over.
+                        assert!(speak(mic, 8000));
+                        tx.send("yes".into()).unwrap();
+                    }
+                },
+                ..Scene::default()
+            }
+            .run();
+            assert!(!ok, "{word}: {said:?}");
+            assert_eq!(said, [QUESTION, NO], "{word}");
+        }
     }
 }

@@ -182,6 +182,8 @@ impl<T: Transport> PlanApprover for AskPlan<T> {
         }
         match (reply["answer"].as_str(), reply["said"].as_str()) {
             (Some("approve"), _) => PlanDecision::Approve,
+            // "Stop, not that one" is a stop, not a change to the plan.
+            (None, Some(said)) if parachute_voice::utterance::stops_work(said, true) => PlanDecision::Reject,
             (None, Some(said)) => plan::interpret(said),
             _ => PlanDecision::Reject,
         }
@@ -465,7 +467,7 @@ pub fn question(request: &Value) -> Value {
 /// what spoken words mean, by the same rules as on the desktop. `answer` is the answer to `question`
 /// (`yes`, `no` or `unclear`), `stop` and `goodbye` are whole utterances, `stops_work` is the looser
 /// test for what is said during a task, and `next` reads the words against the `offer` that stands
-/// (`again`, `fine`, `no`, `told` with the `task` to run, `stopped`, or `request`). `only_answer`: a
+/// (`again`, `fine`, `no`, `told` with the `task` to run, `stopped`, `later`, or `request`). `only_answer`: a
 /// bare yes or no, which is no request when nothing was asked.
 pub fn heard(request: &Value) -> Value {
     use parachute_voice::utterance::{halts_work, is_goodbye, is_stop, stops_work};

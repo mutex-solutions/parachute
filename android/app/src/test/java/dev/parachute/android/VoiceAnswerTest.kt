@@ -179,6 +179,64 @@ class VoiceAnswerTest : AppTest() {
         assertTrue(result().startsWith("Not done. You said no"))
     }
 
+    /** What the recognizer's "speech began" does; Robolectric's recognizer cannot say it. */
+    private fun beginsToSpeak() {
+        val voice = field<Any>(AssistantService.live!!, "voice")
+        voice.javaClass.getDeclaredField("speech").apply { isAccessible = true }.setBoolean(voice, true)
+    }
+
+    /** The recognizer knows the word and never says that it is over. */
+    @Test fun aNoWithoutAnEndIsANo() {
+        asking()
+        recognizer().triggerOnPartialResults(words("no")); idle()
+        tapAllow(); giveTheWorkerTime(); idle(3_100)
+        until("answered") { allowed.isNotEmpty() }
+        assertEquals(listOf(false), allowed)
+        assertTrue(result().startsWith("Not done. You said no"))
+    }
+
+    /** An engine without partial results, and a transcript slower than the step can wait: the task still stops. */
+    @Test fun aStopReadTooLateForTheStepStopsTheTask() {
+        riskyStep(allowed)
+        val ask = script
+        script = { host -> ask(host).also { release.await(20, java.util.concurrent.TimeUnit.SECONDS) } }
+        val s = session(); type(s, "delete the timer")
+        until("the step is asked") { idle(20); StepAsk.current != null && mic(s) && field<Any?>(s, "micFor") === StepAsk.current }
+        val hearing = recognizer()
+        beginsToSpeak()
+        tapAllow(); giveTheWorkerTime()
+        assertTrue("the step waits", allowed.isEmpty())
+        idle(3_100)
+        until("the step goes on") { allowed.isNotEmpty() }
+        assertTrue(TaskRunner.running)
+        hearing.triggerOnResults(words("stop")); idle()
+        assertTrue("the task is told to stop", TaskRunner.stopping)
+        release.countDown()
+    }
+
+    /** Nobody knows what was said: it may have been a stop. */
+    @Test fun wordsThatCouldNotBeReadTakeATapBack() {
+        asking()
+        val hearing = recognizer()
+        beginsToSpeak()
+        tapAllow(); giveTheWorkerTime()
+        hearing.triggerOnError(android.speech.SpeechRecognizer.ERROR_NETWORK); idle()
+        until("answered") { allowed.isNotEmpty() }
+        assertEquals(listOf(false), allowed)
+        assertTrue(result().startsWith("Not done. No answer"))
+    }
+
+    /** A cough: there were no words. */
+    @Test fun aNoiseDoesNotTakeATapBack() {
+        asking()
+        val hearing = recognizer()
+        beginsToSpeak()
+        tapAllow(); giveTheWorkerTime()
+        hearing.triggerOnError(android.speech.SpeechRecognizer.ERROR_NO_MATCH); idle()
+        until("answered") { allowed.isNotEmpty() }
+        assertEquals(listOf(true), allowed)
+    }
+
     /** The word is there before the worker has seen the tap. */
     @Test fun aStopDeliveredRightAfterTheTapOutranksIt() {
         asking()
@@ -309,6 +367,16 @@ class VoiceAnswerTest : AppTest() {
         offered("try_again", "Want me to try again?"); say("yes")
         until("it runs again") { started.size == 2 }
         assertEquals(listOf("first", "first"), started)
+    }
+
+    @Test fun aHesitationLeavesTheOfferOpen() {
+        val s = offered("try_again", "Want me to try again?")
+        val offer = TaskRunner.offer
+        s.heardForTest("um"); idle()
+        assertEquals(offer, TaskRunner.offer)
+        assertFalse(TaskRunner.running)
+        idle(300)
+        assertTrue("it listens for the answer", mic(s))
     }
 
     @Test fun noThanksKeepsTheSessionOpen() {

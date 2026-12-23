@@ -22,7 +22,7 @@ use parachute_voice::speaker::{Speaker, Voice};
 use parachute_voice::tts::{CachedTts, Sink, Tts};
 use parachute_voice::turn::TurnConfig;
 use parachute_voice::{device, pcm, stt, tts, utterance};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -111,6 +111,8 @@ struct VoicePlan<'a> {
     ear: &'a Ear,
     ctl: &'a Control,
     say: &'a dyn Fn(&str, bool),
+    /// Called when the plan is approved and the work begins.
+    begins: &'a dyn Fn(),
 }
 
 impl PlanApprover for VoicePlan<'_> {
@@ -141,15 +143,17 @@ impl PlanApprover for VoicePlan<'_> {
             });
             // A stop outranks a click that came while it was being read, and "Stop! Don't do that!"
             // is no change to the plan.
-            let stop =
-                matches!(&heard, Some(Ok(h)) if !h.over_own_voice && utterance::stops_work(&h.text, true));
+            let answer = answer.get().or_else(|| sig.take_answer());
+            let approved = answer == Some(Answer::Approve);
+            let stop = matches!(&heard, Some(Ok(h)) if !h.over_own_voice && utterance::stops_work(&h.text, true)
+                || approved && ask_aloud::refuses(h, plan::QUESTION));
             if over() || stop {
                 if let (true, Some(Ok(h))) = (stop, &heard) {
                     eprintln!("parachute listen: plan answer heard: {:?} (stop)", h.text);
                 }
                 break PlanDecision::Reject;
             }
-            if let Some(a) = answer.get().or_else(|| sig.take_answer()) {
+            if let Some(a) = answer {
                 eprintln!("parachute listen: plan answered from the pill: {a:?}");
                 break match a {
                     Answer::Approve => PlanDecision::Approve,
@@ -182,15 +186,17 @@ impl PlanApprover for VoicePlan<'_> {
             };
         };
         // "Stop" may have begun before a click approved the plan: the work waits for those words.
+        let mut taken_back = false;
         if decision == PlanDecision::Approve {
-            self.ear.set_mode(Mode::Work);
-            let said = self.ear.hear_out(ask_aloud::HEAR_OUT, &over);
-            if said.iter().any(|t| ask::consent(t, "") == ask::Consent::No) {
-                sig.cancel.store(true, Ordering::SeqCst);
-            }
+            let heard = self.ear.hear_out(ask_aloud::HEAR_OUT, &over);
+            taken_back = heard.failed || heard.said.iter().any(|t| ask::consent(t, "") == ask::Consent::No);
         }
         // Stopped or closed in the meantime: that outranks any answer.
-        let decision = if over() { PlanDecision::Reject } else { decision };
+        let decision = if over() || taken_back {
+            PlanDecision::Reject
+        } else {
+            decision
+        };
         match &decision {
             _ if over() => {}
             PlanDecision::Approve => (self.say)(ACK, true),
@@ -200,6 +206,9 @@ impl PlanApprover for VoicePlan<'_> {
         // The pill still shows the plan, and its countdown would end the work on screen.
         if decision != PlanDecision::Reject {
             crate::ui::emit(parachute_core::ui_event::UiEvent::Working { task: r.task.into() });
+        }
+        if decision == PlanDecision::Approve {
+            (self.begins)();
         }
         // Back to work: the planner call, or the next plan.
         self.ctl.set(Phase::Working);
@@ -244,8 +253,8 @@ pub fn run(a: ListenArgs) -> Result<i32> {
     // Start capturing before anything slow, so the first words are not lost. The
     // microphone then stays open until the session ends.
     let (source, chunks) = Source::open(&a)?;
-    let mut source = Some(source);
-    let source_name = source.as_ref().map(Source::describe).unwrap_or_default();
+    let source_name = source.describe();
+    let source = RefCell::new(Some(source));
 
     let stt = stt::from_env()?;
     let early = EarlyMode::parse(std::env::var("PARACHUTE_STT_EARLY").ok().as_deref())?;
@@ -340,6 +349,13 @@ pub fn run(a: ListenArgs) -> Result<i32> {
         (!a.yes && crate::ui::client().is_none() && std::io::IsTerminal::is_terminal(&std::io::stdin()))
             .then(ask_aloud::typed_lines);
 
+    // A single run hears no stop. When it cannot ask about a step either, the microphone closes as
+    // soon as the work begins: after the request, or after its plan was approved.
+    let nothing_more_to_hear = || {
+        if a.once && !can_ask(a.yes, typed.is_some()) {
+            source.take();
+        }
+    };
     let mut code = 0;
     let mut first = true;
     let mut standing: Option<Standing> = None;
@@ -421,6 +437,11 @@ pub fn run(a: ListenArgs) -> Result<i32> {
                 say(ask::TRY_AGAIN, true);
                 continue;
             }
+            // "Um": the answer is still to come.
+            Some((Next::Later, o)) => {
+                standing = Some(o);
+                continue;
+            }
             Some((Next::No | Next::Stopped, _)) => {
                 say(STOPPED, true);
                 continue;
@@ -451,11 +472,7 @@ pub fn run(a: ListenArgs) -> Result<i32> {
         let planned = plan_always || plan::wants_plan(&task).0;
         if !planned {
             say(ACK, true);
-            // Nothing more to hear: no question can be answered, and a single run hears no stop.
-            // Close the microphone.
-            if a.once && !can_ask(a.yes, typed.is_some()) {
-                source = None;
-            }
+            nothing_more_to_hear();
         }
         let mut merge_until = heard.speech_end.filter(|_| !merge.is_zero()).map(|t| t + merge);
         let stop_said = AtomicBool::new(false);
@@ -468,6 +485,7 @@ pub fn run(a: ListenArgs) -> Result<i32> {
                 ear: &ear,
                 ctl: &ctl,
                 say: &say,
+                begins: &nothing_more_to_hear,
             };
             let mut step_approver = approver(
                 a.yes,
@@ -635,7 +653,7 @@ pub fn run(a: ListenArgs) -> Result<i32> {
     if sig.dismissed() {
         // Closed by the user: do not finish the sentence.
         own_voice.cut();
-        if let Some(Source::File { player: Some(p), .. }) = &source {
+        if let Some(Source::File { player: Some(p), .. }) = &*source.borrow() {
             p.cut();
         }
     }
@@ -1068,6 +1086,7 @@ mod tests {
             ear: &ear,
             ctl: &ctl,
             say: &say,
+            begins: &|| {},
         }
         .review(&PlanRequest {
             task: "open notes",
@@ -1125,7 +1144,7 @@ mod tests {
 
     #[test]
     fn a_stop_outranks_a_click_that_approves_the_plan() {
-        for w in ["Stop.", "Stop! Don't do that!"] {
+        for w in ["Stop.", "Stop! Don't do that!", "No.", "Wait!"] {
             let (d, said) = review(HearOptions::default(), w, vec![], answer(), &|p| {
                 assert_eq!(send(p, "approve"), "approved");
             });
