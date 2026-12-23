@@ -11,7 +11,6 @@ import dev.parachute.android.ui.UiAction
 import dev.parachute.android.app.Problems
 import dev.parachute.android.ui.UiBus
 import dev.parachute.android.ui.UiState
-import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.CopyOnWriteArraySet
@@ -42,7 +41,7 @@ object TaskRunner {
     private const val TAG = "Parachute"
     private const val ACK = "On it."
     private const val MAX_LINES = 400
-    private val ACTIONS = setOf("click", "set_text", "focus", "global", "scroll", "launch", "open_uri")
+    private val ACTIONS = setOf("click", "set_text", "append_text", "delete_last", "focus", "global", "scroll", "launch", "open_uri")
 
     private val main = Handler(Looper.getMainLooper())
     private val listeners = CopyOnWriteArraySet<Listener>()
@@ -233,7 +232,7 @@ object TaskRunner {
             !settings.ready -> Problems.noKey.line
             com.phoneuse.service.PhoneUseAccessibilityService.instance == null -> Problems.accessOff.line
             // Said at once, not after the model call has timed out.
-            !Problems.online(app) -> Problems.noNetwork.line
+            !Problems.online(app) && !Problems.onThisPhone(settings.baseUrl) -> Problems.noNetwork.line
             else -> null
         }
         wireUi()
@@ -243,14 +242,14 @@ object TaskRunner {
             // A request that could not start is still a request: Home lists it, with the reason and "Run again".
             if (task.isNotBlank()) {
                 val result = JSONObject().put("task", task).put("ok", false).put("stopped", false).put("summary", "").put("text", problem).put("at", System.currentTimeMillis())
-                runCatching { File(app.filesDir, "runs.jsonl").appendText(result.toString() + "\n") }
+                runCatching { History.add(app, result) }
                 each { it.onResult(result) }
             }
             return false
         }
         val id = nextId++
+        stopped = false // Before the id: a Stop that comes at once must not be undone.
         runningId = id
-        stopped = false
         val startAt = SystemClock.uptimeMillis()
         line("task: $task")
         each { it.onRunning(true) }
@@ -307,19 +306,22 @@ object TaskRunner {
         // Home says a standing problem until something works again. The model's own "no" to one request is not one.
         if (problem != null && problem.kind != dev.parachute.android.app.Problem.Kind.MODEL_SAID_NO) Problems.remember(app, raw) else if (outcome != null) Problems.remember(app, null)
         val words = Words.of(reply, stopped)
-        val text = problem?.line ?: words.shown
+        // A risky step that got no yes: "You said no" and "No answer" are two things, on the pill and in the history.
+        val refused = refusal?.takeIf { !ok && !stopped && outcome?.optString("end") == "refused" && "did not approve" in summary }?.let { "Not done. $it" }
+        val text = problem?.line ?: refused ?: words.shown
         val spoken = problem?.let { "I could not finish. ${it.line}" } ?: words.spoken
         line(if (ok) "DONE: $text" else if (stopped) "STOPPED" else "NOT DONE: $text")
         if (!ok && !stopped && raw.trim() != text) line("why: ${raw.take(300)}")
         AgentService.finish(app, if (ok) "Done" else if (stopped) "Stopped" else "Not done", if (stopped) title else text)
         runningId = 0L
+        // Closed by the user: nothing more is shown, and nothing is said.
+        val closed = stopped && UiBus.current is UiState.Hidden
         // The pill: unless the user closed it meanwhile, it stays up with the result (Stop goes back to waiting).
         if (UiBus.current !is UiState.Hidden) {
             UiBus.publish(
                 when {
                     stopped -> UiState.Done(false, STOPPED)
                     failed || outcome == null -> UiState.Error(text.take(200))
-                    !ok && refusal != null && outcome.optString("end") == "refused" && summary.contains("did not approve") -> UiState.Done(false, "Not done. $refusal")
                     else -> UiState.Done(ok, text.take(240))
                 }.also { shown ->
                     // A good result stays long enough to read, then the pill goes back to waiting; a failure stays
@@ -348,10 +350,10 @@ object TaskRunner {
                 voice?.let { timing.put("speech_end_to_result_spoken_ms", resultAudioAt - it.lastVoiceAt) }
             }
             line("timing $timing")
-            runCatching { File(app.filesDir, "runs.jsonl").appendText(result.toString() + "\n") }
+            runCatching { History.add(app, result) }
             each { it.onResult(result) }
         }
-        if (settings.speak) {
+        if (settings.speak && !closed) {
             Speaker.say(app, spoken, settings) { report(it) }
             // If no audio starts (no speech engine), still report.
             main.postDelayed({ report(0) }, 8_000)

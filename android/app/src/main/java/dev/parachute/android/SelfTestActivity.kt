@@ -54,6 +54,16 @@ class SelfTestActivity : Activity() {
     /** Stop was tapped: the check that runs is the last one. */
     @Volatile private var stopping = false
 
+    /** The page was left for good: the checks still to come must not open Settings, press Home or bring it back. */
+    @Volatile private var left = false
+    private var hearing: VoiceInput? = null
+
+    override fun onDestroy() {
+        left = true
+        hearing?.cancel()
+        super.onDestroy()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         checks = listOf(
@@ -161,7 +171,7 @@ class SelfTestActivity : Activity() {
         }
         running = true
         stopping = false
-        AssistantService.close(this) // The session would hold the microphone.
+        AssistantService.close() // The session would hold the microphone.
         for (i in which) { mark(i, Mark.WAITING, checks[i].what); results.remove(i) }
         start.text = "Stop"
         progress.progress = 0
@@ -169,7 +179,7 @@ class SelfTestActivity : Activity() {
         progress.visibility = View.VISIBLE
         thread(name = "parachute-selftest") {
             for ((n, i) in which.withIndex()) {
-                if (stopping) break
+                if (stopping || left) break
                 val c = checks[i]
                 main.post { mark(i, Mark.RUNNING, null); progress.setProgress(n, true); summary.working((if (which.size > 1) "Check ${n + 1} of ${which.size} · " else "") + c.title) }
                 val (m, detail) = try { c.run() } catch (e: Throwable) { android.util.Log.w("ParachuteSelfTest", "${c.title} threw", e); Mark.FAIL to "This check broke off." }
@@ -182,6 +192,7 @@ class SelfTestActivity : Activity() {
     }
 
     private fun finished() {
+        if (left) return
         running = false
         Kit.enable(start, true)
         start.text = "Run again"
@@ -252,11 +263,11 @@ class SelfTestActivity : Activity() {
     private fun hearing(): Pair<Mark, String> {
         val done = CountDownLatch(1)
         var result: Pair<Mark, String> = Mark.WARN to "Heard no words. Say something this time."
-        var voice: VoiceInput? = null
         val audio = AssistantService.testAudio
         AssistantService.testAudio = null
         main.post {
-            voice = VoiceInput(this, { state, text ->
+            if (left) { done.countDown(); return@post }
+            hearing = VoiceInput(this, { state, text ->
                 when (state) {
                     VoiceInput.State.LISTENING -> main.post { mark(HEARING, Mark.RUNNING, if (text == "Listening…") "Say something now, for example “hello”" else "“$text”") }
                     VoiceInput.State.ERROR -> {
@@ -272,7 +283,7 @@ class SelfTestActivity : Activity() {
             }).also { it.start(AppSettings(), audio) }
         }
         done.await(14, TimeUnit.SECONDS)
-        main.post { voice?.cancel() }
+        main.post { hearing?.cancel() }
         return result
     }
 
@@ -298,6 +309,7 @@ class SelfTestActivity : Activity() {
         val t0 = SystemClock.uptimeMillis()
         val open = PillDemo.doProgram(PillDemo.OPEN_SETTINGS)
         if (!open.optBoolean("ok")) return Mark.FAIL to "Settings did not open in time.".also { why(open) }
+        if (left) return Mark.WARN to "Closed before it was done."
         val t1 = SystemClock.uptimeMillis()
         val home = PillDemo.doProgram(PillDemo.GO_HOME)
         if (!home.optBoolean("ok")) return Mark.FAIL to "Settings opened, but did not close in time.".also { why(home) }

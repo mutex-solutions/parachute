@@ -5,6 +5,7 @@
 #   android/build.sh release    release APK, signed with the keystore named by ANDROID_KEYSTORE_FILE
 #                               (+ ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD);
 #                               without them it is signed with the debug key. See docs/releasing.md.
+#   android/build.sh test       only the Kotlin unit tests (no phone, no Rust build)
 #
 # The version is the workspace version in Cargo.toml; PARACHUTE_VERSION overrides it (CI: the tag).
 #
@@ -19,7 +20,8 @@ VARIANT="${1:-debug}"
 case "$VARIANT" in
   debug) TASK=assembleDebug ;;
   release) TASK=assembleRelease ;;
-  *) echo "usage: android/build.sh [debug|release]" >&2; exit 2 ;;
+  test) TASK=testDebugUnitTest ;;
+  *) echo "usage: android/build.sh [debug|release|test]" >&2; exit 2 ;;
 esac
 HERE="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
 ROOT="$(dirname "$HERE")"
@@ -42,6 +44,12 @@ if [ ! -x "$T/gradle-$GRADLE_VERSION/bin/gradle" ]; then
   unzip -q -o "$T/gradle.zip" -d "$T"
 fi
 echo "sdk.dir=$ANDROID_HOME" > "$HERE/local.properties"
+
+if [ "$VARIANT" = test ]; then
+  (cd "$HERE" && "$T/gradle-$GRADLE_VERSION/bin/gradle" --no-daemon -q "$TASK")
+  echo "OK: Kotlin unit tests"
+  exit
+fi
 
 # 1. Rust core (crates/parachute-android) -> app/src/main/jniLibs/<abi>/libparachute_android.so
 (cd "$ROOT" && cargo ndk -t arm64-v8a -t x86_64 --platform 30 \

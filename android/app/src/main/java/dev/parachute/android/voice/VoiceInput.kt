@@ -177,7 +177,8 @@ class VoiceInput(
             private var lastVoiceAt = 0L
             private var endpointAt = 0L
 
-            private fun current(block: () -> Unit) { if (id == session) block() }
+            /** Of this turn and of this engine: the on-device one may have been replaced by the default service. */
+            private fun current(block: () -> Unit) { if (id == session && recognizer === r) block() }
             private fun texts(b: Bundle?) = b?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
             private fun finish(text: String) {
                 val now = SystemClock.uptimeMillis()
