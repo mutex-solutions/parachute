@@ -404,6 +404,8 @@ const MONEY_APPS: &[&str] = &[
     "santander",
     "monobank",
     "wellsfargo",
+    "capitalone",
+    "bnpparibas",
     "wells fargo",
     "bbva",
     "natwest",
@@ -411,7 +413,7 @@ const MONEY_APPS: &[&str] = &[
     "sparkasse",
     "vietcombank",
 ];
-/// Banks whose names are short or everyday words: only the whole part of a title or an app's id.
+/// Banks whose names are short or everyday words: see [`names_bank`].
 const BANKS: &[&str] = &[
     "chase",
     "citi",
@@ -651,6 +653,28 @@ fn title_parts(ui: &Ui) -> Vec<String> {
     parts
 }
 
+/// Whether a part of a title begins or ends with a bank's name, or is its address: "Chase Online",
+/// "Charles Schwab", "secure.chase.com".
+fn names_bank(part: &str) -> bool {
+    BANKS.iter().any(|b| {
+        let edge = |rest: Option<&str>, at_start: bool| {
+            rest.is_some_and(|r| {
+                r.is_empty()
+                    || if at_start {
+                        r.starts_with(' ')
+                    } else {
+                        r.ends_with(' ')
+                    }
+            })
+        };
+        edge(part.strip_prefix(b), true)
+            || edge(part.strip_suffix(b), false)
+            || part
+                .split_whitespace()
+                .any(|w| w.contains('.') && w.split(['.', '/']).any(|l| l == *b))
+    })
+}
+
 /// Whether the app or the site in front is one where any risky press can move money. A site is a
 /// part of the title: "Accounts | Bank of America". "Bank holiday plans - Gmail" is a letter.
 fn money_place(ui: &Ui) -> bool {
@@ -675,7 +699,7 @@ fn money_place(ui: &Ui) -> bool {
         .any(|p| DOCUMENT_EDITORS.contains(&p.as_str()) || LETTERS.contains(&p.as_str()));
     !written
         && parts.iter().any(|p| {
-            BANKS.contains(&p.as_str())
+            names_bank(p)
                 || has_any(p, MONEY_TITLES)
                 || p.split(|c: char| !c.is_alphanumeric()).any(names_money)
         })

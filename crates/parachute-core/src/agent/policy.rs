@@ -707,6 +707,9 @@ mod tests {
             "HSBC | Payments - Chromium",
             "Chase | Transfers - Chromium",
             "Accounts | Chase - Chromium",
+            "Accounts - chase.com - Chromium",
+            "Accounts | Chase Online - Chromium",
+            "Summary | Charles Schwab - Chromium",
             "Wells Fargo - Chromium",
             "Bank of America | Online Banking | Transfers - Chromium",
             "Checkout · GitHub - Chromium",
@@ -719,6 +722,7 @@ mod tests {
         assert!(pays("com.paypal.android.p2pmobile", "", send));
         assert!(pays("foot", "", "run `bitcoin-cli sendtoaddress abc 1`"));
         assert!(!pays("foot", "", "run `mv payment.pdf old`"));
+        assert!(!pays("chromium", "Shopping list | Notion - Chromium", send));
         assert!(!pays("chromium", "Bank holiday plans - Gmail - Chromium", send));
         assert!(!pays("code", "payment.py - Visual Studio Code", send));
     }
