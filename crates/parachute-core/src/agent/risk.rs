@@ -399,6 +399,12 @@ const MONEY_APPS: &[&str] = &[
     "monzo",
     "robinhood",
     "metamask",
+    "klarna",
+    "skrill",
+    "payoneer",
+    "adyen",
+    "braintree",
+    "razorpay",
     "hsbc",
     "barclays",
     "santander",
@@ -416,6 +422,7 @@ const MONEY_APPS: &[&str] = &[
 /// Banks whose names are short or everyday words: see [`names_bank`].
 const BANKS: &[&str] = &[
     "chase",
+    "wise",
     "citi",
     "ing",
     "n26",
@@ -635,6 +642,45 @@ const LETTERS: &[&str] = &[
     "proton mail",
     "google drive",
     "google calendar",
+    "slack",
+    "discord",
+    "whatsapp",
+    "telegram",
+    "telegram web",
+    "messenger",
+    "microsoft teams",
+    "google chat",
+    "linkedin",
+];
+/// Words that stand beside a bank's name: "Chase Online", but not "Chase Miller".
+const BESIDE_BANK: &[&str] = &[
+    "online",
+    "bank",
+    "banking",
+    "mobile",
+    "business",
+    "private",
+    "personal",
+    "credit",
+    "card",
+    "cards",
+    "sign",
+    "log",
+    "in",
+    "login",
+    "on",
+    "to",
+    "welcome",
+    "my",
+    "account",
+    "accounts",
+    "charles",
+    "jpmorgan",
+    "investments",
+    "uk",
+    "us",
+    "nl",
+    "de",
 ];
 
 /// The parts of the window's title without the browser's name: "Your order", "Demo Shop".
@@ -653,26 +699,24 @@ fn title_parts(ui: &Ui) -> Vec<String> {
     parts
 }
 
-/// Whether a part of a title begins or ends with a bank's name, or is its address: "Chase Online",
-/// "Charles Schwab", "secure.chase.com".
+/// Whether a part of a title is a bank's name, alone or with the words that go with it, or its
+/// address: "Chase Online", "Charles Schwab", "secure.chase.com".
 fn names_bank(part: &str) -> bool {
-    BANKS.iter().any(|b| {
-        let edge = |rest: Option<&str>, at_start: bool| {
-            rest.is_some_and(|r| {
-                r.is_empty()
-                    || if at_start {
-                        r.starts_with(' ')
-                    } else {
-                        r.ends_with(' ')
-                    }
-            })
-        };
-        edge(part.strip_prefix(b), true)
-            || edge(part.strip_suffix(b), false)
-            || part
-                .split_whitespace()
-                .any(|w| w.contains('.') && w.split(['.', '/']).any(|l| l == *b))
+    let words: Vec<&str> = part.split_whitespace().collect();
+    BANKS.iter().any(|bank| {
+        let name: Vec<&str> = bank.split(' ').collect();
+        let beside = |rest: &[&str]| rest.iter().all(|w| BESIDE_BANK.contains(w));
+        let named = words
+            .windows(name.len())
+            .enumerate()
+            .any(|(i, w)| w == name && beside(&words[..i]) && beside(&words[i + name.len()..]));
+        named || words.iter().any(|w| at_address(w, |label| label == *bank))
     })
+}
+
+/// Whether one of the labels of an address ("api.stripe.com") is `money`.
+fn at_address(word: &str, money: impl Fn(&str) -> bool) -> bool {
+    word.contains('.') && word.split(['.', '/', ':', '@']).any(money)
 }
 
 /// Whether the app or the site in front is one where any risky press can move money. A site is a
@@ -713,6 +757,14 @@ fn pays_in_shell(line: &str) -> bool {
         })
         .map(str::to_lowercase)
         .collect();
+    // A call to a bank or a payment service: "curl https://api.stripe.com/v1/payouts".
+    let calls = words
+        .iter()
+        .any(|w| matches!(w.as_str(), "curl" | "wget" | "http" | "https" | "xh"));
+    let money = |label: &str| MONEY_APPS.contains(&label) || BANKS.contains(&label);
+    if calls && words.iter().any(|w| at_address(w, money)) {
+        return true;
+    }
     words.iter().any(|w| MONEY_PROGRAMS.contains(&w.as_str()))
         && words.iter().any(|w| PAYS.iter().any(|p| w.starts_with(p)))
 }

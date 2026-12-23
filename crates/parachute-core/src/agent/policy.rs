@@ -708,6 +708,7 @@ mod tests {
             "Chase | Transfers - Chromium",
             "Accounts | Chase - Chromium",
             "Accounts - chase.com - Chromium",
+            "Review | Wise - Chromium",
             "Accounts | Chase Online - Chromium",
             "Summary | Charles Schwab - Chromium",
             "Wells Fargo - Chromium",
@@ -722,6 +723,18 @@ mod tests {
         assert!(pays("com.paypal.android.p2pmobile", "", send));
         assert!(pays("foot", "", "run `bitcoin-cli sendtoaddress abc 1`"));
         assert!(!pays("foot", "", "run `mv payment.pdf old`"));
+        assert!(pays(
+            "foot",
+            "",
+            "run `curl https://api.stripe.com/v1/payouts -d amount=5`"
+        ));
+        assert!(!pays("foot", "", "run `curl https://a.example/x -d amount=5`"));
+        for title in [
+            "Chase Miller (DM) - Acme - Slack - Chromium",
+            "Chase Miller - Chromium",
+        ] {
+            assert!(!pays("chromium", title, send), "{title}");
+        }
         assert!(!pays("chromium", "Shopping list | Notion - Chromium", send));
         assert!(!pays("chromium", "Bank holiday plans - Gmail - Chromium", send));
         assert!(!pays("code", "payment.py - Visual Studio Code", send));
