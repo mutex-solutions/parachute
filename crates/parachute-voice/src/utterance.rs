@@ -297,6 +297,38 @@ pub fn is_stop(text: &str) -> bool {
     (2..=3).contains(&parts.len()) && parts.iter().all(|p| *p == parts[0]) && is_word(parts[0])
 }
 
+/// What closes the assistant without being a stop word.
+const GOODBYES: &[&str] = &[
+    "goodbye",
+    "good bye",
+    "bye",
+    "bye bye",
+    "that's all",
+    "that is all",
+    "that will be all",
+    "that'll be all",
+    "close parachute",
+    "close",
+    "dismiss",
+    "go away",
+];
+
+/// True when the whole utterance says goodbye: "That's all, thanks", "Close Parachute".
+pub fn is_goodbye(text: &str) -> bool {
+    let n = norm(&clean_transcript(text));
+    let words: Vec<&str> = n
+        .split(' ')
+        .filter(|w| {
+            ![
+                "thanks", "thank", "you", "hey", "ok", "okay", "please", "for", "now",
+            ]
+            .contains(w)
+        })
+        .collect();
+    let s = words.join(" ");
+    GOODBYES.contains(&s.as_str()) || words.len() > 1 && GOODBYES.contains(&strip_polite(&s))
+}
+
 /// True when `text`, said while Parachute works, asks it to stop.
 ///
 /// Looser than [`is_stop`], because there is no request it could be instead, and a stop that is
@@ -380,6 +412,28 @@ mod tests {
             "[BLANK_AUDIO]",
         ] {
             assert!(!is_stop(s), "{s}");
+        }
+    }
+
+    #[test]
+    fn goodbyes_are_whole_utterances() {
+        for s in [
+            "Bye.",
+            "That's all, thank you.",
+            "Okay, that's all for now",
+            "Close Parachute",
+            "Goodbye Parachute!",
+        ] {
+            assert!(is_goodbye(s), "{s}");
+        }
+        for s in [
+            "close the window",
+            "say goodbye to Anna",
+            "thank you",
+            "Parachute",
+            "",
+        ] {
+            assert!(!is_goodbye(s), "{s}");
         }
     }
 

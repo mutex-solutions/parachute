@@ -5,6 +5,7 @@ use parachute_linux::LinuxBackend;
 use std::process::ExitCode;
 use std::time::Instant;
 
+mod ask_aloud;
 mod demo;
 mod doctor;
 mod listen;
@@ -579,8 +580,9 @@ pub(crate) fn run_agent<P: parachute_core::agent::Platform + ?Sized>(
     deciders.push(&mut model_decider);
     let mut chain = decider::Chain { deciders };
     let decider: &mut dyn decider::Decider = &mut chain;
+    // What the user added when asked stands on the lines after the request.
     ui::emit(parachute_core::ui_event::UiEvent::Working {
-        task: task.to_string(),
+        task: task.lines().next().unwrap_or_default().to_string(),
     });
     let opts = Options {
         mode,
@@ -757,7 +759,7 @@ pub(crate) struct TtyApprover;
 
 /// The question as printed. Its text may come from a model or a web page, so no control
 /// character reaches the terminal: an escape code could redraw the question.
-fn approval_question(what: &str) -> String {
+pub(crate) fn approval_question(what: &str) -> String {
     let what = parachute_core::agent::risk::printable(what);
     format!("parachute wants to {what}. Allow? [y/N] ")
 }

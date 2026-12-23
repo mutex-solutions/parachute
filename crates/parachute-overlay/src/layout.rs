@@ -601,6 +601,8 @@ impl Content {
                         "Too long to show in full, so it cannot be allowed here.".into()
                     } else if m.paused {
                         "Paused while the pointer is here.".into()
+                    } else if m.mic_open {
+                        format!("Say yes or no. No answer means {nothing}.")
                     } else {
                         format!("No answer means {nothing}.")
                     };

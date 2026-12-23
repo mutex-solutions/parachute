@@ -12,7 +12,7 @@ static CLIENT: OnceLock<Option<UiClient>> = OnceLock::new();
 static WANT: AtomicBool = AtomicBool::new(false);
 
 /// How long an approval waits for the user. No answer is a no.
-const APPROVAL_TIMEOUT: Duration = Duration::from_secs(20);
+pub const APPROVAL_TIMEOUT: Duration = Duration::from_secs(20);
 /// How long a plan waits for its answer (the voice session waits as long).
 const PLAN_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -166,6 +166,23 @@ pub fn approver() -> Option<Box<dyn Approver>> {
         }
     }
     client().map(|_| Box::new(Pill) as Box<dyn Approver>)
+}
+
+/// Whether the pill's Stop or Esc was used in this run. [`cancel_flag`] passes it on a moment later.
+pub fn stopped() -> bool {
+    client().is_some_and(|c| c.cancel.load(Ordering::SeqCst) || c.dismissed.load(Ordering::SeqCst))
+}
+
+/// Ask about a risky step in the pill. The answer (a click, a spoken one sent as
+/// [`UiEvent::Answered`], or no for the time-out) comes on the channel. `None`: there is no pill.
+pub fn ask_step(what: &str) -> Option<Receiver<bool>> {
+    let c = client()?;
+    let (tx, rx) = channel();
+    let what = what.to_string();
+    std::thread::spawn(move || {
+        let _ = tx.send(c.approve(&what, APPROVAL_TIMEOUT));
+    });
+    Some(rx)
 }
 
 /// A plan approver that shows the plan in the pill, when an overlay is running.

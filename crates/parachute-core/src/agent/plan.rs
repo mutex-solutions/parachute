@@ -164,6 +164,11 @@ fn word_ends(text: &str) -> Vec<(String, usize)> {
     out
 }
 
+/// The words of `text` in lower case, without punctuation.
+pub(super) fn word_list(text: &str) -> Vec<String> {
+    word_ends(text).into_iter().map(|(w, _)| w).collect()
+}
+
 /// Nouns that make "plan first …" a request of its own ("plan first aid training").
 const FIRST_THINGS: &[&str] = &[
     "aid", "class", "date", "day", "week", "month", "quarter", "year", "term", "trip", "meeting", "birthday",

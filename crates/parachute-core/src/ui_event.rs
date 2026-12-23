@@ -71,6 +71,14 @@ pub enum UiEvent {
         #[serde(default = "default_timeout")]
         timeout_ms: u32,
     },
+    /// The open approval was answered by voice. The surface closes the question and answers it with
+    /// [`UiReply::ApprovalReply`], unless something (Stop, a click, the time-out) came first.
+    Answered {
+        allow: bool,
+        /// False when nobody said no: there was no clear answer.
+        #[serde(default)]
+        said: bool,
+    },
     /// The task ended.
     Done {
         ok: bool,

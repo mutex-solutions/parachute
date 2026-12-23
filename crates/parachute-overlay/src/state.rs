@@ -467,6 +467,17 @@ impl Model {
                 self.last_tick = now;
                 self.enter(Phase::Approval, now);
             }
+            // Only an approval that is still open: a Stop or a click before it has the last word.
+            UiEvent::Answered { allow, said } if self.ask.as_ref().is_some_and(|a| !a.plan) => {
+                // What does not fit the card cannot be allowed by voice either: nobody could read it.
+                let allow = *allow && !self.ask_clipped;
+                self.answer_ask(allow, &mut out);
+                self.refused = !allow;
+                self.no_answer = !allow && !said;
+                self.progress_at = now;
+                self.enter(Phase::Working, now);
+            }
+            UiEvent::Answered { .. } => {}
             UiEvent::Done {
                 ok, summary, text, ..
             } => {
@@ -987,6 +998,45 @@ mod tests {
         assert_eq!(m.phase, Phase::Done);
         m.tick(6.2, false);
         assert_eq!(m.phase, Phase::Idle);
+    }
+
+    #[test]
+    fn a_spoken_answer_closes_the_question_unless_a_stop_came_first() {
+        let ask = UiEvent::Approval {
+            id: 4,
+            what: "run `x`".into(),
+            timeout_ms: 20_000,
+        };
+        let answered = |allow, said| UiEvent::Answered { allow, said };
+        let reply = |allow| Out::Reply(UiReply::ApprovalReply { id: 4, allow });
+        let asked = || {
+            let mut m = Model::new();
+            working(&mut m, 0.0);
+            m.apply(&ask, 1.0);
+            m
+        };
+        let mut m = asked();
+        assert_eq!(m.apply(&answered(true, true), 1.2), vec![reply(true)]);
+        assert_eq!((m.phase, m.refused), (Phase::Working, false));
+        assert!(m.apply(&answered(true, true), 1.3).is_empty(), "answered once");
+
+        let mut m = asked();
+        assert_eq!(m.apply(&answered(false, true), 1.2), vec![reply(false)]);
+        assert_eq!(m.refusal(), "You said no, so it did not run.");
+        let mut m = asked();
+        assert_eq!(m.apply(&answered(false, false), 1.2), vec![reply(false)]);
+        assert_eq!(m.refusal(), "No answer, so it did not run.");
+
+        // Esc, then the yes that was still being transcribed.
+        let mut m = asked();
+        let out = m.apply(&UiEvent::StopRequest { from_key: true }, 1.1);
+        assert_eq!(out, vec![reply(false), Out::Reply(UiReply::Stop)]);
+        assert!(m.apply(&answered(true, true), 1.2).is_empty());
+
+        // A command that does not fit the card cannot be allowed at all.
+        let mut m = asked();
+        m.ask_clipped = true;
+        assert_eq!(m.apply(&answered(true, true), 1.2), vec![reply(false)]);
     }
 
     #[test]
