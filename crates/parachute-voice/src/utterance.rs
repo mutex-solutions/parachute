@@ -387,8 +387,7 @@ const STOP_OPENINGS: &[&str] = &[
     "không",
 ];
 
-/// Stop words that people also say of things of their own ("cancel my appointment"): with more
-/// words behind them they count only when those say nothing else.
+/// Stop words that people also say of things of their own ("cancel my appointment").
 const STOPS_OF_THINGS: &[&str] = &[
     "cancel",
     "cancela",
@@ -401,6 +400,40 @@ const STOPS_OF_THINGS: &[&str] = &[
     "отмена",
     "إلغاء",
     "الغاء",
+];
+
+/// Whose thing it is: "cancel my appointment" is not said to somebody at work on another task.
+const OF_SOMEBODY: &[&str] = &["my", "our", "his", "her", "their", "tôi", "mình"];
+
+/// After "Wait," or "Hold on," these are about the work: "that's the wrong one", "I don't want it".
+/// ("Hold on, the phone is ringing" is said to somebody else.)
+const ABOUT_THE_WORK: &[&str] = &[
+    "wrong", "mistake", "not", "no", "don't", "dont", "didn't", "that's", "that", "doing", "undo", "sai",
+    "nhầm", "không", "đừng",
+];
+
+/// "No, not that I know of", "no, not this week": no thing is refused.
+const NO_THING: &[&str] = &[
+    "i",
+    "we",
+    "you",
+    "week",
+    "weekend",
+    "month",
+    "year",
+    "time",
+    "morning",
+    "afternoon",
+    "evening",
+    "much",
+    "many",
+    "long",
+    "far",
+    "bad",
+    "good",
+    "late",
+    "early",
+    "way",
 ];
 
 /// A sentence that begins with one of these and ends with "stop" asks about something.
@@ -574,9 +607,12 @@ pub fn stops_work(text: &str, may_go_on: bool) -> bool {
     // Each sentence that begins with a stop: "Can you stop doing that", "You need to stop, that is wrong".
     let begins = parts.iter().any(|c| {
         let c = after_opening(c);
-        c.first()
-            .is_some_and(|w| is_stop_word(w) && !among(STOPS_OF_THINGS, w))
-            && c.get(1) != Some(&"by")
+        // "Stop at the bakery", "stop by the store", "stop calling me honey".
+        let elsewhere = matches!(c, [_, "by", ..] | [_, "calling", "me", ..])
+            || matches!(c, [_, "at", rest @ ..] if rest.first() != Some(&"once"));
+        let of_somebody = |w: &str| among(STOPS_OF_THINGS, w) && c.iter().any(|w| among(OF_SOMEBODY, w));
+        c.first().is_some_and(|w| is_stop_word(w) && !of_somebody(w))
+            && !elsewhere
             && c.len() <= STOP_FIRST_WORDS_MAX
     });
     let before = words.len() - 1;
@@ -613,6 +649,7 @@ pub fn halts_work(text: &str, may_go_on: bool) -> bool {
     }
     // "Wait, that's the wrong file!": it opens with an objection.
     parts.first().is_some_and(|c| only_an_objection(c))
+        && words.iter().any(|w| among(ABOUT_THE_WORK, w))
         || forbids(&words)
         || parts.iter().any(|c| forbids(c))
         // "No, not that folder!"
@@ -648,6 +685,7 @@ fn forbids(words: &[&str]) -> bool {
     let rest = without_fillers(words);
     let rest: Vec<&str> = rest.into_iter().filter(|w| !among(&["có"], w)).collect();
     match rest[..] {
+        ["don't" | "dont", "call", "me", ..] => false,
         ["don't" | "dont" | "đừng", verb, ..] | ["do", "not", verb, ..] => {
             among(FORBIDDEN, verb) && rest.len() <= STOP_FIRST_WORDS_MAX
         }
@@ -665,6 +703,7 @@ fn refuses_a_thing(words: &[&str]) -> bool {
             ..
         ]
     ) && words.len() <= STOP_WORDS_MAX
+        && !words.get(2).is_some_and(|w| NO_THING.contains(w))
 }
 
 #[cfg(test)]
@@ -822,6 +861,11 @@ mod tests {
             "You need to stop right now, that is wrong",
             "I said stop!",
             "Cancel, that is wrong.",
+            "Cancel the order",
+            "Cancel the download",
+            "Cancel sending it",
+            "Hủy đơn hàng đi",
+            "Stop at once",
         ] {
             assert!(stops_work(s, false), "{s}");
             assert!(halts_work(s, false), "{s}");
@@ -883,6 +927,8 @@ mod tests {
             "Thôi đừng xóa nữa.",
             "Đừng có xóa.",
             "Không phải cái đó.",
+            "Wait. What are you doing?",
+            "No, not the red one.",
         ] {
             assert!(halts_work(s, false), "{s}");
         }
@@ -895,6 +941,15 @@ mod tests {
             "I don't know.",
             "Don't go yet.",
             "It is not that bad.",
+            "Hold on, the phone is ringing.",
+            "Wait, did you feed the cat?",
+            "Đợi, mẹ đang nghe điện thoại.",
+            "No, not that I know of.",
+            "No, not this week, maybe next Monday.",
+            "You should stop at the bakery on the way.",
+            "On the way home, stop at the shop.",
+            "Please stop calling me honey.",
+            "Don't call me that.",
             "Wait for the page to load.",
             "Wait until it is done.",
             "I am on hold on the phone.",

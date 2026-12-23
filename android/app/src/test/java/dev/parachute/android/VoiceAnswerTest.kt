@@ -214,6 +214,43 @@ class VoiceAnswerTest : AppTest() {
         release.countDown()
     }
 
+    /** A slow speech server: the microphone does not wait for it, and its "stop" still counts. */
+    @Test fun aSlowTranscriptLeavesNoGapAndStillStops() {
+        val server = java.net.ServerSocket(0)
+        val answer = java.util.concurrent.CountDownLatch(1)
+        kotlin.concurrent.thread(isDaemon = true) {
+            runCatching {
+                server.accept().use { c ->
+                    c.soTimeout = 200
+                    val input = c.getInputStream(); val buf = ByteArray(65_536)
+                    val head = StringBuilder()
+                    while (answer.count > 0) try { val n = input.read(buf); if (n < 0) break; head.append("x") } catch (_: java.net.SocketTimeoutException) { }
+                    val body = """{"text":"stop"}"""
+                    c.getOutputStream().write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n$body".toByteArray())
+                    c.getOutputStream().flush()
+                }
+            }
+        }
+        settings { it.copy(voiceIn = "server", speechUrl = "http://127.0.0.1:${server.localPort}/v1") }
+        val pcm = ByteArray(64_000) { i -> if (i > 12_800 && i % 2 == 1) (if (i / 40 % 2 == 0) 30 else -30).toByte() else 0 }
+        val word = java.io.File(app.filesDir, "word.wav").apply { writeBytes(dev.parachute.android.voice.Capture.wav(pcm)) }
+        riskyStep(allowed)
+        val ask = script
+        script = { host -> ask(host).also { release.await(20, java.util.concurrent.TimeUnit.SECONDS) } }
+        val s = session(); type(s, "delete the timer")
+        until("the step is asked") { idle(20); StepAsk.current != null }
+        AssistantService.testAudio = word; s.listenNow(); idle()
+        until("speech began") { idle(20); field<Boolean>(s, "speech") && field<Any?>(s, "micFor") === StepAsk.current }
+        tapAllow(); giveTheWorkerTime()
+        repeat(160) { idle(20); Thread.sleep(3) } // In steps: the recorder plays its file along.
+        until("the step goes on") { idle(20); allowed.isNotEmpty() }
+        until("it listens again") { idle(20); mic(s) && field<Any?>(s, "micFor") !is StepAsk.Question }
+        assertFalse(TaskRunner.stopping)
+        answer.countDown()
+        until("the task is told to stop") { idle(20); TaskRunner.stopping }
+        release.countDown(); server.close()
+    }
+
     /** Nobody knows what was said: it may have been a stop. */
     @Test fun wordsThatCouldNotBeReadTakeATapBack() {
         asking()

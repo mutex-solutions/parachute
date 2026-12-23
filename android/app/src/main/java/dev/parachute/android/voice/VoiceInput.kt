@@ -81,6 +81,20 @@ class VoiceInput(
         recognizer?.stopListening()
     }
 
+    /**
+     * Ends our own recording and forgets it, so that another can [start]; [words] still gets its text, if there is
+     * any. False, and nothing changes, when Android's recognizer listens: it gives its words as they come.
+     */
+    fun letGo(words: (String) -> Unit): Boolean {
+        if (!listening || capture == null) return false
+        late = session to words
+        cancel()
+        return true
+    }
+    /** Not [main]: [cancel] empties that one. */
+    private val lateTexts = Handler(Looper.getMainLooper())
+    @Volatile private var late: Pair<Int, (String) -> Unit>? = null
+
     fun cancel() {
         session++
         listening = false
@@ -100,7 +114,10 @@ class VoiceInput(
     }
 
     private fun deliver(id: Int, text: String, timing: VoiceTiming) {
-        if (id != session) return
+        if (id != session) {
+            late?.takeIf { it.first == id }?.let { late = null; if (text.isNotBlank()) it.second(text) }
+            return
+        }
         cancel()
         if (text.isBlank()) {
             onState(State.ERROR, "Didn't catch that. Try again.")
@@ -125,7 +142,7 @@ class VoiceInput(
                     // Every third 20 ms frame is enough for a level meter.
                     onLevel = { level -> if (frames++ % 3 == 0) main.post { if (id == session) onLevel(level) } },
                 )
-                if (id != session) return@thread
+                if (id != session && late?.first != id) return@thread
                 if (heard == null) {
                     main.post { fail(id, "Didn't hear anything. Try again.") }
                     return@thread
@@ -133,7 +150,7 @@ class VoiceInput(
                 main.post { if (id == session) onState(State.TRANSCRIBING, "Transcribing…") }
                 val text = transcribe(heard.wav)
                 val timing = VoiceTiming(engine, heard.lastVoiceAt, heard.endpointAt, SystemClock.uptimeMillis())
-                main.post { deliver(id, text, timing) }
+                (if (id == session) main else lateTexts).post { deliver(id, text, timing) }
             } catch (e: Exception) {
                 Log.w(TAG, "scribe failed: ${e.javaClass.simpleName}")
                 main.post { fail(id, e.message?.take(120) ?: "Voice input failed.") }

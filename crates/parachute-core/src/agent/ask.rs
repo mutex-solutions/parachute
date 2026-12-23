@@ -394,7 +394,9 @@ impl Next {
     }
 }
 
-/// The words of a bare answer. "Continue" and "do it" are not among them: they can be a request.
+/// These say yes to a question, and with no question they can be a request of their own.
+const CAN_BE_A_REQUEST: &[&str] = &["continue", "go on", "proceed", "do it", "go ahead"];
+/// The words that may stand next to a hesitation in a bare answer ("oh, okay").
 const BARE_ANSWER: &[&str] = &[
     "yes",
     "yeah",
@@ -434,9 +436,10 @@ pub fn only_an_answer(reply: &str) -> bool {
     let nothing_else = words
         .iter()
         .all(|w| BARE_ANSWER.contains(&w.as_str()) || HESITATES.contains(&w.as_str()));
-    !words.is_empty()
-        && nothing_else
-        && (among(HESITATES) || !matches!(plan::interpret(reply), PlanDecision::Change(_)))
+    if words.is_empty() || CAN_BE_A_REQUEST.contains(&words.join(" ").as_str()) {
+        return false;
+    }
+    nothing_else && among(HESITATES) || !matches!(plan::interpret(reply), PlanDecision::Change(_))
 }
 
 /// Whether `reply` is nothing but a hesitation.
@@ -726,6 +729,12 @@ mod tests {
             "Okay",
             "hmm",
             "Oh, okay",
+            "Yes, go ahead.",
+            "Yes, do it.",
+            "Don't do it.",
+            "Sounds good.",
+            "Forget it.",
+            "Sí.",
         ] {
             assert!(only_an_answer(said), "{said}");
         }

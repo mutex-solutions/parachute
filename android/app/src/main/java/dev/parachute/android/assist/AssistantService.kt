@@ -295,7 +295,8 @@ class AssistantService : Service(), TaskRunner.Listener {
         override fun run() {
             if (live !== this@AssistantService || !voice.listening || micFor == null || micFor === WORK || micFor === asked()) return
             Log.i(TAG, "words begun before the answer did not end in time")
-            if (stopInWords(partial) || closing || (partial.isNotBlank() && !staysOpen)) {
+            // The words are read on while the microphone opens again: a "stop" said now is heard too.
+            if (stopInWords(partial) || closing || (partial.isNotBlank() && !staysOpen) || readOn()) {
                 hush()
                 if (TaskRunner.running) listenForStop()
                 return
@@ -305,6 +306,27 @@ class AssistantService : Service(), TaskRunner.Listener {
             voice.stop()
             main.postDelayed(this, READ_MAX_MS)
         }
+    }
+
+    /**
+     * Ends the recording and goes on without it. When its text comes, a "stop" in it still counts for this task. Only
+     * for our own recordings; false when there is none.
+     */
+    private fun readOn(): Boolean {
+        val task = tasks
+        return voice.letGo { words ->
+            if (live === this && TaskRunner.running && task == tasks && Spoken.heard(words).stopsWork) stopTask()
+        }
+    }
+
+    /** Counts the tasks: words of an earlier one stop nothing. */
+    private var tasks = 0
+
+    private fun stopTask() {
+        Log.i(TAG, "stop by voice")
+        PlanCheck.answer(false)
+        TaskRunner.offer = null
+        TaskRunner.stop()
     }
 
     /** [overdue] has ended the recording; its words are still to come. */
@@ -319,10 +341,7 @@ class AssistantService : Service(), TaskRunner.Listener {
         // Begun as the answer to a plan, and overtaken by a tap: a no is meant for all of it.
         val noToPlan = means.answer == "no" && micFor != null && micFor !== WORK && micFor !is StepAsk.Question
         if (!means.stopsWork && !noToPlan) return false
-        Log.i(TAG, "stop by voice")
-        PlanCheck.answer(false)
-        TaskRunner.offer = null
-        TaskRunner.stop()
+        stopTask()
         return true
     }
 
@@ -361,7 +380,11 @@ class AssistantService : Service(), TaskRunner.Listener {
     fun listenForAnswer() = main.post {
         if (live !== this || asked() == null) return@post
         // A "stop" that began just before the question is no answer to it, but it is a stop.
-        if (TaskRunner.running && micFor != null && micFor !== asked() && beingSaid() && stopInWords(partial)) return@post
+        if (TaskRunner.running && micFor != null && micFor !== asked() && beingSaid()) {
+            if (stopInWords(partial)) return@post
+            if (partial.isBlank()) readOn()
+        }
+        lost = false
         hush()
         listen()
     }
@@ -495,7 +518,9 @@ class AssistantService : Service(), TaskRunner.Listener {
         // By when it was said, not when the text came: a transcript can take seconds. The microphone for a risky step
         // opened after the question: "Yes, delete the timer" repeats its words, and is an answer.
         val question = asked()
-        if (micFor !is StepAsk.Question && Echo.isEcho(text, Speaker.speaking ?: recentLine(timing.lastVoiceAt))) {
+        // A "stop" to a plan is none either, though the plan may hold the word ("I'll stop the timer").
+        val stopsPlan = micFor != null && micFor !== WORK && Spoken.heard(text).stop
+        if (micFor !is StepAsk.Question && !stopsPlan && Echo.isEcho(text, Speaker.speaking ?: recentLine(timing.lastVoiceAt))) {
             Log.i(TAG, "heard only my own voice; listening again")
             restNotComing()
             listenLater(200, keepQuiet = true)
@@ -655,6 +680,7 @@ class AssistantService : Service(), TaskRunner.Listener {
         states.onState(UiBus.current)
         ParachuteTile.refresh(this)
         if (running) {
+            tasks++
             hush()
             staysOpen = SettingsStore(this).load().keepListening
             if (staysOpen) listenForStop()

@@ -24,7 +24,7 @@ use anyhow::{Result, anyhow};
 use std::cell::Cell;
 use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
@@ -71,6 +71,8 @@ struct Shared {
     speaking: AtomicBool,
     /// Why the last recording made during work could not be transcribed.
     failed: Mutex<Option<String>>,
+    /// How often that happened: who takes [`Self::failed`] must not hide it from another reader.
+    failures: AtomicUsize,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -184,6 +186,7 @@ impl Ear {
     /// in [`Mode::Work`].
     pub fn hear_out(&self, max: Duration, give_up: &dyn Fn() -> bool) -> HeardOut {
         let before = lock(&self.shared.ignored).len();
+        let failures = self.shared.failures.load(Ordering::SeqCst);
         let since = Instant::now();
         // The line is held while an entry is passed on: empty means that all of it was.
         while (self.shared.speaking.load(Ordering::SeqCst) || !lock(&self.line).is_empty())
@@ -192,19 +195,15 @@ impl Ear {
         {
             std::thread::sleep(Duration::from_millis(10));
         }
-        let mut failed = lock(&self.shared.failed).is_some();
         while let Ok(h) = self.heard.try_recv() {
             match h {
                 Ok(h) => self.shared.at_work(&h, &self.cancel),
-                Err(e) => {
-                    failed = true;
-                    *lock(&self.shared.failed) = Some(format!("{e:#}"));
-                }
+                Err(e) => self.shared.fail(&e),
             }
         }
         HeardOut {
             said: lock(&self.shared.ignored).iter().skip(before).cloned().collect(),
-            failed,
+            failed: self.shared.failures.load(Ordering::SeqCst) != failures,
         }
     }
 
@@ -399,7 +398,7 @@ impl Desk {
         let mut h = match result {
             Ok(h) => h,
             Err(e) if work => {
-                *lock(&sh.failed) = Some(format!("{e:#}"));
+                sh.fail(&e);
                 return;
             }
             // A failed transcription: the session decides what to say.
@@ -425,6 +424,12 @@ impl Desk {
 }
 
 impl Shared {
+    /// Something said could not be transcribed.
+    fn fail(&self, e: &anyhow::Error) {
+        *lock(&self.failed) = Some(format!("{e:#}"));
+        self.failures.fetch_add(1, Ordering::SeqCst);
+    }
+
     /// Whether a recording counts as said during the work going on now.
     fn during_work(&self, slot: &Slot) -> bool {
         let now = *lock(&self.now);
