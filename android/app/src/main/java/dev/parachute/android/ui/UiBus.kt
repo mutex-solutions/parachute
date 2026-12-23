@@ -82,6 +82,12 @@ object UiBus {
     @Volatile var current: UiState = UiState.Hidden
         private set
 
+    /**
+     * The id of the question whose text was on show to its end, set by the pill. A yes by voice needs it, like the
+     * yes button does; before the pill has drawn the card there is none.
+     */
+    @Volatile var readable = 0L
+
     fun publish(state: UiState) = synchronized(states) {
         if (state !is UiState.ActingAt) current = state
         main.post { for (l in states) if (l in states) l.onState(state) } // One may remove another.

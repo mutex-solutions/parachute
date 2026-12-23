@@ -488,7 +488,7 @@ object TaskRunner {
                 ),
             )
             // Said aloud too, short, and the microphone opens for the answer. What was typed is never read out.
-            dev.parachute.android.assist.StepAsk.begin(what, about?.name.orEmpty()) { yes -> p.answer(yes == true, clear = yes != null) }
+            dev.parachute.android.assist.StepAsk.begin(p.id, what, about?.name.orEmpty()) { yes -> p.answer(yes == true, clear = yes != null) }
             // The countdown stands still while the user's finger reads a long question.
             var answered = false
             while (!answered && clock.left(SystemClock.uptimeMillis()) > 0) {

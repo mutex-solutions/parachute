@@ -126,6 +126,38 @@ class VoiceAnswerTest : AppTest() {
         assertEquals(listOf(false), allowed)
     }
 
+    @Test fun aLongTextCannotBeAllowedBeforeItsEndWasOnShow() {
+        longText = true
+        val s = asking(); say("yes")
+        until("it listens on") { idle(20); mic(s) }
+        assertTrue("nobody has read it", allowed.isEmpty())
+        UiBus.readable = (UiBus.current as UiState.Approval).id
+        say("yes")
+        until("answered") { allowed.isNotEmpty() }
+        assertEquals(listOf(true), allowed)
+    }
+
+    @Test fun anAnswerInTheWordsOfTheQuestionIsNoEcho() {
+        settings { it.copy(voiceOut = "phone") }
+        val s = asking()
+        setField(Speaker, "lastSaid", "yes")
+        setField(Speaker, "lastSaidEndedAt", android.os.SystemClock.uptimeMillis())
+        assertTrue(mic(s)); say("yes")
+        until("answered") { allowed.isNotEmpty() }
+        assertEquals(listOf(true), allowed)
+    }
+
+    /** "Stop" is being transcribed when a finger allows the step. */
+    @Test fun aStopBegunBeforeATapIsStillHeard() {
+        val s = asking()
+        voiceState(s, dev.parachute.android.voice.VoiceInput.State.LISTENING, "sto")
+        val hearing = recognizer()
+        StepAsk.end(); idle()
+        assertTrue("it hears the word to its end", mic(s))
+        hearing.triggerOnResults(words("stop")); idle()
+        assertEquals(1, Core.cancelled.size)
+    }
+
     @Test fun aTapStillAnswers() {
         asking()
         UiBus.act(UiAction.Answer((UiBus.current as UiState.Approval).id, true))

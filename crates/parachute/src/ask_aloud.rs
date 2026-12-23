@@ -10,11 +10,11 @@
 //! - Silence until the time is up is "No answer", not a no.
 //! - Stop, Esc and closing outrank every answer. With a pill, the pill decides which came first.
 
-use crate::ui::{self, APPROVAL_TIMEOUT};
+use crate::ui::{self, APPROVAL_TIMEOUT, Card};
 use parachute_core::agent::ask::{self, Consent};
 use parachute_core::agent::policy::Approver;
 use parachute_core::agent::risk::printable;
-use parachute_core::ui_event::UiEvent;
+use parachute_core::ui_event::{Refusal, UiEvent};
 use parachute_voice::control::{Answer, Control, Phase};
 use parachute_voice::hear::Heard;
 use parachute_voice::session::{Ear, Mode};
@@ -42,7 +42,7 @@ pub struct VoiceStep<'a> {
     /// Parachute's own voice: when was the question heard?
     pub voice: &'a Voice,
     /// Shows the step and gives the answer clicked there.
-    pub show: &'a dyn Fn(&str) -> Option<Receiver<bool>>,
+    pub show: &'a dyn Fn(&str) -> Option<Card>,
     /// Lines typed in the terminal the session was started from, when that is where it asks.
     pub typed: Option<&'static Mutex<Receiver<String>>>,
     /// Set when a step was refused and the user was told so.
@@ -64,6 +64,17 @@ enum End {
     Over,
 }
 
+impl From<Refusal> for End {
+    fn from(why: Refusal) -> Self {
+        match why {
+            Refusal::Said => Self::No,
+            Refusal::NoAnswer => Self::None,
+            Refusal::TooLong => Self::TooLong,
+            Refusal::Stopped => Self::Over,
+        }
+    }
+}
+
 impl VoiceStep<'_> {
     fn over(&self) -> bool {
         let s = &self.ctl.signals;
@@ -72,6 +83,10 @@ impl VoiceStep<'_> {
 
     /// Whether `h` began before the question `asked` was heard: it answers something else.
     fn too_early(&self, h: &Heard, question: &str, since: Instant) -> bool {
+        // Older than the question, spoken or only shown.
+        if h.speech_start.is_some_and(|at| at < since) {
+            return true;
+        }
         let spoken = self
             .voice
             .spoken_between(since, Instant::now(), Duration::ZERO)
@@ -92,7 +107,7 @@ impl VoiceStep<'_> {
             .map(|l| matches!(l.trim().to_lowercase().as_str(), "y" | "yes"))
     }
 
-    fn ask(&self, what: &str, card: Option<&Receiver<bool>>) -> End {
+    fn ask(&self, what: &str, card: Option<&Card>) -> End {
         let sig = &self.ctl.signals;
         let mut question = ask::question(what, "");
         let short = question.clone();
@@ -107,13 +122,8 @@ impl VoiceStep<'_> {
                 if other.get().is_none() {
                     other.set(if self.over() {
                         Some(End::Over)
-                    } else if let Some(allow) = card.and_then(|c| c.try_recv().ok()) {
-                        Some(match allow {
-                            true => End::Yes,
-                            // The pill says no for a time-out too.
-                            false if Instant::now() >= deadline => End::None,
-                            false => End::No,
-                        })
+                    } else if let Some(reply) = card.and_then(|c| c.reply.try_recv().ok()) {
+                        Some(reply.map_or_else(End::from, |()| End::Yes))
                     } else if let Some(a) = sig.take_answer() {
                         Some(match a {
                             Answer::Approve => self.settle(End::Yes, card),
@@ -190,20 +200,18 @@ impl VoiceStep<'_> {
 
     /// Hands an answer that did not come from the pill to the pill. It knows about a Stop or a
     /// time-out that came first, and its word is final.
-    fn settle(&self, end: End, card: Option<&Receiver<bool>>) -> End {
+    fn settle(&self, end: End, card: Option<&Card>) -> End {
         let Some(card) = card else { return end };
         ui::emit(UiEvent::Answered {
+            id: card.id,
             allow: end == End::Yes,
             said: end == End::No,
         });
-        let allowed = card.recv_timeout(Duration::from_secs(2)).unwrap_or(false);
-        match end {
-            End::Yes if !allowed => {
-                // A Stop follows its "no" on the wire.
-                std::thread::sleep(Duration::from_millis(60));
-                if self.over() { End::Over } else { End::TooLong }
-            }
-            end => end,
+        let reply = card.reply.recv_timeout(Duration::from_secs(2));
+        match (end, reply.unwrap_or(Err(Refusal::NoAnswer))) {
+            (_, Err(Refusal::Stopped)) => End::Over,
+            (End::Yes, Err(why)) => why.into(),
+            (end, _) => end,
         }
     }
 }
@@ -214,6 +222,7 @@ impl Approver for VoiceStep<'_> {
             return false;
         }
         self.ctl.set(Phase::Confirming);
+        self.ear.catch_up();
         self.ear.set_mode(Mode::Reply);
         eprintln!("parachute listen: asking: {}", printable(what));
         let card = (self.show)(what);
@@ -224,10 +233,15 @@ impl Approver for VoiceStep<'_> {
             eprint!("{}", crate::approval_question(what));
         }
         let mut end = self.ask(what, card.as_ref());
-        // The question may still be playing when a click answers it.
-        self.voice.cut();
+        // The question may still be playing when a click answers it. After a stop the session
+        // cuts it itself, and what plays now may be its "Okay, stopped".
+        if !self.over() || self.ctl.signals.dismissed() {
+            self.voice.cut();
+        }
         self.ctl.set(Phase::Working);
         self.ear.set_mode(Mode::Work);
+        // "Yes. Wait, stop!": both can come in one go.
+        self.ear.catch_up();
         // A no, a stop or a close that came with the answer outranks it.
         if self.ctl.signals.take_answer() == Some(Answer::Reject) && end == End::Yes {
             end = End::No;
@@ -320,12 +334,23 @@ mod tests {
         [sound(120, 0), sound(360, amp), sound(900, 0)].concat()
     }
 
+    /// Says a word in real time, as a microphone hears it: when it began counts.
+    fn speak(mic: &Paced, amp: i16) -> bool {
+        word(amp).chunks(320).all(|c| {
+            std::thread::sleep(Duration::from_millis(20));
+            mic.send(c)
+        })
+    }
+
     /// The session around a question.
     struct Scene<'a> {
         /// (loudness, what the speech-to-text makes of it)
         hears: Vec<(i16, &'static str)>,
         voice: Voice,
-        card: RefCell<Option<Receiver<bool>>>,
+        card: RefCell<Option<Card>>,
+        /// Heard before the question, and still waiting to be read.
+        leftover: Option<i16>,
+        wait: Duration,
         /// Runs each time something is said: the text, the microphone, the control socket.
         on_say: &'a dyn Fn(&str, &Paced, &Path),
     }
@@ -338,6 +363,8 @@ mod tests {
                 hears: Vec::new(),
                 voice: Voice::silent(),
                 card: RefCell::new(None),
+                leftover: None,
+                wait: Duration::from_millis(2500),
                 on_say: &silence,
             }
         }
@@ -368,6 +395,11 @@ mod tests {
             );
             ctl.set(Phase::Working);
             ear.work(None);
+            if let Some(amp) = self.leftover {
+                ear.set_mode(Mode::Reply);
+                assert!(speak(&mic, amp));
+                std::thread::sleep(Duration::from_millis(300));
+            }
             let said = RefCell::new(Vec::new());
             let refused = Cell::new(false);
             let say = |text: &str, _: bool| {
@@ -382,7 +414,7 @@ mod tests {
                 show: &|_| self.card.borrow_mut().take(),
                 typed: None,
                 refused: &refused,
-                wait: Duration::from_millis(1500),
+                wait: self.wait,
             }
             .approve(STEP);
             drop(ear);
@@ -395,11 +427,12 @@ mod tests {
         let next = Cell::new(0);
         Scene {
             hears: hears.to_vec(),
+            wait: Duration::from_secs(8),
             on_say: &|text, mic, _| {
                 if text.ends_with('?')
                     && let Some(amp) = answers.get(next.replace(next.get() + 1))
                 {
-                    assert!(mic.play(&word(*amp)));
+                    assert!(speak(mic, *amp));
                 }
             },
             ..Scene::default()
@@ -450,7 +483,7 @@ mod tests {
 
     #[test]
     fn silence_is_no_answer_and_not_a_no() {
-        let (ok, said, refused) = answers(&[], &[]);
+        let (ok, said, refused) = Scene::default().run();
         assert!(!ok && refused);
         assert_eq!(said, [QUESTION, NO_ANSWER]);
     }
@@ -463,7 +496,7 @@ mod tests {
                 on_say: &|text, mic, p| {
                     if text == QUESTION {
                         control::send(p, msg).unwrap();
-                        assert!(mic.play(&word(8000)));
+                        assert!(speak(mic, 8000));
                     }
                 },
                 ..Scene::default()
@@ -483,7 +516,7 @@ mod tests {
             on_say: &|text, mic, _| {
                 if text == QUESTION {
                     // The voice takes a moment; the yes comes first.
-                    assert!(mic.play(&word(8000)));
+                    assert!(speak(mic, 8000));
                     let now = Instant::now();
                     voice.note(QUESTION, now, Some(now));
                 }
@@ -511,7 +544,7 @@ mod tests {
                 on_say: &|text, mic, _| {
                     if text.ends_with('?') {
                         voice.note(text, Instant::now(), None); // it is still speaking
-                        assert!(mic.play(&word(8000)));
+                        assert!(speak(mic, 8000));
                     }
                 },
                 ..Scene::default()
@@ -526,10 +559,10 @@ mod tests {
         for allow in [true, false] {
             let (tx, rx) = channel();
             let (ok, said, _) = Scene {
-                card: RefCell::new(Some(rx)),
+                card: RefCell::new(Some(Card { id: 1, reply: rx })),
                 on_say: &|text, _, _| {
                     if text == QUESTION {
-                        tx.send(allow).unwrap();
+                        tx.send(if allow { Ok(()) } else { Err(Refusal::Said) }).unwrap();
                     }
                 },
                 ..Scene::default()
@@ -542,24 +575,56 @@ mod tests {
 
     #[test]
     fn the_pill_has_the_last_word_on_a_spoken_yes() {
-        // It closed the question for a reason of its own: Esc, the time, a step it cannot show.
-        let (tx, rx) = channel();
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(1200));
-            tx.send(false)
-        });
+        // It closed the question for a reason of its own, and that is what the user is told.
+        for (why, told) in [
+            (Refusal::TooLong, Some(TOO_LONG)),
+            (Refusal::NoAnswer, Some(NO_ANSWER)),
+            (Refusal::Said, Some(NO)),
+            (Refusal::Stopped, None),
+        ] {
+            let (tx, rx) = channel();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(1800));
+                tx.send(Err(why))
+            });
+            let (ok, said, _) = Scene {
+                hears: vec![(8000, "Yes.")],
+                card: RefCell::new(Some(Card { id: 1, reply: rx })),
+                on_say: &|text, mic, _| {
+                    if text == QUESTION {
+                        assert!(speak(mic, 8000));
+                    }
+                },
+                ..Scene::default()
+            }
+            .run();
+            assert!(!ok, "{why:?}");
+            let expected: Vec<&str> = std::iter::once(QUESTION).chain(told).collect();
+            assert_eq!(said, expected, "{why:?}");
+        }
+    }
+
+    #[test]
+    fn a_second_yes_to_the_step_before_does_not_allow_this_one() {
         let (ok, said, _) = Scene {
             hears: vec![(8000, "Yes.")],
-            card: RefCell::new(Some(rx)),
-            on_say: &|text, mic, _| {
-                if text == QUESTION {
-                    assert!(mic.play(&word(8000)));
-                }
-            },
+            leftover: Some(8000),
+            ..Scene::default()
+        }
+        .run();
+        assert!(!ok, "{said:?}");
+        assert_eq!(said, [QUESTION, NO_ANSWER]);
+    }
+
+    #[test]
+    fn a_stop_waiting_behind_the_last_answer_is_not_lost() {
+        let (ok, said, _) = Scene {
+            hears: vec![(8000, "Wait, stop.")],
+            leftover: Some(8000),
             ..Scene::default()
         }
         .run();
         assert!(!ok);
-        assert_eq!(said, [QUESTION, TOO_LONG]);
+        assert!(!said.contains(&YES.to_string()), "{said:?}");
     }
 }

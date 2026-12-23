@@ -154,8 +154,14 @@ impl Ear {
             }
             now.mode = Mode::Work;
         }
-        // Said after the request while its transcript was being made, and nobody has
-        // asked for it yet: it belongs to this work.
+        // Said after the request while its transcript was being made.
+        self.catch_up();
+    }
+
+    /// What was heard, and nobody has asked for yet, belongs to the work: a stop in it counts,
+    /// the rest is dropped. So nothing old can answer a question, and no stop is lost behind an
+    /// answer.
+    pub fn catch_up(&self) {
         while let Ok(h) = self.heard.try_recv() {
             if let Ok(h) = h {
                 self.shared.at_work(&h, &self.cancel);

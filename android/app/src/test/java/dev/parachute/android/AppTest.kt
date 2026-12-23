@@ -79,7 +79,12 @@ abstract class AppTest {
             }
         }
         settings { it }
+        UiBus.addStateListener(pill)
     }
+
+    /** The pill's part for a question: its text fits the card, unless [longText]. */
+    protected var longText = false
+    private val pill = UiBus.StateListener { s -> if (s is UiState.Approval && !longText) UiBus.readable = s.id }
 
     protected companion object { const val ASKED = "Delete it?" }
 
@@ -92,6 +97,7 @@ abstract class AppTest {
         try {
             until("the task ends") { !TaskRunner.running }
         } finally {
+            UiBus.removeStateListener(pill)
             Speaker.stop()
             AssistantService.live?.onDestroy()
             idle(12_000)

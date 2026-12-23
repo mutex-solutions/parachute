@@ -1,7 +1,7 @@
 //! The CLI's link to the on-screen overlay (`parachute overlay`): progress goes out,
 //! Stop and approvals come back. With no overlay running every call is a no-op.
 use parachute_core::agent::policy::Approver;
-use parachute_core::ui_event::{ActionKind, UiEvent, level_from_rms};
+use parachute_core::ui_event::{ActionKind, Refusal, UiEvent, level_from_rms};
 use parachute_overlay::client::UiClient;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -173,16 +173,23 @@ pub fn stopped() -> bool {
     client().is_some_and(|c| c.cancel.load(Ordering::SeqCst) || c.dismissed.load(Ordering::SeqCst))
 }
 
+/// A risky step on show in the pill.
+pub struct Card {
+    pub id: u64,
+    pub reply: Receiver<Result<(), Refusal>>,
+}
+
 /// Ask about a risky step in the pill. The answer (a click, a spoken one sent as
 /// [`UiEvent::Answered`], or no for the time-out) comes on the channel. `None`: there is no pill.
-pub fn ask_step(what: &str) -> Option<Receiver<bool>> {
+pub fn ask_step(what: &str) -> Option<Card> {
     let c = client()?;
-    let (tx, rx) = channel();
+    let (tx, reply) = channel();
+    let id = c.new_id();
     let what = what.to_string();
     std::thread::spawn(move || {
-        let _ = tx.send(c.approve(&what, APPROVAL_TIMEOUT));
+        let _ = tx.send(c.ask(id, &what, APPROVAL_TIMEOUT));
     });
-    Some(rx)
+    Some(Card { id, reply })
 }
 
 /// A plan approver that shows the plan in the pill, when an overlay is running.
