@@ -96,12 +96,23 @@ fn risky_action(ui: &Ui, effect: &Effect) -> Option<String> {
 
 /// A line break in typed text presses Enter in the middle of it.
 fn line_break_sends(ui: &Ui, text: &str) -> Option<String> {
+    if text.contains(['\n', '\r']) && enter_pays(ui) {
+        return Some(format!(
+            "type text with a line break in {} (a payment page)",
+            app_name(ui, "this app")
+        ));
+    }
     (text.contains(['\n', '\r']) && sends_on_enter(ui)).then(|| {
         format!(
             "type text with a line break in {} (may send a message)",
             app_name(ui, "a chat app")
         )
     })
+}
+
+/// Whether Enter now may place an order: the keyboard is in a field of a payment page.
+fn enter_pays(ui: &Ui) -> bool {
+    risk::on_payment_page(ui) && !risk::in_address_bar(ui) && risk::focused(ui).is_none_or(risk::takes_text)
 }
 
 /// Whether a chord presses Enter, alone or with other keys.
@@ -148,7 +159,7 @@ fn risky_key(ui: &Ui, chord: &str) -> Option<String> {
         return None;
     }
     // Enter in a field of a checkout form places the order.
-    if has("enter") && risk::on_payment_page(ui) && risk::focused(ui).is_none_or(risk::takes_text) {
+    if has("enter") && enter_pays(ui) {
         return Some(format!(
             "press {chord} in {} (a payment page)",
             app_name(ui, "this app")
@@ -640,6 +651,65 @@ mod tests {
             on("chromium", "YouTube", "Subscribe"),
         ] {
             assert!(!about(&ui).payment, "{ui:?}");
+        }
+    }
+
+    /// Review of this change: "123\n" typed into the CVV field placed the order without a question.
+    #[test]
+    fn a_line_break_typed_into_a_checkout_form_asks_as_a_payment() {
+        let mut ui = on("chromium", "Checkout - Shop", "CVV");
+        ui.nodes[0].role = "input".into();
+        ui.focus = Some(ui.nodes[0].id);
+        let typed = |text: &str| Effect::Type {
+            text: text.into(),
+            window: "w".into(),
+        };
+        let what = risky_label(&ui, &typed("123\n")).expect("asks");
+        assert!(About::step(&ui, &what).payment, "{what}");
+        assert_eq!(risky_label(&ui, &typed("123")), None);
+        ui.nodes[0].name = "Address and search bar".into();
+        assert_eq!(risky_label(&ui, &typed("a.example\n")), None);
+    }
+
+    #[test]
+    fn payments_are_told_from_what_only_looks_like_one() {
+        let pays = |app: &str, title: &str, what: &str| About::step(&on(app, title, "x"), what).payment;
+        for label in [
+            "提交订单",
+            "Bestelling plaatsen",
+            "Confirmer la commande",
+            "Siparişi onayla",
+            "Bestellung abschicken",
+            "Conferma ordine",
+            "Подтвердить заказ",
+            "Pay $49.00",
+        ] {
+            assert!(pays("chromium", "Shop", &format!("click \"{label}\"")), "{label}");
+        }
+        let send = "click \"Send\"";
+        assert!(pays("com.squareup.cash", "", send));
+        assert!(pays("chromium", "Accounts | Chase Bank - Chromium", send));
+        assert!(pays("com.paypal.android.p2pmobile", "", send));
+        assert!(pays("foot", "", "run `bitcoin-cli sendtoaddress abc 1`"));
+        assert!(!pays("foot", "", "run `mv payment.pdf old`"));
+        assert!(!pays("chromium", "Bank holiday plans - Gmail - Chromium", send));
+        assert!(!pays("code", "payment.py - Visual Studio Code", send));
+    }
+
+    #[test]
+    fn enter_in_a_document_about_payments_does_not_ask() {
+        for (app, title) in [
+            ("code", "payment.py - Visual Studio Code"),
+            ("libreoffice-writer", "Payment plan.docx - LibreOffice Writer"),
+        ] {
+            let mut ui = on(app, title, "text");
+            ui.nodes[0].role = "input".into();
+            ui.focus = Some(ui.nodes[0].id);
+            let enter = Effect::Key {
+                chord: "Enter".into(),
+                window: "w".into(),
+            };
+            assert_eq!(risky_label(&ui, &enter), None, "{title}");
         }
     }
 

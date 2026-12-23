@@ -57,7 +57,28 @@ const SECRET_PHRASES: &[&str] = &[
     "security number",
 ];
 /// Everyday words that name a secret only beside a number ("the code is 4821").
-const WITH_NUMBER: &[&str] = &["code", "codes", "mã", "key", "login"];
+const WITH_NUMBER: &[&str] = &[
+    "code",
+    "codes",
+    "mã",
+    "key",
+    "login",
+    "código",
+    "codigo",
+    "codice",
+    "kod",
+    "код",
+    "combination",
+];
+/// "The key is …", "login: …": what follows is the secret, whatever it looks like.
+const NAMED: &[&str] = &["key", "login", "code", "código", "codice", "код"];
+/// After "the key is", these begin where it is or how it is, and not what.
+const NO_VALUE: &[&str] = &[
+    "a", "an", "the", "in", "on", "at", "under", "with", "not", "no", "now", "still", "already", "saved",
+    "set", "missing", "empty", "ready", "done", "wrong", "valid", "invalid", "working", "correct", "fine",
+    "ok", "written", "compiled", "clean", "here", "there", "to", "too", "also", "up", "being", "stored",
+    "shown", "open",
+];
 
 /// True when `text` names a secret, or holds something that looks like one.
 pub fn holds_secret(text: &str) -> bool {
@@ -66,17 +87,40 @@ pub fn holds_secret(text: &str) -> bool {
     let digits = |w: &str| w.chars().filter(char::is_ascii_digit).count();
     words.iter().any(|w| SECRETS.contains(&w.as_str()))
         || SECRET_PHRASES.iter().any(|p| joined.contains(&format!(" {p} ")))
-        || words.iter().any(|w| WITH_NUMBER.contains(&w.as_str())) && words.iter().any(|w| digits(w) >= 3)
+        || words.iter().any(|w| WITH_NUMBER.contains(&w.as_str()))
+            && words.iter().map(|w| digits(w)).sum::<usize>() >= 3
+        || words.windows(3).any(|w| {
+            NAMED.contains(&w[0].as_str())
+                && matches!(w[1].as_str(), "is" | "es" | "ist" | "est" | "è")
+                && !NO_VALUE.contains(&w[2].as_str())
+        })
+        || text
+            .to_lowercase()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .windows(2)
+            .any(|w| w[0].strip_suffix(':').is_some_and(|n| NAMED.contains(&n)) && !NO_VALUE.contains(&w[1]))
         || text.split_whitespace().any(looks_generated)
         || long_number(text)
 }
 
 /// "sk-4fTq9ZxA…", "s3cr3t-Pass", "ghp_x1…": letters and digits mixed the way no name is.
-fn looks_generated(word: &str) -> bool {
-    let word = word.trim_matches(|c: char| !c.is_alphanumeric());
-    // An address, a path or a file name says what it is.
-    if word.contains(['/', '@']) || word.contains("://") {
-        return false;
+fn looks_generated(raw: &str) -> bool {
+    let word = raw.trim_matches(|c: char| !c.is_alphanumeric());
+    let count = |f: fn(char) -> bool| word.chars().filter(|c| f(*c)).count();
+    let (upper, lower, digits) = (
+        count(char::is_uppercase),
+        count(char::is_lowercase),
+        count(|c| c.is_ascii_digit()),
+    );
+    // An address, a path or a file name says what it is. A key may hold a slash too.
+    if word.contains(['/', '@']) {
+        let path = word.contains(['@', '.']) || word.contains("://") || raw.starts_with(['/', '~']);
+        return !path && word.chars().count() >= 20 && upper >= 4 && lower >= 4 && digits >= 1;
+    }
+    // "AKIA…": long, in capitals, with a digit.
+    if word.chars().count() >= 16 && digits >= 1 && upper >= 8 {
+        return true;
     }
     let stem = match word.rsplit_once('.') {
         Some((stem, ext)) if (1..=5).contains(&ext.len()) => stem,
@@ -125,6 +169,14 @@ mod tests {
             "Card 4111 1111 1111 1111",
             "The API key is in the file",
             "Le mot de passe est soleil",
+            "The router login is hunter2.",
+            "The Wi-Fi key is sunshine.",
+            "Wi-Fi key: sunshine",
+            "Your code is 12 34 56.",
+            "Tu código es 204913.",
+            "The key is AKIAIOSFODNN7EXAMPLE.",
+            "It is AKIAIOSFODNN7EXAMPLE.",
+            "It is wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY.",
         ] {
             assert!(holds_secret(t), "{t}");
         }
@@ -143,6 +195,10 @@ mod tests {
             "Call 0912 345 678.",
             "github.com/dinhlongviolin1/parachute has 12 stars.",
             "Meeting on 2026-12-24 at 10:00",
+            "The key is under the mat.",
+            "The code is ready.",
+            "The file is android/app/src/main/Main2Activity.kt",
+            "It is in ~/Documents/Work/Projects/Plan2026",
         ] {
             assert!(!holds_secret(t), "{t}");
         }

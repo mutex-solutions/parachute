@@ -601,6 +601,8 @@ impl Content {
                         "Too long to show in full, so it cannot be allowed here.".into()
                     } else if m.paused {
                         "Paused while the pointer is here.".into()
+                    } else if m.mic_open && a.payment {
+                        format!("A payment needs a click. You can say no. No answer means {nothing}.")
                     } else if m.mic_open {
                         format!("Say yes or no. No answer means {nothing}.")
                     } else {
@@ -1161,6 +1163,7 @@ pub(crate) mod tests {
                 id: 1,
                 what: "run `git status`".into(),
                 timeout_ms: 9000,
+                payment: false,
             },
             6.0,
         );
@@ -1371,6 +1374,7 @@ pub(crate) mod tests {
                 id: 1,
                 what: "click \"Empty Trash\" in Files".into(),
                 timeout_ms: 20_000,
+                payment: false,
             },
         ]);
         let c = Content::of(&m, 1.0);
@@ -1429,6 +1433,7 @@ pub(crate) mod tests {
                 id: 1,
                 what: "x".into(),
                 timeout_ms: 1000,
+                payment: false,
             },
         ]);
         let lw = layout(&Content::of(&w, 0.0), &mut Mono);
@@ -1473,6 +1478,7 @@ pub(crate) mod tests {
                 id: 1,
                 what: "click \"Empty Trash\" in Files".into(),
                 timeout_ms: 20_000,
+                payment: false,
             },
         ]);
         assert_eq!(Content::of(&m, 1.0).title, "Empty Trash?");
@@ -1494,6 +1500,30 @@ pub(crate) mod tests {
             ("Done", "Delete the file a.txt")
         );
         assert!(!c.card && layout(&c, &mut Mono).row == Row::Fits);
+    }
+
+    /// A payment takes no spoken yes, so the pill must not ask for one.
+    #[test]
+    fn the_hint_of_a_payment_asks_for_a_click() {
+        let hint = |payment: bool| {
+            let mut m = model(&[
+                UiEvent::Working { task: "t".into() },
+                UiEvent::Approval {
+                    id: 1,
+                    what: "click \"Pay $49.00\"".into(),
+                    timeout_ms: 20_000,
+                    payment,
+                },
+            ]);
+            m.mic_open = true;
+            Content::of(&m, 1.0).hint
+        };
+        assert!(hint(false).starts_with("Say yes or no."), "{}", hint(false));
+        assert!(
+            hint(true).starts_with("A payment needs a click."),
+            "{}",
+            hint(true)
+        );
     }
 
     #[test]

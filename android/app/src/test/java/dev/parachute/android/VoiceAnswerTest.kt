@@ -117,6 +117,30 @@ class VoiceAnswerTest : AppTest() {
         assertEquals(listOf(true), allowed)
     }
 
+    /** Review of this change: a knock at the door made the faint yes after it count as loud. */
+    @Test fun noiseBeforeAFaintYesDoesNotMakeItLoud() {
+        val l = dev.parachute.android.voice.Loudness()
+        for (i in 0 until 200) l.add(if (i in 5..14) 6000.0 else 80.0, i * 20L)
+        assertTrue("the knock itself", l.loud(0, 400))
+        assertTrue("a faint yes 3 s later", !l.loud(0, 4000))
+        assertTrue("a faint yes right after it", !l.loud(320, 1500))
+        val both = dev.parachute.android.voice.Loudness()
+        // 200 ms of knocking, 600 ms of quiet, a faint "yes" of 400 ms, quiet: all within the last 2.5 s.
+        for (i in 0 until 100) both.add(when (i) { in 5..14 -> 6000.0; in 45..64 -> 80.0; else -> 12.0 }, i * 20L)
+        assertTrue("the last sound is the faint one", !both.loud(0, 2000))
+        val clicks = dev.parachute.android.voice.Loudness()
+        for (i in 0 until 100) clicks.add(if (i % 12 == 0) 9000.0 else 80.0, i * 20L)
+        assertTrue("clicks far apart", !clicks.loud(0, 2000))
+    }
+
+    @Test fun aYesWithNoConfidenceAtAllIsNoYes() {
+        val s = asking()
+        spoken()
+        recognizer().triggerOnResults(words("yes").apply { putFloatArray(android.speech.SpeechRecognizer.CONFIDENCE_SCORES, floatArrayOf(0f)) }); idle()
+        until("it asks again") { idle(20); mic(s) }
+        assertTrue("$allowed", allowed.isEmpty())
+    }
+
     /** Nobody can tell how loud the yes was: it does not count. */
     @Test fun aYesThatCannotBeMeasuredIsNoYes() {
         dev.parachute.android.voice.VoiceInput.openMic = { throw IllegalStateException("another app has the microphone") }
@@ -153,6 +177,7 @@ class VoiceAnswerTest : AppTest() {
         payment = true
         settings { it.copy(voiceOut = "phone") }
         val s = asking()
+        assertTrue((UiBus.current as UiState.Approval).payment)
         say("yes")
         until("it says what is needed") { idle(20); Speaker.lastSaid == TAP }
         until("it listens on, for a no") { spokenToTheEnd(); idle(20); mic(s) }
@@ -182,6 +207,20 @@ class VoiceAnswerTest : AppTest() {
         until("answered") { answers.isNotEmpty() }
         assertEquals("yes", answers[0].optString("said"))
     }
+
+    /** It listened again without a word, until the plan's time was up. */
+    @Test fun anUnclearAnswerToAPlanIsSaidOnce() {
+        settings { it.copy(voiceOut = "phone") }
+        planFirst()
+        val s = session(); type(s, "open settings")
+        until("the plan is asked") { spokenPlan(); idle(20); dev.parachute.android.assist.PlanCheck.pending && mic(s) }
+        roomLevel = 80
+        s.listenForAnswer(); until("a faint room") { idle(20); mic(s) }
+        say("use the light theme")
+        until("it says so") { idle(20); Speaker.lastSaid == dev.parachute.android.assist.PlanCheck.NOT_CLEAR }
+    }
+
+    private fun spokenPlan() { if (Speaker.speaking != null) Speaker.stop() }
 
     @Test fun aSpokenNoIsANo() {
         asking(); say("no")

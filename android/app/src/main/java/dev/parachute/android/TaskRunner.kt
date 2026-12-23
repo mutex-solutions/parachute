@@ -491,7 +491,7 @@ object TaskRunner {
                 UiState.Approval(
                     p.id, what, SystemClock.uptimeMillis() + APPROVAL_MS + reading, about?.name.orEmpty(), about?.detail.orEmpty(), about?.app.orEmpty(),
                     about?.bounds?.takeIf { !it.isEmpty }?.let { listOf(it.left, it.top, it.right, it.bottom) },
-                    draft?.text.orEmpty(), draft?.to.orEmpty(), clock,
+                    draft?.text.orEmpty(), draft?.to.orEmpty(), clock, payment,
                 ),
             )
             // Said aloud too, short, and the microphone opens for the answer. What was typed is never read out.

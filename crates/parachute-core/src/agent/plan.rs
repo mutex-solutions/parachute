@@ -648,6 +648,7 @@ pub fn not_run(why: &str, plan: &PlanReport) -> Outcome {
         } else {
             format!("nothing was done: {why}")
         },
+        private: false,
         verdict: None,
         turns: Vec::new(),
         model_calls: plan.rounds,

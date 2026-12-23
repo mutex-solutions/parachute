@@ -49,6 +49,8 @@ sealed class UiState {
         val id: Long, val action: String, val deadlineAt: Long,
         val subject: String = "", val detail: String = "", val app: String = "", val target: List<Int>? = null,
         val message: String = "", val to: String = "", val clock: Countdown = Countdown(deadlineAt),
+        /** It spends or moves money: a spoken yes is not enough. */
+        val payment: Boolean = false,
     ) : UiState()
     /** The agent is about to act at this screen rectangle (pixels), for the tap mark. Transient. */
     data class ActingAt(val left: Int, val top: Int, val right: Int, val bottom: Int) : UiState()

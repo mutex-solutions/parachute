@@ -534,7 +534,7 @@ internal class PillView(context: Context) : ViewGroup(context) {
                         else -> "Go ahead with this?"
                     }, Glyph.RING, Control.STOP, UiAction.Stop, body, true,
                     no to UiAction.Answer(state.id, false), yes to UiAction.Answer(state.id, true), busy, DriftPreset.APPROVE,
-                    hint = if (send && state.to.isBlank()) "Check on the screen who it goes to." else if (dev.parachute.android.assist.AssistantService.isOpen) "Say yes or no. No answer means no." else "No answer means no.", lead = lead,
+                    hint = if (send && state.to.isBlank()) "Check on the screen who it goes to." else if (state.payment) "A payment needs a tap. No answer means no." else if (dev.parachute.android.assist.AssistantService.isOpen) "Say yes or no. No answer means no." else "No answer means no.", lead = lead,
                 )
             }
             else -> null

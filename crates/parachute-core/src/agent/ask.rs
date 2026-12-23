@@ -231,6 +231,64 @@ mod tests {
         question(what, subject, &About::default())
     }
 
+    /// Review of this change: who gets it, and which one, were left out.
+    #[test]
+    fn a_button_of_several_words_does_not_hide_its_target() {
+        let messages = |to: &str| About {
+            app: "Messages".into(),
+            to: to.into(),
+            ..About::default()
+        };
+        for (label, subject, about, said) in [
+            (
+                "Send message",
+                "",
+                messages("Anna"),
+                "Send message to Anna, in Messages?",
+            ),
+            (
+                "Send message",
+                "",
+                messages(""),
+                "I can't tell who gets it. Send message in Messages?",
+            ),
+            ("Delete contact", "Mum", About::default(), "Delete contact, Mum?"),
+            (
+                "Delete contact",
+                "",
+                About::default(),
+                "Look at the screen first. Delete contact?",
+            ),
+            (
+                "Delete contact",
+                "hunter2 x9$k",
+                About::default(),
+                "I won't read the name out, so look at the pill first. Delete contact?",
+            ),
+            ("Xóa", "1m Timer", About::default(), "Press Xóa, for 1m Timer?"),
+            (
+                "Delete",
+                "Invoice $49.00",
+                About::default(),
+                "I won't read the name out, so look at the pill first. Delete it?",
+            ),
+            ("Withdraw $500", "", About::default(), "Withdraw $500?"),
+            (
+                "Place order · $49.00",
+                "",
+                About::default(),
+                "Place order, $49.00?",
+            ),
+            ("Pay", "Total $49.00", About::default(), "Pay $49.00?"),
+        ] {
+            assert_eq!(
+                question(&format!("click \"{label}\""), subject, &about),
+                said,
+                "{label}"
+            );
+        }
+    }
+
     #[test]
     fn a_question_names_the_action_and_its_target() {
         for (what, subject, said) in [

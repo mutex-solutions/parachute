@@ -212,6 +212,7 @@ class VoiceInput(
             private var partial = ""
             private var lastVoiceAt = 0L
             private var endpointAt = 0L
+            private var startedAt = SystemClock.uptimeMillis()
 
             /** Of this turn and of this engine: the on-device one may have been replaced by the default service. */
             private fun current(block: () -> Unit) { if (id == session && recognizer === r) block() }
@@ -222,8 +223,8 @@ class VoiceInput(
                 val end = if (endpointAt > 0) endpointAt else now
                 val doubt = when {
                     !final -> "partial"
-                    feed?.loudness?.loud != true -> "faint"
-                    confidence > 0f && confidence < ANSWER_CONFIDENCE -> "unsure"
+                    feed?.loudness?.loud(startedAt - ONSET_MS, end) != true -> "faint"
+                    confidence >= 0f && confidence < ANSWER_CONFIDENCE -> "unsure"
                     else -> ""
                 }
                 Diag.log(TAG, "heard: final=$final loudest=${feed?.loudness?.peak} confidence=$confidence ${doubt.ifEmpty { "clear" }}")
@@ -231,7 +232,7 @@ class VoiceInput(
             }
 
             override fun onReadyForSpeech(params: Bundle?) { Log.d(TAG, "ready") }
-            override fun onBeginningOfSpeech() = current { Log.d(TAG, "speech began"); speech = true; lastVoiceAt = SystemClock.uptimeMillis() }
+            override fun onBeginningOfSpeech() = current { Log.d(TAG, "speech began"); speech = true; startedAt = SystemClock.uptimeMillis(); lastVoiceAt = startedAt }
             override fun onRmsChanged(rmsdB: Float) = current {
                 if (rmsdB >= VOICE_RMS_DB && endpointAt == 0L) lastVoiceAt = SystemClock.uptimeMillis()
                 // Recognizers report about -2 dB (quiet) to 10 dB (loud).
@@ -342,6 +343,9 @@ class VoiceInput(
         private const val FEED_FRAMES = 500
         private const val ANSWER_FINAL_WAIT_MS = 4_000L
         private const val VOICE_RMS_DB = 2f
+
+        /** How long after the first sound the recognizer says that speech began. */
+        private const val ONSET_MS = 700L
 
         /** Below this the recognizer itself was guessing. */
         private const val ANSWER_CONFIDENCE = 0.5f

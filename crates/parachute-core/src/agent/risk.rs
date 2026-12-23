@@ -334,6 +334,18 @@ const PAYMENT: &[&str] = &[
     "купити",
     "оплатити",
     "замовити",
+    // An order that is confirmed or handed in: "Confirmer la commande", "Conferma ordine".
+    "commande",
+    "bestellung",
+    "bestelling",
+    "ordine",
+    "sipariş",
+    "siparişi",
+    "заказ",
+    "замовлення",
+    "zamówienie",
+    "encomenda",
+    "đơn hàng",
     "شراء",
     "دفع",
     "खरीदें",
@@ -349,6 +361,8 @@ const PAYMENT_ANYWHERE: &[&str] = &[
     "支付",
     "付款",
     "下单",
+    "订单",
+    "訂單",
     "转账",
     "轉帳",
     "구매",
@@ -376,7 +390,28 @@ const MONEY_APPS: &[&str] = &[
     "binance",
     "transferwise",
     "stripe",
+    "squareup",
+    "vnpay",
+    "shopeepay",
+    "gpay",
+    "monzo",
+    "robinhood",
+    "metamask",
 ];
+/// Command-line programs that move money, with [`PAYS`] as one of their words.
+const MONEY_PROGRAMS: &[&str] = &[
+    "bitcoin-cli",
+    "litecoin-cli",
+    "electrum",
+    "lncli",
+    "lightning-cli",
+    "monero-wallet-cli",
+    "solana",
+    "spl-token",
+    "cast",
+    "stripe",
+];
+const PAYS: &[&str] = &["send", "pay", "transfer", "withdraw", "charge", "payout"];
 
 /// Window titles of a payment page.
 const CHECKOUT_TITLES: &[&str] = &[
@@ -480,9 +515,103 @@ pub fn risky_node(ui: &Ui, node: &Node) -> bool {
     label.is_empty() && has_any(&title, COMPOSE_TITLES)
 }
 
+/// Programs whose window title names a document, and not what the window is for.
+const DOCUMENT_APPS: &[&str] = &[
+    "code",
+    "codium",
+    "vscodium",
+    "cursor",
+    "zed",
+    "vim",
+    "nvim",
+    "neovide",
+    "emacs",
+    "sublime",
+    "jetbrains",
+    "libreoffice",
+    "soffice",
+    "onlyoffice",
+    "obsidian",
+    "typora",
+    "gedit",
+    "kate",
+    "texteditor",
+    "nautilus",
+    "dolphin",
+    "thunar",
+    "evince",
+    "okular",
+    "papers",
+    "thunderbird",
+];
+
+/// The names in an app's id: "org.libreoffice.LibreOffice" → org, libreoffice, libreoffice.
+fn id_parts(ui: &Ui) -> Vec<String> {
+    ui.app
+        .as_deref()
+        .unwrap_or("")
+        .to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|p| !p.is_empty())
+        .map(String::from)
+        .collect()
+}
+
 /// Whether the window in front is a payment page, going by its title.
 pub fn on_payment_page(ui: &Ui) -> bool {
-    has_any(&fold(ui.window.as_deref().unwrap_or("")), CHECKOUT_TITLES)
+    !in_terminal(ui)
+        && !id_parts(ui).iter().any(|p| DOCUMENT_APPS.contains(&p.as_str()))
+        && has_any(&fold(ui.window.as_deref().unwrap_or("")), CHECKOUT_TITLES)
+}
+
+/// Whether the keyboard goes to a browser's address bar ("Address line 1" is a field of a form).
+pub fn in_address_bar(ui: &Ui) -> bool {
+    focused(ui).is_some_and(|n| {
+        let name = fold(&n.name);
+        name.contains("address bar")
+            || name.contains("search bar")
+            || name.contains("search or enter address")
+    })
+}
+
+/// Whether the app or the site in front is one where any risky press can move money. A site is a
+/// short part of the title: "Accounts | Chase Bank" is one, "Bank holiday plans - Gmail" is not.
+fn money_place(ui: &Ui) -> bool {
+    let names_money = |p: &str| {
+        MONEY_APPS
+            .iter()
+            .any(|m| p == *m || p.starts_with(m) || p.ends_with(m))
+    };
+    let parts = id_parts(ui);
+    if parts.iter().any(|p| names_money(p) || p == "cash") {
+        return true;
+    }
+    if parts.iter().any(|p| DOCUMENT_APPS.contains(&p.as_str())) {
+        return false;
+    }
+    let title = fold(ui.window.as_deref().unwrap_or(""));
+    title
+        .split(['|', '–', '—', ':', '·'])
+        .flat_map(|p| p.split(" - "))
+        .any(|site| {
+            let words: Vec<&str> = site
+                .split(|c: char| !c.is_alphanumeric())
+                .filter(|w| !w.is_empty())
+                .collect();
+            words.len() <= 2 && words.iter().any(|w| names_money(w))
+        })
+}
+
+/// Whether a command line spends money.
+fn pays_in_shell(line: &str) -> bool {
+    let words: Vec<String> = line
+        .split(|c: char| {
+            c.is_whitespace() || matches!(c, '`' | ';' | '|' | '&' | '/' | '(' | ')' | '"' | '\'')
+        })
+        .map(str::to_lowercase)
+        .collect();
+    words.iter().any(|w| MONEY_PROGRAMS.contains(&w.as_str()))
+        && words.iter().any(|w| PAYS.iter().any(|p| w.starts_with(p)))
 }
 
 /// Whether the risky step `what` on this screen spends or moves money. It errs on the side of yes:
@@ -490,23 +619,14 @@ pub fn on_payment_page(ui: &Ui) -> bool {
 pub fn is_payment(ui: &Ui, what: &str) -> bool {
     // A command line is no button: "mv payment.pdf old" pays nothing.
     if what.starts_with("run `") || what.starts_with("type `") {
-        return false;
+        return pays_in_shell(what);
     }
     let step = fold(what);
-    let place = fold(&format!(
-        "{} {}",
-        ui.app.as_deref().unwrap_or(""),
-        ui.window.as_deref().unwrap_or("")
-    ));
     has_any(&step, PAYMENT)
         || PAYMENT_ANYWHERE.iter().any(|w| step.contains(w))
         || super::aloud::amount(what).is_some()
         || on_payment_page(ui)
-        || place.split(|c: char| !c.is_alphanumeric()).any(|p| {
-            MONEY_APPS
-                .iter()
-                .any(|m| p == *m || p.starts_with(m) || p.ends_with(m))
-        })
+        || money_place(ui)
 }
 
 /// The keys of a chord as a set, each under one name, so that `shift + del`, `Del+Shift` and

@@ -28,9 +28,13 @@ object PlanCheck {
      * could not be told from Parachute's own voice in the microphone, and was dropped as an echo.
      */
     private const val QUESTION = "Is that what you want?"
+    internal const val NOT_CLEAR = "Sorry, I didn't catch that. You can also tap Start."
     private val lock = Any()
     private var latch: CountDownLatch? = null
     private var reply: JSONObject? = null
+
+    /** The plan whose unclear answer was already spoken about. */
+    private var told: CountDownLatch? = null
 
     /** True while a plan is on the pill, waiting for its answer. */
     val pending: Boolean get() = synchronized(lock) { latch != null }
@@ -80,6 +84,16 @@ object PlanCheck {
 
     /** A spoken answer, in the user's words: the core decides whether it is a yes, a no or a change to the plan. */
     fun said(text: String) = finish(JSONObject().put("said", text))
+
+    /** An answer the recognizer did not stand by: says so once a plan, for the microphone may not be the reason next time. */
+    fun unclear(session: AssistantService) {
+        synchronized(lock) {
+            if (latch == null || latch === told) return
+            told = latch
+        }
+        val settings = SettingsStore(session).load()
+        if (settings.speak) Speaker.say(session, NOT_CLEAR, settings)
+    }
 
     /** The host method: `plan {"summary","say","question","round"}`; `say` is the plan without anything private ([QUESTION] is said instead of the core's) -> `{"ok":true,"result":{"answer":..} | {"said":..}}`. */
     fun host(argsJson: String): String {

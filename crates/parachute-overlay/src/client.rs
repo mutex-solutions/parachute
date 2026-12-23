@@ -87,7 +87,7 @@ impl UiClient {
 
     /// Ask the user to allow a risky action. No answer in time is a no.
     pub fn approve(&self, what: &str, timeout: Duration) -> bool {
-        self.ask(self.new_id(), what, timeout).is_ok()
+        self.ask(self.new_id(), what, false, timeout).is_ok()
     }
 
     /// An id for a question of this client.
@@ -96,11 +96,12 @@ impl UiClient {
     }
 
     /// [`UiClient::approve`] with an id from [`UiClient::new_id`], and why it was not allowed.
-    pub fn ask(&self, id: u64, what: &str, timeout: Duration) -> Result<(), Refusal> {
+    pub fn ask(&self, id: u64, what: &str, payment: bool, timeout: Duration) -> Result<(), Refusal> {
         self.send(&UiEvent::Approval {
             id,
             what: what.to_string(),
             timeout_ms: timeout.as_millis() as u32,
+            payment,
         });
         // The UI enforces the time-out; the margin covers a hovering pointer.
         self.wait(timeout * 4 + Duration::from_secs(5), |r| match r {

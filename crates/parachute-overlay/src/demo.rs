@@ -87,6 +87,7 @@ pub fn timeline() -> Vec<(f64, Step)> {
                 id: 2,
                 what: "click “Empty Trash” in Files".into(),
                 timeout_ms: 9_000,
+                payment: false,
             },
         ),
         (20.4, Click(Control::Primary)),

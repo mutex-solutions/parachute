@@ -45,7 +45,7 @@ pub struct VoiceStep<'a> {
     /// Parachute's own voice: when was the question heard?
     pub voice: &'a Voice,
     /// Shows the step and gives the answer clicked there.
-    pub show: &'a dyn Fn(&str) -> Option<Card>,
+    pub show: &'a dyn Fn(&str, bool) -> Option<Card>,
     /// Lines typed in the terminal the session was started from, when that is where it asks.
     pub typed: Option<&'static Mutex<Receiver<String>>>,
     /// Set when a step was refused and the user was told so.
@@ -264,7 +264,7 @@ impl Approver for VoiceStep<'_> {
         self.ear.catch_up();
         self.ear.set_mode(Mode::Reply);
         eprintln!("parachute listen: asking: {}", printable(what));
-        let card = (self.show)(what);
+        let card = (self.show)(what, about.payment);
         if let Some(typed) = self.typed {
             // Typed before the question: no answer to it.
             let rx = typed.lock().unwrap_or_else(PoisonError::into_inner);
@@ -460,7 +460,7 @@ mod tests {
                 ctl: &ctl,
                 say: &say,
                 voice: &self.voice,
-                show: &|_| self.card.borrow_mut().take(),
+                show: &|_, _| self.card.borrow_mut().take(),
                 typed: None,
                 refused: &refused,
                 wait: self.wait,

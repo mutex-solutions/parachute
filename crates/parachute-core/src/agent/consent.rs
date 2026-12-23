@@ -53,6 +53,11 @@ const GO_AHEAD: &[&str] = &[
 const NEGATIVE: &[&str] = &[
     "don't", "dont", "not", "never", "no", "nope", "nah", "non", "nein", "stop", "cancel", "không", "đừng",
 ];
+/// "don't", "won't", "can't", "cannot", "never", …
+fn negates(word: &str) -> bool {
+    NEGATIVE.contains(&word) || word.ends_with("n't") || word == "cannot"
+}
+
 /// Neither a yes nor a no when they are all there is.
 const HESITATION: &[&str] = &[
     "hmm",
@@ -101,7 +106,7 @@ pub fn consent(reply: &str, question: &str) -> Consent {
         return Consent::Yes;
     }
     let words = word_list(reply);
-    let negative = words.iter().any(|w| NEGATIVE.contains(&w.as_str()));
+    let negative = words.iter().any(|w| negates(w));
     match plan::interpret(reply) {
         PlanDecision::Reject if words.iter().all(|w| HESITATION.contains(&w.as_str())) => Consent::Unclear,
         PlanDecision::Reject => Consent::No,
@@ -112,7 +117,7 @@ pub fn consent(reply: &str, question: &str) -> Consent {
 
 /// True when all of `reply` is one of:
 ///
-/// - a yes: "Yes.", "yes yes", "Yes please, thank you", "Okay.";
+/// - a yes: "Yes.", "yes yes", "Yeah, sure", "Yes please, thank you", "Okay.";
 /// - go ahead: "Do it.", "Go ahead, please";
 /// - both: "Yes, go ahead", "Okay, do it now";
 /// - a yes and the question's own words, to their end: "Yes, delete the timer".
@@ -125,6 +130,9 @@ pub(super) fn clear_yes(reply: &str, question: &str) -> bool {
         return false;
     }
     let words = word_list(raw);
+    if words.iter().any(|w| negates(w)) {
+        return false;
+    }
     let mut rest: Vec<&str> = words.iter().map(String::as_str).collect();
     if rest.first() == Some(&"hey") && rest.get(1) == Some(&"parachute") {
         rest.remove(0);
@@ -135,17 +143,19 @@ pub(super) fn clear_yes(reply: &str, question: &str) -> bool {
     if rest.last() == Some(&"parachute") {
         rest.pop();
     }
-    let is = |set: &[&str], w: Option<&&str>| w.is_some_and(|w| set.contains(w));
-    let plain = is(PLAIN_YES, rest.first());
-    let loose = !plain && is(LOOSE_YES, rest.first());
-    if plain || loose {
-        rest.remove(0);
-        while plain && rest.first() == Some(&"yes") {
-            rest.remove(0);
-        }
-        if rest.is_empty() {
-            return true;
-        }
+    // "Yes", "yeah, sure", "okay, yes": as many as they like, but "okay, okay" hushes somebody.
+    let run = rest
+        .iter()
+        .take_while(|w| PLAIN_YES.contains(w) || LOOSE_YES.contains(w))
+        .count();
+    let plain = rest[..run].iter().any(|w| PLAIN_YES.contains(w));
+    let loose = !plain && run == 1;
+    if run > 1 && !plain {
+        return false;
+    }
+    rest.drain(..run);
+    if run > 0 && rest.is_empty() {
+        return true;
     }
     // Courtesy round it. "Okay, thanks" closes a talk; "yes, thanks" answers.
     loop {
@@ -181,7 +191,11 @@ pub(super) fn clear_yes(reply: &str, question: &str) -> bool {
 
 /// "delete it", "delete 3 files": the question's own verb, then its words in their order up to a
 /// word that can end a sentence.
+///
+/// Only the question itself counts, which stands last: the words of a warning before it ("I can't
+/// tell who gets it. Send it?") are nothing to say yes with.
 fn repeats(said: &[&str], question: &str) -> bool {
+    let question = question.trim().rsplit(". ").next().unwrap_or_default();
     let asked: Vec<String> = word_list(question)
         .iter()
         .map(|w| number(w).to_string())
@@ -206,10 +220,37 @@ fn repeats(said: &[&str], question: &str) -> bool {
     if question.contains(THEN) || !repeats_action {
         return false;
     }
-    if let [one] = object
-        && ["it", "that", "this", "them"].contains(one)
-    {
-        return true;
+    // "photos and notes": a yes to one of them is no yes to both.
+    let whole = question.replace(" and everything in it", "");
+    let several = whole.contains(" and ");
+    // What stands behind the list is no part of it.
+    let end = [", in ", ", as administrator", ", for "]
+        .iter()
+        .filter_map(|e| whole.find(e))
+        .min();
+    let whole = &whole[..end.unwrap_or(whole.len())];
+    if let [one] = object {
+        match *one {
+            "it" | "them" => return true,
+            "that" | "this" => return !several,
+            "both" if several => return true,
+            _ => {}
+        }
+    }
+    if several {
+        let each_named = whole
+            .split(" and ")
+            .flat_map(|p| p.split(", "))
+            .enumerate()
+            .all(|(i, part)| {
+                let name = word_list(part);
+                // The first part begins with the verb.
+                name.get(usize::from(i == 0))
+                    .is_some_and(|n| object.contains(&n.as_str()))
+            });
+        if !each_named {
+            return false;
+        }
     }
     let mut left = asked[1..].iter();
     let follows = object
@@ -266,6 +307,11 @@ mod tests {
             "Yes, delete three files.",
             "Yes, delete the files.",
             "yes yes",
+            "Yeah, sure.",
+            "Okay, yes.",
+            "Yes, sure.",
+            "Yeah, yeah.",
+            "Yes, yes, do it.",
             "Yes, I'm sure.",
             "Hey Parachute, yes",
             "Absolutely.",
@@ -334,6 +380,8 @@ mod tests {
             "Okay, now the…",
             "Okay, thanks.",
             "Okay, so",
+            "Okay, okay",
+            "Sure, sure.",
             "Yes, delete the files that…",
             "Yes, delete the files that",
             "Yes, delete the",
@@ -431,6 +479,67 @@ mod tests {
             Consent::Unclear
         );
         assert_eq!(consent("Yes, delete it", "Send it to Anna?"), Consent::Unclear);
+    }
+
+    /// Review of this change: "Yeah, I won't." repeated the warning before the question, and was a yes.
+    #[test]
+    fn the_words_of_a_warning_are_no_yes() {
+        let warnings = [
+            "I won't read the name out, so look at the pill first.",
+            "Look at the screen first.",
+            "I can't tell who gets it.",
+            "This one is hard to sum up, so read it on the pill first.",
+            "This is a payment, so it needs a tap on the pill.",
+            "Look at the amount first.",
+            "It would share some of your terminal text.",
+            "Sorry, I didn't catch that.",
+        ];
+        for warning in warnings {
+            let q = format!("{warning} Delete it?");
+            let words = word_list(warning);
+            for yes in ["Yes", "Yeah", "Okay"] {
+                for i in 0..words.len() {
+                    for j in i + 1..=words.len() {
+                        let said = format!("{yes}, {}", words[i..j].join(" "));
+                        assert_ne!(consent(&said, &q), Consent::Yes, "{said} / {q}");
+                    }
+                }
+            }
+            assert_eq!(consent("Yes, delete it.", &q), Consent::Yes, "{q}");
+        }
+        for said in [
+            "Yeah, I won't.",
+            "Yes, I can't tell.",
+            "Yes, I cannot",
+            "Yeah, you shouldn't delete it",
+        ] {
+            assert_eq!(consent(said, Q), Consent::No, "{said}");
+        }
+    }
+
+    #[test]
+    fn a_yes_to_one_of_several_things_is_no_yes_to_all() {
+        let q = "Delete photos and notes for good?";
+        for said in [
+            "Yes, delete notes.",
+            "Yes, delete photos",
+            "Yes, delete that",
+            "Yes, delete notes for good",
+        ] {
+            assert_eq!(consent(said, q), Consent::Unclear, "{said}");
+        }
+        for said in [
+            "Yes, delete photos and notes.",
+            "Yes, delete them.",
+            "Yes, delete both",
+            "Yes, delete it",
+        ] {
+            assert_eq!(consent(said, q), Consent::Yes, "{said}");
+        }
+        let q = "Delete a1, b2 and c3 for good?";
+        assert_eq!(consent("Yes, delete a1 and c3", q), Consent::Unclear);
+        let q = "Delete old and everything in it for good?";
+        assert_eq!(consent("Yes, delete old", q), Consent::Yes);
     }
 
     #[test]

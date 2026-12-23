@@ -49,6 +49,12 @@ const VERBS: &[&str] = &[
     "forward",
 ];
 
+/// First words of buttons that move money: only for these the price may stand elsewhere.
+const PAYS: &[&str] = &[
+    "pay", "buy", "order", "purchase", "book", "checkout", "place", "confirm", "transfer", "withdraw",
+    "donate", "bid", "sell", "reserve", "top", "complete",
+];
+
 /// What to say for the risky step `what` (the text of
 /// [`Approver::approve`](super::policy::Approver::approve)). `subject` is the thing the step is
 /// about when the platform knows it ("Mum"), else empty.
@@ -117,7 +123,6 @@ fn press(label: &str, subject: &str, to: Option<&str>, app: Option<&str>) -> Str
     let named = speakable(subject);
     let place = app.map_or(String::new(), |a| format!(" in {a}"));
     let verb = words.first().map(String::as_str).unwrap_or_default();
-    let price = amount(label).or_else(|| amount(subject));
     let hidden = named.is_none() && !subject.trim().is_empty();
     match (lower.as_str(), &named) {
         ("call", Some(who)) => return format!("Call {who}?"),
@@ -126,31 +131,70 @@ fn press(label: &str, subject: &str, to: Option<&str>, app: Option<&str>) -> Str
         ("sign out" | "log out", _) => return format!("Sign you out{place}?").replace(" in ", " of "),
         _ => {}
     }
-    if let Some(price) = price {
-        let verb = if VERBS.contains(&verb) {
-            capital(verb)
-        } else {
-            "Pay".into()
+    let sends = matches!(verb, "send" | "reply" | "submit" | "post" | "forward");
+    let in_app = place.replacen(" in ", ", in ", 1);
+    // The price on the button. One in the subject is what the thing cost ("Invoice $49.00"), and
+    // only a button that pays means it.
+    let pays = PAYS.contains(&verb);
+    if let Some(price) = amount(label).or_else(|| amount(subject).filter(|_| pays)) {
+        let to = to.map_or(String::new(), |t| format!(" to {t}"));
+        // The label's own verb: "Withdraw $500" pays nobody.
+        let before = label
+            .split(|c: char| c.is_ascii_digit())
+            .next()
+            .unwrap_or_default();
+        let before = before.trim_matches(|c: char| !c.is_alphanumeric());
+        return match speakable(before) {
+            Some(b) if matches!(verb, "place" | "confirm" | "complete" | "top") => {
+                format!("{}, {price}{to}{place}?", capital(&b))
+            }
+            _ if VERBS.contains(&verb) || pays => format!("{} {price}{to}{place}?", capital(verb)),
+            _ => format!("Pay {price}{to}{place}?"),
         };
-        return format!("{verb} {price}{place}?");
     }
     if verb == "pay" {
         return format!("Look at the amount first. Pay for it{place}?");
     }
     if words.len() == 1 && VERBS.contains(&verb) {
-        let sends = matches!(verb, "send" | "reply" | "submit" | "post");
         let verb = capital(verb);
         return match (named, to) {
-            (_, Some(to)) if sends => format!("{verb} it to {to}{}?", place.replacen(" in ", ", in ", 1)),
+            (_, Some(to)) if sends => format!("{verb} it to {to}{in_app}?"),
             (Some(it), _) => format!("{verb} {it}?"),
             _ if hidden => format!("{NOT_NAMED} {verb} it{place}?"),
             _ if verb == "Send" => format!("{NO_RECIPIENT} {verb} it{place}?"),
             _ => format!("{LOOK} {verb} it{place}?"),
         };
     }
+    // "Send message", and to whom.
+    let told = lower.split(' ').any(|w| w == "to") || !matches!(verb, "send" | "reply" | "forward");
+    // "Delete contact", and which one.
+    let known = named
+        .as_ref()
+        .is_some_and(|n| lower.contains(&word_list(n).join(" ")));
+    let which = match &named {
+        Some(it) if !known => format!(" {it}"),
+        _ => String::new(),
+    };
     match speakable(label) {
         // "Empty trash", "Buy now", "Delete 3 files": the label is the question.
-        Some(l) if words.len() > 1 => format!("{}{place}?", capital(&l)),
+        Some(l) if words.len() > 1 => {
+            let l = capital(&l);
+            match to {
+                Some(to) if sends && !lower.contains(" to ") => format!("{l} to {to}{in_app}?"),
+                None if !told => format!("{NO_RECIPIENT} {l}{place}?"),
+                _ if hidden => format!("{NOT_NAMED} {l}{place}?"),
+                _ if !which.is_empty() => format!("{l},{which}{in_app}?"),
+                _ if words.len() == 2
+                    && matches!(verb, "delete" | "remove" | "erase" | "block" | "uninstall") =>
+                {
+                    format!("{LOOK} {l}{place}?")
+                }
+                _ => format!("{l}{place}?"),
+            }
+        }
+        // A word the lists do not know, maybe of another language.
+        Some(l) if hidden => format!("{NOT_NAMED} Press {}{place}?", capital(&l)),
+        Some(l) if !which.is_empty() => format!("Press {}, for{which}{in_app}?", capital(&l)),
         Some(l) => format!("Press {}{place}?", capital(&l)),
         // The control has a verb we know, but the rest is not for reading out.
         None if VERBS.contains(&verb) => format!("{NOT_NAMED} {} it{place}?", capital(verb)),

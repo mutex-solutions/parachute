@@ -85,21 +85,66 @@ class FileSource(file: File) : PcmSource {
  * and reports its loudest level, and a high confidence, also for a "yes" 50 dB down.
  */
 class Loudness {
-    @Volatile private var frames = 0
-    val loud: Boolean get() = frames >= ANSWER_FRAMES
+    private val lock = Any()
+    private val frames = ArrayDeque<Pair<Long, Double>>()
 
     /** The loudest frame so far, in dBFS, for the log. */
     @Volatile var peak = -120
         private set
 
-    fun add(rms: Double) {
-        if (rms >= ANSWER_RMS) frames++
+    fun add(rms: Double, at: Long = SystemClock.uptimeMillis()) = synchronized(lock) {
         if (rms > 0) peak = maxOf(peak, (20 * kotlin.math.log10(rms / 32768)).toInt())
+        frames.addLast(at to rms)
+        if (frames.size > KEPT) frames.removeFirst()
+    }
+
+    /**
+     * Whether the last words between the times [from] and [to] were loud: a knock or a voice on TV before them, or a
+     * few clicks far apart, do not lend a faint "yes" their level.
+     */
+    fun loud(from: Long, to: Long): Boolean = synchronized(lock) {
+        val heard = frames.filter { it.first in maxOf(from, to - LAST_WORDS_MS)..to }.map { it.second }
+        lastSound(heard).map { it >= ANSWER_RMS }.windowed(ANSWER_WINDOW, partialWindows = true).any { w -> w.count { it } >= ANSWER_FRAMES }
+    }
+
+    /** The last stretch of [heard] that stands out from the room; all of it when nothing does. */
+    private fun lastSound(heard: List<Double>): List<Double> {
+        val room = maxOf(heard.sorted().getOrElse(heard.size / 5) { 0.0 }, QUIETEST_ROOM)
+        var end = -1
+        var begin = -1
+        var sounds = 0
+        for (i in heard.indices.reversed()) {
+            if (heard[i] >= room * STANDS_OUT) {
+                if (end < 0) end = i
+                begin = i
+                sounds++
+            } else if (end >= 0 && begin - i > PAUSE) {
+                if (sounds >= ANSWER_FRAMES) break
+                // A click behind the words.
+                end = -1
+                sounds = 0
+            }
+        }
+        return if (end >= 0 && sounds >= ANSWER_FRAMES) heard.subList(begin, end + 1) else heard
     }
 
     companion object {
         private const val ANSWER_RMS = 412.0
         private const val ANSWER_FRAMES = 6
+
+        /** The six stand within 200 ms. */
+        private const val ANSWER_WINDOW = 10
+
+        /** An answer is short, and the end is noticed up to a second after it. */
+        private const val LAST_WORDS_MS = 2_500L
+        private const val KEPT = 500
+
+        /** 8 dB over the quietest fifth. */
+        private const val STANDS_OUT = 2.5
+        private const val QUIETEST_ROOM = 10.0
+
+        /** 300 ms without sound end a stretch. */
+        private const val PAUSE = 15
 
         fun rms(buf: ShortArray, n: Int): Double {
             var sum = 0.0
@@ -173,7 +218,7 @@ class Capture(private val source: PcmSource, private val endSilenceMs: Int = END
         }
         // Too little real speech is noise; a transcriber invents words for it.
         if (!speechStarted || loudFrames < MIN_SPEECH_MS / FRAME_MS) return null
-        Utterance(wav(pcm.toByteArray()), lastVoiceAt, SystemClock.uptimeMillis(), loud = loudness.loud)
+        Utterance(wav(pcm.toByteArray()), lastVoiceAt, SystemClock.uptimeMillis(), loud = loudness.loud(0, lastVoiceAt))
     }
 
     companion object {

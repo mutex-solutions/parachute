@@ -866,6 +866,7 @@ mod tests {
         Outcome {
             ok: end == End::Done,
             end,
+            private: false,
             summary: summary.into(),
             verdict: None,
             turns: Vec::new(),

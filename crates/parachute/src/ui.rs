@@ -186,13 +186,13 @@ pub struct Card {
 
 /// Ask about a risky step in the pill. The answer (a click, a spoken one sent as
 /// [`UiEvent::Answered`], or no for the time-out) comes on the channel. `None`: there is no pill.
-pub fn ask_step(what: &str) -> Option<Card> {
+pub fn ask_step(what: &str, payment: bool) -> Option<Card> {
     let c = client()?;
     let (tx, reply) = channel();
     let id = c.new_id();
     let what = what.to_string();
     std::thread::spawn(move || {
-        let _ = tx.send(c.ask(id, &what, APPROVAL_TIMEOUT));
+        let _ = tx.send(c.ask(id, &what, payment, APPROVAL_TIMEOUT));
     });
     Some(Card { id, reply })
 }

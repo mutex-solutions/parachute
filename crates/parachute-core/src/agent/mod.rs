@@ -156,6 +156,9 @@ pub struct Outcome {
     /// For logs and reports. Show [`Outcome::user_text`] and speak [`Outcome::spoken_text`] instead:
     /// they are the only words meant for the person.
     pub summary: String,
+    /// The request and its answer together are about a secret ("What's my PIN?", "It's 4821."), so
+    /// the answer is shown and not read out.
+    pub private: bool,
     pub verdict: Option<Verdict>,
     pub turns: Vec<Turn>,
     pub model_calls: u32,
@@ -363,6 +366,7 @@ fn run_loop<P: Platform + ?Sized>(
         |end: End, summary: String, verdict: Option<Verdict>, turns: Vec<Turn>, calls, tin, tout| Outcome {
             ok: end == End::Done,
             end,
+            private: confidential::holds_secret(&format!("{task} {summary}")),
             summary,
             verdict,
             turns,

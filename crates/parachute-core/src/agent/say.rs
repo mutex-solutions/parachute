@@ -170,7 +170,13 @@ const ASKED_QUIETLY: &str = "I have a question. It's on the pill, as it may be p
 pub fn aloud(text: &str) -> String {
     if !super::confidential::holds_secret(text) {
         brief(text, 2, 240)
-    } else if text.trim_end().ends_with(['?', '？']) {
+    } else {
+        quietly(text)
+    }
+}
+
+fn quietly(text: &str) -> String {
+    if text.trim_end().ends_with(['?', '？']) {
         ASKED_QUIETLY.into()
     } else {
         KEPT_QUIET.into()
@@ -227,7 +233,12 @@ impl Outcome {
     /// What to say aloud: [`Outcome::user_text`], cut to two sentences and 240 characters. An
     /// answer with a password, a code or a key in it stays on the pill.
     pub fn spoken_text(&self) -> String {
-        aloud(&self.user_text())
+        let text = self.user_text();
+        match self.end {
+            // "It's 4821." is no secret by itself; after "What's my PIN?" it is.
+            End::Done | End::GaveUp if self.private && text != "Done." => quietly(&text),
+            _ => aloud(&text),
+        }
     }
 
     /// True when the user stopped the run.
@@ -291,6 +302,7 @@ mod tests {
         Outcome {
             ok: end == End::Done,
             end,
+            private: false,
             summary: summary.into(),
             verdict: None,
             turns: Vec::new(),
@@ -377,6 +389,15 @@ mod tests {
             outcome(End::GaveUp, "Is 4821 the PIN?").spoken_text(),
             ASKED_QUIETLY
         );
+        let after_the_question = |text: &str| {
+            Outcome {
+                private: true,
+                ..outcome(End::Done, text)
+            }
+            .spoken_text()
+        };
+        assert_eq!(after_the_question("It's 4821."), KEPT_QUIET);
+        assert_eq!(after_the_question(""), "Done.");
         assert!(!plan_aloud("I'll type the password sunshine.").contains("sunshine"));
         assert_eq!(plan_aloud("I'll open Settings."), "I'll open Settings.");
     }
