@@ -612,9 +612,26 @@ class VoiceAnswerTest : AppTest() {
     }
 
     @Test fun aStopClosesWhenNothingWasAsked() {
-        offered("retry", ""); say("stop")
-        until("it closes") { idle(100); !AssistantService.isOpen }
-        assertEquals(listOf("first"), started)
+        for (stop in listOf("stop", "wait, stop")) {
+            val s = offered("retry", ""); say(stop)
+            until("it closes") { idle(100); !AssistantService.isOpen }
+            assertEquals(stop, listOf("first"), started)
+            s.onDestroy(); idle(); started.clear()
+        }
+    }
+
+    @Test fun aNewRequestRunsWhenNothingWasAsked() {
+        offered("retry", ""); say("open the calculator")
+        until("it runs") { started.size == 2 }
+        assertEquals(listOf("first", "open the calculator"), started)
+    }
+
+    @Test fun tryAgainIsOnlyForAWhile() {
+        offered("retry", "")
+        TaskRunner.offer = TaskRunner.offer?.copy(until = 0)
+        say("try again")
+        until("a request of its own") { started.size == 2 }
+        assertEquals("try again", started[1])
     }
 
     @Test fun aHesitationLeavesTheOfferOpen() {

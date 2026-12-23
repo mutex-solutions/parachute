@@ -14,6 +14,8 @@ object Spoken {
         companion object {
             const val TRY_AGAIN = "try_again"
             const val DID_IT_WORK = "did_it_work"
+            /** It cannot be done, and nothing was asked; "try again" still works. */
+            const val RETRY = "retry"
             const val TRY_QUESTION = "Want me to try again?"
         }
     }

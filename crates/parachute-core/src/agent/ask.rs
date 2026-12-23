@@ -51,7 +51,7 @@ impl Offer {
     }
 
     /// Whether the user was asked something. If not, a stop does not answer the offer: it closes
-    /// the session, as always.
+    /// the session.
     pub fn asks(self) -> bool {
         self != Self::Retry
     }
@@ -72,8 +72,12 @@ pub const TRY_AGAIN: &str = "Want me to try again?";
 
 /// "Try again", "retry": a yes to [`TRY_AGAIN`] in the user's own words.
 pub fn asks_again(reply: &str) -> bool {
-    let words: Vec<String> = word_list(reply)
+    let words = word_list(reply);
+    // "No, try again."
+    let from = usize::from(words.first().is_some_and(|w| w == "no"));
+    let words: Vec<String> = words
         .into_iter()
+        .skip(from)
         .filter(|w| {
             ![
                 "please",
@@ -89,6 +93,12 @@ pub fn asks_again(reply: &str) -> bool {
                 "could",
                 "you",
                 "let's",
+                "hey",
+                "thanks",
+                "thank",
+                "now",
+                "so",
+                "well",
             ]
             .contains(&w.as_str())
         })
@@ -100,6 +110,8 @@ pub fn asks_again(reply: &str) -> bool {
         "do again",
         "one more time",
         "once more",
+        "do one more time",
+        "do once more",
         "try once more",
         "try one more time",
     ]
@@ -550,10 +562,22 @@ mod tests {
             "one more time",
             "Can you try again?",
             "Let's try it once more.",
+            "Hey Parachute, try again",
+            "Try again, thank you.",
+            "No, try again.",
+            "Do it one more time.",
         ] {
             assert!(asks_again(y), "{y}");
         }
-        for n in ["again tomorrow", "yes", "open the clock", "don't try again"] {
+        for n in [
+            "again tomorrow",
+            "yes",
+            "open the clock",
+            "don't try again",
+            "no, don't try again",
+            "not again",
+            "no thanks",
+        ] {
             assert!(!asks_again(n), "{n}");
         }
     }

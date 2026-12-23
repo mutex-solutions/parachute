@@ -443,6 +443,11 @@ pub fn run(a: ListenArgs) -> Result<i32> {
                 standing = Some(o);
                 continue;
             }
+            // Nothing was asked, so the stop is for the session.
+            Some((Next::Stopped, o)) if !o.offer.asks() => {
+                say(STOPPED, true);
+                break;
+            }
             Some((Next::No | Next::Stopped, _)) => {
                 say(STOPPED, true);
                 continue;
@@ -706,14 +711,10 @@ fn stt_failed(error: &str) -> &'static str {
 }
 
 /// What `text` means while `offer` stands. A stop comes before everything else: as the answer to
-/// "Which Anna?" it would start the task again. When nothing was asked it closes the session.
+/// "Which Anna?" it would start the task again.
 fn after_offer(offer: Offer, text: &str) -> Next {
     if utterance::stops_work(text, true) {
-        if offer.asks() {
-            Next::Stopped
-        } else {
-            Next::Request
-        }
+        Next::Stopped
     } else {
         ask::after_offer(offer, text)
     }
@@ -1000,7 +1001,7 @@ mod tests {
             "Dừng lại.",
             "Stop! Don't do that!",
         ] {
-            for offer in [Offer::Tell, Offer::TryAgain, Offer::DidItWork] {
+            for offer in [Offer::Tell, Offer::TryAgain, Offer::DidItWork, Offer::Retry] {
                 assert_eq!(after_offer(offer, stop), Next::Stopped, "{offer:?} {stop}");
             }
         }
@@ -1008,10 +1009,6 @@ mod tests {
         assert_eq!(after_offer(Offer::Tell, "The next bus stop."), Next::Told);
         assert_eq!(after_offer(Offer::TryAgain, "yes"), Next::Again);
         assert_eq!(after_offer(Offer::DidItWork, "no"), Next::No);
-        // Nothing was asked: a stop closes the session, as without an offer.
-        for stop in ["Stop.", "Cancel.", "Never mind."] {
-            assert_eq!(after_offer(Offer::Retry, stop), Next::Request, "{stop}");
-        }
         assert_eq!(after_offer(Offer::Retry, "Try again."), Next::Again);
     }
 

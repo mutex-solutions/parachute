@@ -575,7 +575,9 @@ class AssistantService : Service(), TaskRunner.Listener {
         val means = Spoken.heard(text, offer = offer)
         when {
             // Before everything else: as the answer to "Which Anna?" a stop would run the task again.
-            offer != null && means.next == "stopped" -> reply("Okay.")
+            offer != null && means.next == "stopped" && offer.kind != Spoken.Offer.RETRY -> reply("Okay.")
+            // Nothing was asked: "yes" says nothing, and "try again" may still come.
+            offer != null && means.next == "later" && offer.kind == Spoken.Offer.RETRY -> { TaskRunner.offer = offer; nextRequest() }
             // "Um": the answer is still to come.
             offer != null && means.next == "later" -> { TaskRunner.offer = offer; quietUntil = offer.until; listenLater(200, keepQuiet = true) }
             offer != null && means.next == "again" -> { UiBus.publish(UiState.Heard(text)); startTask(offer.task, timing) }
@@ -588,7 +590,7 @@ class AssistantService : Service(), TaskRunner.Listener {
             offer != null && means.next == "no" -> reply("Okay.")
             // "Open the clock and …", "stop": the unfinished request is dropped, the session stays.
             means.stop && held.isNotBlank() -> { forgetHeld(); reply("Okay.") }
-            means.stop || means.goodbye -> {
+            means.stop || means.goodbye || means.next == "stopped" -> {
                 Log.i(TAG, "closed by voice")
                 dismiss()
                 say("Okay.")
