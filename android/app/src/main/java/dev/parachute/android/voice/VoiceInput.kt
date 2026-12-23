@@ -223,7 +223,7 @@ class VoiceInput(
                 val end = if (endpointAt > 0) endpointAt else now
                 val doubt = when {
                     !final -> "partial"
-                    feed?.loudness?.loud(startedAt - ONSET_MS, end) != true -> "faint"
+                    feed?.loudness?.loud(startedAt - ONSET_MS, end, endSilenceMs + 500L) != true -> "faint"
                     confidence >= 0f && confidence < ANSWER_CONFIDENCE -> "unsure"
                     else -> ""
                 }

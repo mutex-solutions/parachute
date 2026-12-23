@@ -106,12 +106,12 @@ class Loudness {
      * Whether the last words between the times [from] and [to] were loud: a knock or a voice on TV before them, or a
      * few clicks far apart, do not lend a faint "yes" their level.
      */
-    fun loud(from: Long, to: Long): Boolean = synchronized(lock) {
+    fun loud(from: Long, to: Long, noticedMs: Long = END_NOTICED_MS): Boolean = synchronized(lock) {
         val heard = frames.filter { it.first in maxOf(from, to - LAST_WORDS_MS)..to }
         // The words are the last thing before the end. A knock long before it says nothing about them.
         val sound = lastSound(heard.map { it.second })
         if (sound.last >= 0) lag = to - heard[sound.last].first
-        if (sound.last < 0 || heard[sound.last].first < to - END_NOTICED_MS) return false
+        if (sound.last < 0 || heard[sound.last].first < to - maxOf(noticedMs, END_NOTICED_MS)) return false
         heard.slice(sound).map { it.second }.map { it >= ANSWER_RMS }.windowed(ANSWER_WINDOW, partialWindows = true).any { w -> w.count { it } >= ANSWER_FRAMES }
     }
 
@@ -145,8 +145,8 @@ class Loudness {
 
         /** An answer is short, and the end is noticed up to a second after it. */
         private const val LAST_WORDS_MS = 2_500L
-        /** Google's recognizer reports the end of speech 760 to 940 ms after the last sound (measured). */
-        private const val END_NOTICED_MS = 1_200L
+        /** Google's recognizer reports the end of speech 740 to 1170 ms after the last sound (measured). */
+        private const val END_NOTICED_MS = 1_300L
         private const val KEPT = 500
 
         /** 6 dB over the quietest fifth. */

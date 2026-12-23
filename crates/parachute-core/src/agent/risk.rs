@@ -399,6 +399,31 @@ const MONEY_APPS: &[&str] = &[
     "monzo",
     "robinhood",
     "metamask",
+    "hsbc",
+    "barclays",
+    "santander",
+    "monobank",
+    "wellsfargo",
+    "wells fargo",
+    "bbva",
+    "natwest",
+    "lloyds",
+    "sparkasse",
+    "vietcombank",
+];
+/// Banks whose names are short or everyday words: only the whole part of a title or an app's id.
+const BANKS: &[&str] = &[
+    "chase",
+    "citi",
+    "ing",
+    "n26",
+    "bnp paribas",
+    "wells fargo",
+    "capital one",
+    "schwab",
+    "fidelity",
+    "truist",
+    "techcombank",
 ];
 /// Command-line programs that move money, with [`PAYS`] as one of their words.
 const MONEY_PROGRAMS: &[&str] = &[
@@ -578,6 +603,10 @@ pub fn is_address_bar(node: &Node) -> bool {
 /// Titles of pages that move money, wherever they are.
 const MONEY_TITLES: &[&str] = &[
     "send money",
+    "transfer",
+    "transfers",
+    "payments",
+    "payees",
     "transfer money",
     "bank transfer",
     "money transfer",
@@ -631,7 +660,10 @@ fn money_place(ui: &Ui) -> bool {
             .any(|m| p == *m || p.starts_with(m) || p.ends_with(m))
     };
     let parts = id_parts(ui);
-    if parts.iter().any(|p| names_money(p) || p == "cash") {
+    if parts
+        .iter()
+        .any(|p| names_money(p) || p == "cash" || BANKS.contains(&p.as_str()))
+    {
         return true;
     }
     if parts.iter().any(|p| DOCUMENT_APPS.contains(&p.as_str())) {
@@ -642,9 +674,11 @@ fn money_place(ui: &Ui) -> bool {
         .iter()
         .any(|p| DOCUMENT_EDITORS.contains(&p.as_str()) || LETTERS.contains(&p.as_str()));
     !written
-        && parts
-            .iter()
-            .any(|p| has_any(p, MONEY_TITLES) || p.split(|c: char| !c.is_alphanumeric()).any(names_money))
+        && parts.iter().any(|p| {
+            BANKS.contains(&p.as_str())
+                || has_any(p, MONEY_TITLES)
+                || p.split(|c: char| !c.is_alphanumeric()).any(names_money)
+        })
 }
 
 /// Whether a command line spends money.

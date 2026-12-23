@@ -81,7 +81,6 @@ const KNOWN: &[Known] = &[
     ),
     known(&["dropdb", "omarchy-pkg-add"], "", &[]),
     known(&["crontab"], "r", &[]),
-    known(&["psql", "mysql", "mariadb", "sqlite3"], "c", &[]),
     known(&["scp"], "rpCqv", &[]),
     known(
         &["rsync"],
@@ -222,6 +221,9 @@ pub(super) fn told_in_full(words: &[String]) -> bool {
         "find" => {
             let at = args.iter().position(|a| matches!(*a, "-exec" | "-execdir"));
             let (own, run) = args.split_at(at.unwrap_or(args.len()));
+            // Behind the first ";" there may be a second action.
+            let last = run.iter().position(|a| matches!(*a, ";" | "+"));
+            let whole = last.is_none_or(|at| at + 1 == run.len());
             let run: Vec<String> = run
                 .iter()
                 .skip(1)
@@ -230,6 +232,7 @@ pub(super) fn told_in_full(words: &[String]) -> bool {
                 .collect();
             own.iter()
                 .all(|a| !a.starts_with('-') || is_number(a) || FIND.contains(a))
+                && whole
                 && told_in_full(&run)
         }
         "git" => {
@@ -247,6 +250,18 @@ pub(super) fn told_in_full(words: &[String]) -> bool {
                     .iter()
                     .any(|a| a.trim_start_matches(':').contains([':', '/', '@']));
             !elsewhere && allowed(GIT, sub, options)
+        }
+        // "apt install x-" uninstalls x.
+        "apt" | "apt-get" if args.iter().any(|a| a.ends_with(['-', '+'])) => false,
+        // Which database, and what goes from it, is in the statement.
+        "psql" | "mysql" | "mariadb" | "sqlite3" => false,
+        // "u+s", "4755": it would run with the rights of its owner.
+        "chmod"
+            if args
+                .iter()
+                .any(|a| a.contains('s') && a.contains(['+', '=']) || a.len() >= 4 && is_number(a)) =>
+        {
+            false
         }
         // "date -s", "date 12242026" set the clock.
         "date" => args.iter().all(|a| a.starts_with(['+', '-'])) && allowed(KNOWN, prog, &args),
@@ -333,6 +348,12 @@ mod tests {
             "make deploy",
             "tar --to-command=x a",
             "date 12242026",
+            "find . -exec ls ; -fprint a",
+            "find . -exec ls ; -exec /tmp/x ;",
+            "apt install network-manager-",
+            "psql -c x",
+            "chmod u+s x",
+            "chmod 4755 x",
         ] {
             assert!(!told(line), "{line}");
         }
