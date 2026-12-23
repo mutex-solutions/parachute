@@ -74,6 +74,7 @@ internal object Smoke {
         uniform float u_shadow;
         uniform float u_trav;
         uniform float u_travA;
+        uniform float u_vivid;
         uniform float3 u_p0;
         uniform float3 u_p1;
         uniform float3 u_p2;
@@ -102,7 +103,7 @@ internal object Smoke {
             col = mix(col, u_p3, 0.35 * smoothstep(0.60, 1.00, d));
             col *= mix(1.0 + 0.40 * d, 1.0 - 0.08 * d, u_light);
             float lum = dot(col, float3(0.2126, 0.7152, 0.0722));
-            col = max(mix(float3(lum), col, mix(1.16, 1.24, u_light)), 0.0);
+            col = max(mix(float3(lum), col, mix(1.16 + 0.60 * u_vivid, 1.24 + 0.15 * u_vivid, u_light)), 0.0);
             float wisp = smoothstep(0.05, 0.95, d);
             // ATMOSPHERE: brightest just above and behind the dome.
             float2 dm = pos - (u_mark + float2(0.0, -0.10 * u_H));
@@ -250,6 +251,11 @@ internal class DriftDriver {
     var ph = (Math.random() * 40).toFloat(); var fl = 0f; var bandp = 0f
     /** The crest that travels along the rim while working: its place (0..1) and how much of it shows. */
     var trav = 0f; var travA = 0f
+    /** Stronger colour, same opacity, while it thinks or works: many thin layers of smoke otherwise mix to grey. */
+    var vivid = 0f
+    /** How much of the smoke shows: little while a card closes, so it is never an empty smoky box. */
+    var veil = 1f
+    var closing = false
     /** Fast and slow followers of the voice level. */
     var level = 0f; var levelSlow = 0f
     var raw = 0f
@@ -301,6 +307,8 @@ internal class DriftDriver {
         ph += dt * speed; fl += dt * flow; bandp += dt / 2.4f
         if (!reduce) trav = (trav + dt / 3.2f) % 1f
         travA = Smoke.follow(travA, if (preset == DriftPreset.WORK && !reduce) 1f else 0f, dt, 0.3f)
+        vivid = Smoke.follow(vivid, if (preset == DriftPreset.WORK || preset == DriftPreset.THINK) 1f else 0f, dt, TAU)
+        veil = Smoke.follow(veil, if (closing && !reduce) 0.2f else 1f, dt, if (closing) 0.02f else 0.10f)
         val want = FloatArray(12)
         for (i in 0 until 4) Smoke.linear(colors[i], want, i * 3)
         if (!palReady) { want.copyInto(pal); palReady = true }

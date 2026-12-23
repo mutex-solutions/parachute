@@ -582,7 +582,7 @@ impl Painter {
 
         // The row: title, detail, meta.
         let end_block = if c.end == End::None { 0.0 } else { 36.0 };
-        let meta_block = if l.meta_w > 0.0 { 12.0 + l.meta_w } else { 0.0 };
+        let meta_block = l.meta_block(c);
         let key_block = if c.keycap.is_empty() {
             0.0
         } else {
@@ -639,16 +639,29 @@ impl Painter {
                 }
             }
         }
+        // The small print at the right is set for the full width: it comes in as an opening pill
+        // gets there, never squeezed against the mark.
+        let small_a = a * ((d.w / l.w.max(1.0) - 0.8) / 0.15).clamp(0.0, 1.0);
         if l.meta_w > 0.0 {
             let m = fonts.mask(&c.meta, META_SIZE * s, false, None, 1);
             let x = right - l.meta_right * s - m.w as f32;
             if x > left + TEXT_X * s {
-                blit(px, &m, x, cy - m.h as f32 / 2.0, on, 0.90 * a, f32::MAX, 0.0);
+                blit(
+                    px,
+                    &m,
+                    x,
+                    cy - m.h as f32 / 2.0,
+                    on,
+                    0.90 * small_a,
+                    f32::MAX,
+                    0.0,
+                );
             }
         }
 
         // The key cap: the key that does what the end control does.
         if !c.keycap.is_empty() && d.w > 200.0 {
+            let a = small_a;
             let (kw, kh) = (l.key_w * s, 18.0 * s);
             let kx = right - (end_block + 6.0) * s - kw;
             let ky = cy - kh / 2.0;

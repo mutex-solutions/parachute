@@ -56,6 +56,7 @@ object TaskRunner {
 
     /** How long a risky step waits for the user's answer on the pill. No answer means no. */
     private const val APPROVAL_MS = 20_000L
+    private val SENDS = setOf("send", "reply")
     private const val MAX_STEP = 36
 
     /** "Delete" -> "deleted", for saying what did not happen to the thing when a risky step is refused. */
@@ -128,7 +129,10 @@ object TaskRunner {
                 // Before the first action nothing is being done yet: no step, so the edge glow stays off.
                 "Thinking", "Planning the next step" -> if (step.isBlank()) "" else "Planning…"
                 // One word for one thing: on a phone it taps.
-                else -> if (now.startsWith("Clicking ")) "Tapping “${now.removePrefix("Clicking ")}”" else now
+                else -> if (now.startsWith("Clicking ")) "Tapping “${now.removePrefix("Clicking ")}”" 
+                    // "Pressing PageDown" is a key's name; the pill says what it does.
+                    else if (now.startsWith("Pressing ")) phrase("key ${now.removePrefix("Pressing ")}") ?: now
+                    else now
             }
             t.startsWith("-> ") -> if (t.contains("FAILED")) step = "Trying another way" else return
             t.startsWith("check") -> step = "Checking the result"
@@ -322,7 +326,7 @@ object TaskRunner {
                 when {
                     stopped -> UiState.Done(false, STOPPED)
                     failed || outcome == null -> UiState.Error(text.take(200))
-                    else -> UiState.Done(ok, text.take(240))
+                    else -> UiState.Done(ok, text.take(240), title)
                 }.also { shown ->
                     // A good result stays long enough to read, then the pill goes back to waiting; a failure stays
                     // until the user closes it or asks for something else.
@@ -447,18 +451,28 @@ object TaskRunner {
             // The question names the thing, not only the button: what the control belongs to on the screen just read.
             val label = control(what)
             val about = label?.let { AndroidHost.shared.subject(it) }
+            // What will be sent, and to whom, when the question is about a message. It is shown, never logged.
+            val draft = if (what.endsWith("(may send a message)") || label?.substringBefore(' ')?.lowercase() in SENDS) AndroidHost.shared.draft() else null
+            val reading = (30L * (draft?.text ?: what).length).coerceAtMost(40_000L)
+            val clock = UiState.Countdown(SystemClock.uptimeMillis() + APPROVAL_MS + reading)
             UiBus.publish(
                 UiState.Approval(
-                    p.id, what, SystemClock.uptimeMillis() + APPROVAL_MS, about?.name.orEmpty(), about?.detail.orEmpty(), about?.app.orEmpty(),
+                    p.id, what, SystemClock.uptimeMillis() + APPROVAL_MS + reading, about?.name.orEmpty(), about?.detail.orEmpty(), about?.app.orEmpty(),
                     about?.bounds?.takeIf { !it.isEmpty }?.let { listOf(it.left, it.top, it.right, it.bottom) },
+                    draft?.text.orEmpty(), draft?.to.orEmpty(), clock,
                 ),
             )
-            val answered = p.latch.await(APPROVAL_MS, TimeUnit.MILLISECONDS)
+            // The countdown stands still while the user's finger reads a long question.
+            var answered = false
+            while (!answered && clock.left(SystemClock.uptimeMillis()) > 0) {
+                answered = p.latch.await(clock.left(SystemClock.uptimeMillis()).coerceIn(1L, 200L), TimeUnit.MILLISECONDS)
+            }
             p.answer(false)
             if (!p.allowed && !stopped) {
                 val why = if (answered) "You said no" else "No answer"
                 val done = label?.let { PAST[it.lowercase()] }
                 refusal = when {
+                    draft != null -> "$why, so the message was not sent."
                     done != null && !about?.name.isNullOrEmpty() -> "$why, so “${about?.name?.take(24)}” was not $done."
                     label != null -> "$why, so I didn’t tap “$label”."
                     else -> "$why, so I left it alone."
