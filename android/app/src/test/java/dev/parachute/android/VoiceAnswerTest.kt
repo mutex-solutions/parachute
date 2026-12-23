@@ -147,15 +147,192 @@ class VoiceAnswerTest : AppTest() {
         assertEquals(listOf(true), allowed)
     }
 
-    /** "Stop" is being transcribed when a finger allows the step. */
-    @Test fun aStopBegunBeforeATapIsStillHeard() {
+    /** What the pill does for a finger on "Delete". */
+    private fun tapAllow() { UiBus.act(UiAction.Answer((UiBus.current as UiState.Approval).id, true)); idle() }
+
+    /** The worker had every chance to take the answer. */
+    private fun giveTheWorkerTime() = repeat(40) { Thread.sleep(5); idle() }
+
+    /** "Stop" is being said when a finger allows the step: the step waits for the word, and never happens. */
+    @Test fun aStopBegunBeforeATapOutranksIt() {
         val s = asking()
-        voiceState(s, dev.parachute.android.voice.VoiceInput.State.LISTENING, "sto")
         val hearing = recognizer()
-        StepAsk.end(); idle()
+        hearing.triggerOnPartialResults(words("sto")); hearing.triggerOnEndOfSpeech(); idle()
+        tapAllow(); giveTheWorkerTime()
+        assertTrue("the step waits", allowed.isEmpty())
         assertTrue("it hears the word to its end", mic(s))
+        assertTrue("the tap is shown as taken: ${UiBus.current}", UiBus.current is UiState.Working)
         hearing.triggerOnResults(words("stop")); idle()
+        until("answered") { allowed.isNotEmpty() }
+        assertEquals(listOf(false), allowed)
         assertEquals(1, Core.cancelled.size)
+    }
+
+    @Test fun aNoBegunBeforeATapOutranksIt() {
+        asking()
+        val hearing = recognizer()
+        hearing.triggerOnPartialResults(words("n")); idle()
+        tapAllow()
+        hearing.triggerOnResults(words("no")); idle()
+        until("answered") { allowed.isNotEmpty() }
+        assertEquals(listOf(false), allowed)
+        assertTrue(result().startsWith("Not done. You said no"))
+    }
+
+    /** What the recognizer's "speech began" does; Robolectric's recognizer cannot say it. */
+    private fun beginsToSpeak() {
+        val voice = field<Any>(AssistantService.live!!, "voice")
+        voice.javaClass.getDeclaredField("speech").apply { isAccessible = true }.setBoolean(voice, true)
+    }
+
+    /** The recognizer knows the word and never says that it is over. */
+    @Test fun aNoWithoutAnEndIsANo() {
+        asking()
+        recognizer().triggerOnPartialResults(words("no")); idle()
+        tapAllow(); giveTheWorkerTime(); idle(3_100)
+        until("answered") { allowed.isNotEmpty() }
+        assertEquals(listOf(false), allowed)
+        assertTrue(result().startsWith("Not done. You said no"))
+    }
+
+    /** An engine without partial results, and a transcript slower than the step can wait: the task still stops. */
+    @Test fun aStopReadTooLateForTheStepStopsTheTask() {
+        riskyStep(allowed)
+        val ask = script
+        script = { host -> ask(host).also { release.await(20, java.util.concurrent.TimeUnit.SECONDS) } }
+        val s = session(); type(s, "delete the timer")
+        until("the step is asked") { idle(20); StepAsk.current != null && mic(s) && field<Any?>(s, "micFor") === StepAsk.current }
+        val hearing = recognizer()
+        beginsToSpeak()
+        tapAllow(); giveTheWorkerTime()
+        assertTrue("the step waits", allowed.isEmpty())
+        idle(3_100)
+        until("the step goes on") { allowed.isNotEmpty() }
+        assertTrue(TaskRunner.running)
+        hearing.triggerOnResults(words("stop")); idle()
+        assertTrue("the task is told to stop", TaskRunner.stopping)
+        release.countDown()
+    }
+
+    /** A slow speech server: the microphone does not wait for it, and its "stop" still counts. */
+    @Test fun aSlowTranscriptLeavesNoGapAndStillStops() {
+        val server = java.net.ServerSocket(0)
+        val answer = java.util.concurrent.CountDownLatch(1)
+        kotlin.concurrent.thread(isDaemon = true) {
+            runCatching {
+                server.accept().use { c ->
+                    c.soTimeout = 200
+                    val input = c.getInputStream(); val buf = ByteArray(65_536)
+                    val head = StringBuilder()
+                    while (answer.count > 0) try { val n = input.read(buf); if (n < 0) break; head.append("x") } catch (_: java.net.SocketTimeoutException) { }
+                    val body = """{"text":"stop"}"""
+                    c.getOutputStream().write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n$body".toByteArray())
+                    c.getOutputStream().flush()
+                }
+            }
+        }
+        settings { it.copy(voiceIn = "server", speechUrl = "http://127.0.0.1:${server.localPort}/v1") }
+        val pcm = ByteArray(64_000) { i -> if (i > 12_800 && i % 2 == 1) (if (i / 40 % 2 == 0) 30 else -30).toByte() else 0 }
+        val word = java.io.File(app.filesDir, "word.wav").apply { writeBytes(dev.parachute.android.voice.Capture.wav(pcm)) }
+        riskyStep(allowed)
+        val ask = script
+        script = { host -> ask(host).also { release.await(20, java.util.concurrent.TimeUnit.SECONDS) } }
+        val s = session(); type(s, "delete the timer")
+        until("the step is asked") { idle(20); StepAsk.current != null }
+        AssistantService.testAudio = word; s.listenNow(); idle()
+        until("speech began") { idle(20); field<Boolean>(s, "speech") && field<Any?>(s, "micFor") === StepAsk.current }
+        tapAllow(); giveTheWorkerTime()
+        repeat(160) { idle(20); Thread.sleep(3) } // In steps: the recorder plays its file along.
+        until("the step goes on") { idle(20); allowed.isNotEmpty() }
+        until("it listens again") { idle(20); mic(s) && field<Any?>(s, "micFor") !is StepAsk.Question }
+        assertFalse(TaskRunner.stopping)
+        answer.countDown()
+        until("the task is told to stop") { idle(20); TaskRunner.stopping }
+        release.countDown(); server.close()
+    }
+
+    /** Nobody knows what was said: it may have been a stop. */
+    @Test fun wordsThatCouldNotBeReadTakeATapBack() {
+        asking()
+        val hearing = recognizer()
+        beginsToSpeak()
+        tapAllow(); giveTheWorkerTime()
+        hearing.triggerOnError(android.speech.SpeechRecognizer.ERROR_NETWORK); idle()
+        until("answered") { allowed.isNotEmpty() }
+        assertEquals(listOf(false), allowed)
+        assertTrue(result().startsWith("Not done. No answer"))
+    }
+
+    /** A cough: there were no words. */
+    @Test fun aNoiseDoesNotTakeATapBack() {
+        asking()
+        val hearing = recognizer()
+        beginsToSpeak()
+        tapAllow(); giveTheWorkerTime()
+        hearing.triggerOnError(android.speech.SpeechRecognizer.ERROR_NO_MATCH); idle()
+        until("answered") { allowed.isNotEmpty() }
+        assertEquals(listOf(true), allowed)
+    }
+
+    /** The word is there before the worker has seen the tap. */
+    @Test fun aStopDeliveredRightAfterTheTapOutranksIt() {
+        asking()
+        val hearing = recognizer()
+        hearing.triggerOnPartialResults(words("sto")); idle()
+        UiBus.act(UiAction.Answer((UiBus.current as UiState.Approval).id, true))
+        hearing.triggerOnResults(words("stop")); idle()
+        until("answered") { allowed.isNotEmpty() }
+        assertEquals(listOf(false), allowed)
+    }
+
+    @Test fun otherWordsBegunBeforeATapDoNotUndoIt() {
+        asking()
+        val hearing = recognizer()
+        hearing.triggerOnPartialResults(words("the wea")); idle()
+        tapAllow(); giveTheWorkerTime()
+        assertTrue(allowed.isEmpty())
+        hearing.triggerOnResults(words("the weather is nice")); idle()
+        until("answered") { allowed.isNotEmpty() }
+        assertEquals(listOf(true), allowed)
+    }
+
+    /** Speech that never ends holds the step for three seconds, and the microphone with "stay open" off no longer. */
+    @Test fun wordsThatNeverEndKeepNeitherTheStepNorTheMicrophone() {
+        settings { it.copy(keepListening = false) }
+        riskyStep(allowed)
+        val ask = script
+        script = { host -> ask(host).also { release.await(20, java.util.concurrent.TimeUnit.SECONDS) } }
+        val s = session(); type(s, "delete the timer")
+        until("the step is asked") { idle(20); StepAsk.current != null && mic(s) && field<Any?>(s, "micFor") === StepAsk.current }
+        recognizer().triggerOnPartialResults(words("sto")); idle()
+        tapAllow(); giveTheWorkerTime(); idle(2_900)
+        assertTrue(mic(s))
+        idle(200)
+        assertFalse("nobody may listen now", mic(s))
+        until("answered") { allowed.isNotEmpty() }
+        assertEquals(listOf(true), allowed)
+        idle(5_000)
+        assertFalse(mic(s))
+    }
+
+    /** The same, but what was understood so far is a stop. */
+    @Test fun aStopWithoutAnEndIsAStop() {
+        asking()
+        recognizer().triggerOnPartialResults(words("stop")); idle()
+        tapAllow(); giveTheWorkerTime(); idle(3_100)
+        until("answered") { allowed.isNotEmpty() }
+        assertEquals(listOf(false), allowed)
+        assertEquals(1, Core.cancelled.size)
+    }
+
+    @Test fun withStayOpenOffTheMicrophoneDoesNotOpenAgainAfterTheAnswer() {
+        settings { it.copy(keepListening = false) }
+        val s = asking()
+        recognizer().triggerOnError(android.speech.SpeechRecognizer.ERROR_NO_MATCH); idle()
+        assertFalse(mic(s))
+        UiBus.act(UiAction.Answer((UiBus.current as UiState.Approval).id, false)); idle()
+        until("the task ends") { !TaskRunner.running }
+        repeat(20) { idle(100); assertFalse("after ${it * 100} ms", mic(s)) }
     }
 
     @Test fun aTapStillAnswers() {
@@ -177,6 +354,31 @@ class VoiceAnswerTest : AppTest() {
         say("wait, stop")
         assertEquals(1, Core.cancelled.size)
         assertEquals(listOf("first"), started)
+    }
+
+    /** The recording was for a "stop" only; its words come when the task has ended, before the session was told. */
+    @Test fun wordsSaidDuringATaskNeverStartOne() {
+        for (word in listOf("open the calculator", "stop")) {
+            val s = session(); working(s, "first")
+            until("it listens") { idle(100); mic(s) }
+            val hearing = recognizer()
+            hearing.triggerOnPartialResults(words(word)); idle()
+            release.countDown()
+            val end = System.nanoTime() + 10_000_000_000
+            while (TaskRunner.running && System.nanoTime() < end) Thread.sleep(5) // The main thread stands still.
+            hearing.triggerOnResults(words(word)); idle(); giveTheWorkerTime()
+            assertEquals(word, listOf("first"), started)
+            assertTrue(AssistantService.isOpen)
+            s.onDestroy(); idle()
+            started.clear(); release = java.util.concurrent.CountDownLatch(1)
+        }
+    }
+
+    @Test fun aBareYesIsNoRequest() {
+        val s = session(); send(s, AssistantService.ACTION_OPEN)
+        say("yes")
+        assertTrue(started.isEmpty())
+        until("it listens on") { idle(100); mic(s) }
     }
 
     @Test fun withStayOpenOffTheMicrophoneStaysClosedDuringATask() {
@@ -202,6 +404,16 @@ class VoiceAnswerTest : AppTest() {
         offered("try_again", "Want me to try again?"); say("yes")
         until("it runs again") { started.size == 2 }
         assertEquals(listOf("first", "first"), started)
+    }
+
+    @Test fun aHesitationLeavesTheOfferOpen() {
+        val s = offered("try_again", "Want me to try again?")
+        val offer = TaskRunner.offer
+        s.heardForTest("um"); idle()
+        assertEquals(offer, TaskRunner.offer)
+        assertFalse(TaskRunner.running)
+        idle(300)
+        assertTrue("it listens for the answer", mic(s))
     }
 
     @Test fun noThanksKeepsTheSessionOpen() {
@@ -230,6 +442,81 @@ class VoiceAnswerTest : AppTest() {
         assertEquals(listOf("first"), started)
     }
 
+    /** The answer "stop" to "Which Anna?" ends it; it is not told to the planner. */
+    @Test fun aStopIsNeverTheAnswerToAnOffer() {
+        for (kind in listOf("tell", "try_again", "did_it_work")) {
+            val s = offered(kind, ""); say("stop")
+            until("it listens") { idle(100); mic(s) }
+            assertEquals(kind, listOf("first"), started)
+            assertEquals(null, TaskRunner.offer)
+            assertTrue(AssistantService.isOpen)
+            s.onDestroy(); idle(); started.clear()
+        }
+    }
+
+    @Test fun closingWithdrawsTheOffer() {
+        val s = session(); offline(); type(s, "old task"); idle(500)
+        assertTrue(TaskRunner.offer != null)
+        send(s, AssistantService.ACTION_CLOSE); s.onDestroy(); idle()
+        assertEquals(null, TaskRunner.offer)
+        online()
+        val next = session(); send(next, AssistantService.ACTION_OPEN)
+        say("yes"); giveTheWorkerTime()
+        assertTrue("$started", started.isEmpty())
+    }
+
+    /** "Let me interrupt" is off: the microphone opens when the offer has been spoken. */
+    @Test fun anOfflineOfferIsHeardAlsoWithoutInterrupting() {
+        settings { it.copy(bargeIn = false) }
+        val s = session(); offline(); type(s, "first")
+        setField(Speaker, "speaking", "Want me to try again?"); idle(1_000)
+        assertFalse(mic(s))
+        Speaker.stop(); idle(400)
+        assertTrue(mic(s))
+        online(); say("yes")
+        until("it runs") { started.size == 1 }
+    }
+
+    @Test fun withoutTheMicrophoneAProblemStaysAndNothingIsAsked() {
+        org.robolectric.Shadows.shadowOf(app).denyPermissions(android.Manifest.permission.RECORD_AUDIO)
+        script = {
+            JSONObject().put("ok", true).put("offer", JSONObject().put("kind", "try_again").put("question", "Want me to try again?"))
+                .put("outcome", JSONObject().put("end", "model_error").put("ok", false).put("summary", "model call failed: HTTP 503"))
+        }
+        val s = session(); type(s, "typed")
+        until("it failed") { !TaskRunner.running && UiBus.current is UiState.Error }
+        val before = UiBus.current
+        idle(2_000)
+        assertEquals(before, UiBus.current)
+        assertEquals(null, TaskRunner.offer)
+        val opened = generateSequence { org.robolectric.Shadows.shadowOf(app).nextStartedActivity }.toList()
+        assertTrue("$opened", opened.none { it.component?.className?.endsWith("TalkActivity") == true })
+    }
+
+    /** The session closes while the recording thread is still opening its source. */
+    @Test fun closingEndsARecordingThatIsJustStarting() {
+        settings { it.copy(voiceIn = "server", speechUrl = "http://127.0.0.1:1/v1") }
+        val quiet = java.io.File(app.filesDir, "quiet.wav").apply { writeBytes(dev.parachute.android.voice.Capture.wav(ByteArray(32_000))) }
+        val s = session(); AssistantService.testAudio = quiet
+        working(s, "first")
+        until("it records") { idle(20); recorder() != null }
+        val worker = recorder()!!
+        assertTrue("ours from the start", field<Any?>(voice(s), "capture") != null)
+        AssistantService.close(); s.onDestroy()
+        // No time passes on the main thread: only the cancel can end it.
+        worker.join(3_000)
+        assertFalse(worker.isAlive)
+    }
+    private fun recorder() = Thread.getAllStackTraces().keys.firstOrNull { it.name == "parachute-listen" && it.isAlive }
+
+    @Test fun aRecordingCancelledBeforeItBeganOpensNothing() {
+        var opened = false
+        val c = dev.parachute.android.voice.Capture({ opened = true; throw IllegalStateException() })
+        c.finish()
+        assertEquals(null, c.record())
+        assertFalse(opened)
+    }
+
     @Test fun anotherRequestAfterAnOfferIsARequest() {
         offered("try_again", "Want me to try again?"); say("open the calculator")
         until("it runs") { started.size == 2 }
@@ -253,6 +540,30 @@ class VoiceAnswerTest : AppTest() {
         c.newIntent(from("com.google.android.googlequicksearchbox")); assertTrue(talks(c.get()))
         c.newIntent(from("com.android.launcher3")); assertFalse(talks(c.get()))
         c.destroy()
+    }
+
+    /** The app was just started, and the phone connects the accessibility service a moment later. */
+    @Test fun openedByGooglesAssistantBeforeAccessibilityIsConnected() {
+        SettingsStore(app).welcomed = true
+        accessibility(null)
+        val secure = android.provider.Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+        fun talks(): Boolean {
+            val i = android.content.Intent(app, MainActivity::class.java).putExtra(android.content.Intent.EXTRA_REFERRER_NAME, "android-app://com.google.android.googlequicksearchbox")
+            val c = org.robolectric.Robolectric.buildActivity(MainActivity::class.java, i).create()
+            return generateSequence { org.robolectric.Shadows.shadowOf(c.get()).nextStartedActivity }.any { it.component?.className?.endsWith("TalkActivity") == true }.also { c.destroy() }
+        }
+        assertFalse("switched off: the app shows what is missing", talks())
+        android.provider.Settings.Secure.putString(app.contentResolver, secure, android.content.ComponentName(app, access.javaClass).flattenToString())
+        assertTrue(talks())
+        accessibility(access)
+    }
+
+    @Test fun runAgainRunsAllOfTheRequest() {
+        val s = session(); working(s, "open the clock\nshow the alarms"); finishTask()
+        until("it is kept") { History.last(app, 1).isNotEmpty() }
+        val run = History.last(app, 1).single()
+        assertEquals("open the clock", run.getString("task"))
+        assertEquals("open the clock\nshow the alarms", run.getString("request"))
     }
 
     @Test fun thatsAllAndStopCloseTheSession() {

@@ -112,7 +112,7 @@ class MainActivity : Activity(), TaskRunner.Listener {
      * opens no more than the talk entry, which any app may start anyway.)
      */
     private fun talkIfCalled() {
-        if (referrer?.host == GOOGLE_APP && dev.parachute.android.assist.Entry.ready(this)) startActivity(dev.parachute.android.assist.Entry.intent(this, "google"))
+        if (referrer?.host == GOOGLE_APP && dev.parachute.android.assist.Entry.setUp(this)) startActivity(dev.parachute.android.assist.Entry.intent(this, "google"))
     }
 
     override fun onNewIntent(intent: Intent?) {
@@ -418,7 +418,7 @@ class MainActivity : Activity(), TaskRunner.Listener {
     private fun showRecent() {
         recent.removeAllViews()
         // One row per request (its newest run), so asking the same thing three times does not fill the list with one line.
-        val runs = History.last(this, 30).distinctBy { it.optString("task").trim().lowercase().replace(Regex("\\s+"), " ") }.take(3)
+        val runs = History.last(this, 30).distinctBy { request(it).trim().lowercase().replace(Regex("\\s+"), " ") }.take(3)
         Kit.section(recent, if (runs.isEmpty()) "Try saying" else "Recent")
         recent.addView(Kit.group(this) {
             if (runs.isEmpty()) for (idea in listOf("Set a timer for 5 minutes", "Turn on dark theme", "What is my battery level?")) {
@@ -429,18 +429,22 @@ class MainActivity : Activity(), TaskRunner.Listener {
         })
     }
 
+    /** All of the request, as it ran; the row's title is only its first line. (Older entries have no more than that.) */
+    private fun request(run: JSONObject) = run.optString("request").ifBlank { run.optString("task") }
+
     /** One request. Closed: a line each for the request and its result. Open: both in full, "Run again", and for the last run its steps. */
     private fun recentRow(run: JSONObject, newest: Boolean): View {
         val ok = run.optBoolean("ok")
         val stopped = run.optBoolean("stopped")
-        val request = run.optString("task")
+        val title = run.optString("task")
+        val request = request(run)
         val icon = if (ok) R.drawable.ic_l_ok else if (stopped) R.drawable.ic_l_minus else R.drawable.ic_l_alert
         val ago = Kit.ago(run.optLong("at"))?.replaceFirstChar { it.uppercase() }
-        val brief = Kit.humanResult(ok, stopped, run.optString("summary"), request, run.optString("text")).let { if (it.startsWith("Not done · you said no")) "Not done · you said no" else if (it.startsWith("Not done · no answer")) "Not done · no answer" else it }
+        val brief = Kit.humanResult(ok, stopped, run.optString("summary"), title, run.optString("text")).let { if (it.startsWith("Not done · you said no")) "Not done · you said no" else if (it.startsWith("Not done · no answer")) "Not done · no answer" else it }
         // The whole sentence, also of a problem, whose short form is only its headline.
-        val whole = run.optString("text").trim().takeIf { !stopped && Problems.isLine(it) } ?: Kit.humanResult(ok, stopped, run.optString("summary"), request, run.optString("text"))
+        val whole = run.optString("text").trim().takeIf { !stopped && Problems.isLine(it) } ?: Kit.humanResult(ok, stopped, run.optString("summary"), title, run.optString("text"))
         val more = actions(request, if (newest) TaskRunner.steps() else emptyList())
-        val again = Kit.iconButton(this, R.drawable.ic_l_replay, "Run again: $request", R.color.on_surface_variant) { AssistantService.task(this, request) }
+        val again = Kit.iconButton(this, R.drawable.ic_l_replay, "Run again: $title", R.color.on_surface_variant) { AssistantService.task(this, request) }
         val both = Kit.column(this)
         lateinit var line: LinearLayout
         fun show(open: Boolean) {
@@ -455,7 +459,7 @@ class MainActivity : Activity(), TaskRunner.Listener {
             }
             line.stateDescription = if (open) "Open" else "Closed"
         }
-        line = Kit.line(this, icon, request.replaceFirstChar { it.uppercase() }, brief, again, iconTint = if (ok) R.color.ok else if (stopped) R.color.on_surface_variant else R.color.warn) {
+        line = Kit.line(this, icon, title.replaceFirstChar { it.uppercase() }, brief, again, iconTint = if (ok) R.color.ok else if (stopped) R.color.on_surface_variant else R.color.warn) {
             val open = more.visibility != View.VISIBLE
             Kit.morph(Kit.scroller(recent) ?: recent)
             openRun = if (open) run.optLong("at") else 0L

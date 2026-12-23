@@ -82,15 +82,15 @@ class FileSource(file: File) : PcmSource {
 /** One utterance: WAV bytes, and when its speech ended and when the end was decided (uptime milliseconds). */
 class Utterance(val wav: ByteArray, val lastVoiceAt: Long, val endpointAt: Long)
 
-/** Records one utterance and finds its end by loudness. Blocking; run it on a worker thread. */
-class Capture(private val source: PcmSource, private val endSilenceMs: Int = END_SILENCE_MS) {
+/** Records one utterance from the source that [open] opens, and finds its end by loudness. Blocking; run it on a worker thread. */
+class Capture(private val open: () -> PcmSource, private val endSilenceMs: Int = END_SILENCE_MS) {
     @Volatile private var active = true
 
-    /** Ends the recording now; what was heard so far is the utterance. */
+    /** Ends the recording now; what was heard so far is the utterance. Before [record], nothing is ever opened. */
     fun finish() { active = false }
 
     /** Null when nobody spoke. [onLevel] gets 0..1 per frame for a level meter; [onSpeech] fires once. */
-    fun record(onSpeech: () -> Unit = {}, onLevel: (Float) -> Unit = {}): Utterance? = source.use { src ->
+    fun record(onSpeech: () -> Unit = {}, onLevel: (Float) -> Unit = {}): Utterance? = if (!active) null else open().use { src ->
         val frame = ShortArray(FRAME_SAMPLES)
         val pcm = ByteArrayOutputStream()
         // The frames just before speech was detected: without them the first word loses its start.

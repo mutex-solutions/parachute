@@ -25,6 +25,19 @@ object Entry {
         PhoneUseAccessibilityService.instance != null && SettingsStore(context).load().ready &&
             context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
 
+    /**
+     * Like [ready], but the phone may still be connecting the accessibility service, as it does when the app has just
+     * been started. [TalkActivity] waits for that.
+     */
+    fun setUp(context: Context): Boolean =
+        (PhoneUseAccessibilityService.instance != null || switchedOn(context)) && SettingsStore(context).load().ready &&
+            context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+
+    /** True when the accessibility switch is on in the phone's settings, connected or not. */
+    fun switchedOn(context: Context): Boolean =
+        Settings.Secure.getString(context.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES).orEmpty().split(':')
+            .any { ComponentName.unflattenFromString(it)?.packageName == context.packageName }
+
     fun intent(context: Context, source: String): Intent =
         Intent(context, TalkActivity::class.java).putExtra(EXTRA_SOURCE, source)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
@@ -52,7 +65,7 @@ class TalkActivity : Activity() {
                 finish()
             }
             // The app was just started again and the phone has not connected the service yet: a moment, not a missing permission.
-            PhoneUseAccessibilityService.instance == null && switchedOn() && SystemClock.uptimeMillis() < until ->
+            PhoneUseAccessibilityService.instance == null && Entry.switchedOn(this) && SystemClock.uptimeMillis() < until ->
                 Handler(Looper.getMainLooper()).postDelayed({ begin(source, until) }, 50)
             // Set up, but the phone turned accessibility off again (an update, a crash): say so over the app in front.
             PhoneUseAccessibilityService.instance == null -> { PermissionActivity.show(this, PermissionActivity.ACCESSIBILITY); finish() }
@@ -69,11 +82,6 @@ class TalkActivity : Activity() {
         val connected = PhoneUseAccessibilityService.instance != null // Else [begin] is still waiting for it.
         if (connected && checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) go("again")
     }
-
-    /** True when the accessibility switch is on in the phone's settings, connected or not. */
-    private fun switchedOn(): Boolean =
-        Settings.Secure.getString(contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES).orEmpty().split(':')
-            .any { ComponentName.unflattenFromString(it)?.packageName == packageName }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
