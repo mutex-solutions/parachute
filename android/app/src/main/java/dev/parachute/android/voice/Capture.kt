@@ -81,14 +81,21 @@ class FileSource(file: File) : PcmSource {
 
 /**
  * Tells words said to this phone from words in the next room, by the raw level of 20 ms frames: -38 dBFS for 120 ms,
- * as on the desktop (parachute-voice, pcm.rs). A recognizer's own numbers cannot: Google's on-device one evens the
- * volume out and reports its loudest level, and a high confidence, also for a "yes" 50 dB down.
+ * as on the desktop (parachute-voice, pcm.rs). A recognizer's own numbers cannot: Google's evens the volume out
+ * and reports its loudest level, and a high confidence, also for a "yes" 50 dB down.
  */
 class Loudness {
     @Volatile private var frames = 0
     val loud: Boolean get() = frames >= ANSWER_FRAMES
 
-    fun add(rms: Double) { if (rms >= ANSWER_RMS) frames++ }
+    /** The loudest frame so far, in dBFS, for the log. */
+    @Volatile var peak = -120
+        private set
+
+    fun add(rms: Double) {
+        if (rms >= ANSWER_RMS) frames++
+        if (rms > 0) peak = maxOf(peak, (20 * kotlin.math.log10(rms / 32768)).toInt())
+    }
 
     companion object {
         private const val ANSWER_RMS = 412.0

@@ -99,6 +99,32 @@ class VoiceAnswerTest : AppTest() {
         assertEquals(listOf(false), allowed)
     }
 
+    /** On the test phone the on-device engine has no model (error 13) and the default service takes over: same rule. */
+    @Test fun aFaintYesToTheDefaultServiceIsNoYes() {
+        roomLevel = 80
+        val s = asking()
+        recognizer().triggerOnError(13); idle()
+        say("yes")
+        until("it asks again") { idle(20); mic(s) }
+        assertTrue("$allowed", allowed.isEmpty())
+    }
+
+    @Test fun aClearYesToTheDefaultServiceAllowsTheStep() {
+        asking()
+        recognizer().triggerOnError(13); idle()
+        say("yes")
+        until("answered") { allowed.isNotEmpty() }
+        assertEquals(listOf(true), allowed)
+    }
+
+    /** Nobody can tell how loud the yes was: it does not count. */
+    @Test fun aYesThatCannotBeMeasuredIsNoYes() {
+        dev.parachute.android.voice.VoiceInput.openMic = { throw IllegalStateException("another app has the microphone") }
+        val s = asking(); say("yes")
+        until("it asks again") { idle(20); mic(s) }
+        assertTrue("$allowed", allowed.isEmpty())
+    }
+
     @Test fun aFaintNoIsStillANo() {
         roomLevel = 80
         asking(); say("no")

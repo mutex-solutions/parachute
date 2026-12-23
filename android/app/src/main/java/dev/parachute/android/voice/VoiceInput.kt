@@ -18,6 +18,8 @@ import dev.parachute.android.Diag
 import dev.parachute.android.VoiceTiming
 import java.io.File
 import java.util.Locale
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
 /**
@@ -53,9 +55,7 @@ class VoiceInput(
     }
     private var feed: Feed? = null
 
-    /** This phone cannot give the recognizer our recording: it opens the microphone itself from then on. */
-    @Volatile private var ownMicFailed = false
-    private var session = 0
+   private var session = 0
     var listening = false
         private set
 
@@ -158,9 +158,10 @@ class VoiceInput(
     // ---- Android SpeechRecognizer ------------------------------------------------------------------------------
 
     /**
-     * [answer]: a yes may allow something, so its loudness is measured. The recognizer's own numbers do not tell (see
-     * [Loudness]): the on-device one gets our recording instead of opening the microphone. Where that is not possible
-     * (before Android 13, or the default service) its level is all there is.
+     * [answer]: a yes may allow something, so this measures its loudness itself: no recognizer's own numbers tell (see
+     * [Loudness]). Our microphone runs beside the recognizer's, which Android allows an assistant. Feeding it ours
+     * instead does not work: Google's service then sends a final without text. When ours hears nothing, the yes is
+     * "faint" and the step needs a tap.
      */
     private fun system(id: Int, onDevice: Boolean, testAudio: File?, answer: Boolean) {
         if (!onDevice && !SpeechRecognizer.isRecognitionAvailable(context)) {
@@ -190,10 +191,17 @@ class VoiceInput(
         // startListening hands the intent over later, on the main looper: the pipe stays open until the session ends.
         var pipe: ParcelFileDescriptor? = null
         var feed: Feed? = null
-        if ((testAudio != null || answer && onDevice && !ownMicFailed) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        if (answer && testAudio == null) {
             feed = Feed()
             this.feed = feed
-            pipe = play(feed) { if (testAudio != null) FileSource(testAudio) else openMic() }
+            play(feed, null) { openMic() }
+        }
+        if (testAudio != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            feed = Feed()
+            this.feed = feed
+            val (read, write) = ParcelFileDescriptor.createPipe()
+            pipe = read
+            play(feed, write) { FileSource(testAudio) }
             testPipe = pipe
             intent.putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE, pipe)
                 .putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_CHANNEL_COUNT, 1)
@@ -205,9 +213,6 @@ class VoiceInput(
             private var lastVoiceAt = 0L
             private var endpointAt = 0L
 
-            /** The loudest moment the recognizer reported; none yet is as good as silence. */
-            private var peakDb = Float.NEGATIVE_INFINITY
-
             /** Of this turn and of this engine: the on-device one may have been replaced by the default service. */
             private fun current(block: () -> Unit) { if (id == session && recognizer === r) block() }
             private fun texts(b: Bundle?) = b?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
@@ -217,18 +222,17 @@ class VoiceInput(
                 val end = if (endpointAt > 0) endpointAt else now
                 val doubt = when {
                     !final -> "partial"
-                    if (feed != null) !feed.loudness.loud else peakDb < ANSWER_RMS_DB -> "faint"
+                    feed?.loudness?.loud != true -> "faint"
                     confidence > 0f && confidence < ANSWER_CONFIDENCE -> "unsure"
                     else -> ""
                 }
-                Diag.log(TAG, "heard: final=$final level=${feed?.loudness?.loud ?: peakDb} confidence=$confidence ${doubt.ifEmpty { "clear" }}")
+                Diag.log(TAG, "heard: final=$final loudest=${feed?.loudness?.peak} confidence=$confidence ${doubt.ifEmpty { "clear" }}")
                 deliver(id, text, VoiceTiming(engine, if (lastVoiceAt > 0) minOf(lastVoiceAt, end) else end, end, now, doubt))
             }
 
             override fun onReadyForSpeech(params: Bundle?) { Log.d(TAG, "ready") }
             override fun onBeginningOfSpeech() = current { Log.d(TAG, "speech began"); speech = true; lastVoiceAt = SystemClock.uptimeMillis() }
             override fun onRmsChanged(rmsdB: Float) = current {
-                peakDb = maxOf(peakDb, rmsdB)
                 if (rmsdB >= VOICE_RMS_DB && endpointAt == 0L) lastVoiceAt = SystemClock.uptimeMillis()
                 // Recognizers report about -2 dB (quiet) to 10 dB (loud).
                 onLevel(((rmsdB + 2f) / 12f).coerceIn(0f, 1f))
@@ -285,29 +289,37 @@ class VoiceInput(
         }
     }
 
-    /** A pipe that carries [source] into the recognizer at the speed of speech, until [feed] is off. */
-    private fun play(feed: Feed, source: () -> PcmSource): ParcelFileDescriptor {
-        val (read, write) = ParcelFileDescriptor.createPipe()
-        thread(name = "parachute-feed") {
+    /**
+     * Measures [source] until [feed] is off, and carries it into the recognizer through [pipe]. A second thread
+     * writes: a recognizer that does not read the pipe must not hold up the measuring.
+     */
+    private fun play(feed: Feed, pipe: ParcelFileDescriptor?, source: () -> PcmSource) {
+        val frames = ArrayBlockingQueue<ByteArray>(FEED_FRAMES)
+        thread(name = "parachute-mic") {
             runCatching {
-                ParcelFileDescriptor.AutoCloseOutputStream(write).use { out ->
-                    val opened = runCatching(source).getOrElse { ownMicFailed = true; throw it }
-                    opened.use { src ->
-                        val frame = ShortArray(Capture.FRAME_SAMPLES)
-                        val bytes = ByteArray(frame.size * 2)
-                        val end = SystemClock.uptimeMillis() + 30_000
-                        while (feed.on && SystemClock.uptimeMillis() < end) {
-                            val n = src.read(frame)
-                            if (n <= 0) break
-                            feed.loudness.add(Loudness.rms(frame, n))
-                            java.nio.ByteBuffer.wrap(bytes).order(java.nio.ByteOrder.LITTLE_ENDIAN).asShortBuffer().put(frame, 0, n)
-                            out.write(bytes, 0, n * 2)
-                        }
+                source().use { src ->
+                    val frame = ShortArray(Capture.FRAME_SAMPLES)
+                    val end = SystemClock.uptimeMillis() + 30_000
+                    while (feed.on && SystemClock.uptimeMillis() < end) {
+                        val n = src.read(frame)
+                        if (n <= 0) break
+                        feed.loudness.add(Loudness.rms(frame, n))
+                        if (pipe == null) continue
+                        val bytes = ByteArray(n * 2)
+                        java.nio.ByteBuffer.wrap(bytes).order(java.nio.ByteOrder.LITTLE_ENDIAN).asShortBuffer().put(frame, 0, n)
+                        frames.offer(bytes)
                     }
+                }
+            }.onFailure { Log.w(TAG, "no microphone to measure: ${it.javaClass.simpleName}") }
+            feed.on = false
+        }
+        if (pipe != null) thread(name = "parachute-feed") {
+            runCatching {
+                ParcelFileDescriptor.AutoCloseOutputStream(pipe).use { out ->
+                    while (feed.on || frames.isNotEmpty()) frames.poll(100, TimeUnit.MILLISECONDS)?.let(out::write)
                 }
             }
         }
-        return read
     }
 
     private fun message(error: Int): String = when (error) {
@@ -326,11 +338,10 @@ class VoiceInput(
 
         private const val TAG = "ParachuteVoice"
         private const val FINAL_WAIT_MS = 1_500L
+        /** Ten seconds of 20 ms frames. */
+        private const val FEED_FRAMES = 500
         private const val ANSWER_FINAL_WAIT_MS = 4_000L
         private const val VOICE_RMS_DB = 2f
-
-        /** Quieter than this at its loudest, a "yes" was not said to this phone (about -2 is silence, 10 is loud). */
-        private const val ANSWER_RMS_DB = 2f
 
         /** Below this the recognizer itself was guessing. */
         private const val ANSWER_CONFIDENCE = 0.5f
