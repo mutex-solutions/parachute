@@ -3,14 +3,18 @@
 Parachute drives real apps on your machine. Please report security problems in private, not in a public issue:
 open [Report a vulnerability](https://github.com/mutex-solutions/parachute/security/advisories/new) on GitHub
 (or the repository's **Security** tab, then **Report a vulnerability**). Only the maintainers see the report.
+No GitHub account? Write to [security@mutex.solutions](mailto:security@mutex.solutions).
 
 Please say which version (`parachute --version`, or the Android app's version), which platform, and the steps to
 repeat it. Leave out keys and private text.
 
 ## What to expect
 
-We aim to answer within 7 days, and we keep you up to date in the report until the problem is fixed or we have
-explained why we do not see it as a security bug. Please give us time to release a fix before you publish details.
+1. We confirm that we got your report within 3 business days.
+2. We send a first assessment within 10 business days.
+3. We fix the problem and agree with you on when to publish the details.
+
+Please give us a reasonable time to release a fix before you publish.
 
 ## Supported versions
 
