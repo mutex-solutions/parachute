@@ -24,11 +24,14 @@ fn driver() {
             return;
         }
     };
-    if let Some(ms) = var("FAKE_STOP_AFTER_MS") {
+    // The user presses stop when this file appears.
+    if let Some(file) = var("FAKE_STOP_FILE") {
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         b.set_cancel(Some(stop.clone()));
         std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(ms.parse().unwrap()));
+            while !std::path::Path::new(&file).exists() {
+                std::thread::sleep(Duration::from_millis(1));
+            }
             stop.store(true, std::sync::atomic::Ordering::SeqCst);
         });
     }
@@ -201,7 +204,17 @@ fn a_failed_chord_releases_what_it_pressed() {
 #[test]
 fn stop_ends_typing_on_the_way() {
     let mut d = desktop!("stop");
-    d.env("FAKE_STOP_AFTER_MS", "300");
+    d.env("FAKE_STOP_FILE", "stop");
+    let stop = d.dir.join("stop");
+    d.world().on_call = Some(Box::new(move |w, _, _| {
+        if w.presses().len() < 5 {
+            return Act::Normal;
+        }
+        if !stop.exists() {
+            std::fs::write(&stop, "").unwrap();
+        }
+        Act::Late(5) // the other 995 keys would take five seconds
+    }));
     let r = d.step(typed(&"a".repeat(1000)));
     assert_eq!(r.reason(), "indeterminate", "{}", r.json);
     let sent = d.world().presses().len();
@@ -390,17 +403,17 @@ fn a_slow_step_does_not_use_up_the_next_wait() {
     let d = desktop!("slow-step");
     let mut clicked: Option<std::time::Instant> = None;
     d.world().on_call = Some(Box::new(move |w, p, m| {
-        if clicked.is_some_and(|c| c.elapsed() > Duration::from_millis(1100)) {
+        if clicked.is_some_and(|c| c.elapsed() > Duration::from_millis(2000)) {
             w.tree.get_mut("/go").unwrap().name = "Ready".into();
         }
         if p == "/go" && m == "DoAction" {
             clicked = Some(std::time::Instant::now());
-            return Act::Late(800);
+            return Act::Late(1500);
         }
         Act::Normal
     }));
     let ready = json!({"exists": {"name": "Ready"}});
-    let wait = json!({"wait_until": {"test": ready, "timeout_ms": 700}});
+    let wait = json!({"wait_until": {"test": ready, "timeout_ms": 1800}});
     let r = d.run(vec![act("Go", "click"), wait], ready.clone());
     assert!(r.ok(), "{}", r.json);
 }

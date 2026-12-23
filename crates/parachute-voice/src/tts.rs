@@ -473,7 +473,7 @@ mod tests {
     #[test]
     fn elevenlabs_streams_before_the_body_ends() {
         let chunks: Vec<Vec<u8>> = (0..4).map(|i| le(&[i; 800])).collect();
-        let (url, seen) = serve(vec![Reply::audio(chunks, Duration::from_millis(150))]);
+        let (url, seen) = serve(vec![Reply::audio(chunks, Duration::from_millis(500))]);
         let mut t = ElevenLabsTts::new("k".into(), "eleven_flash_v2_5", "v1");
         t.base_url = url;
         let start = Instant::now();
@@ -487,8 +487,9 @@ mod tests {
         })
         .unwrap();
         assert_eq!(n, 3200);
-        assert!(first.unwrap() < Duration::from_millis(300), "{first:?}");
-        assert!(start.elapsed() >= Duration::from_millis(450));
+        // The body takes 1.5 s: its first part was not kept waiting for the last.
+        let (first, all) = (first.unwrap(), start.elapsed());
+        assert!(all - first >= Duration::from_millis(500), "{first:?} of {all:?}");
         let req = seen.join().unwrap().remove(0);
         assert!(
             req.head

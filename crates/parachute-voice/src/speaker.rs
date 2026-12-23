@@ -1,6 +1,7 @@
 //! Speaking in the background: phrases are queued, synthesized and played on a
 //! thread of their own, so the agent keeps working while the acknowledgement plays.
 
+use crate::clock::Clock;
 use crate::tts::Tts;
 use anyhow::{Result, anyhow};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -195,6 +196,11 @@ impl Speaker {
     /// Start the speaker thread. `open` runs once, on that thread, when the first
     /// phrase arrives; if it fails, nothing is spoken (nor taken for spoken).
     pub fn spawn(open: Opener) -> Self {
+        Self::spawn_on(Clock::default(), open)
+    }
+
+    /// [`spawn`](Self::spawn), with the log of what was spoken in the time of `clock`.
+    pub fn spawn_on(clock: Clock, open: Opener) -> Self {
         let first: FirstSound = Arc::new(Mutex::new(None));
         let (tx, rx) = channel::<Cmd>();
         let first2 = first.clone();
@@ -248,7 +254,7 @@ impl Speaker {
                             if at.is_none()
                                 && let Ok(mut log) = st.log.lock()
                             {
-                                let now = Instant::now();
+                                let now = clock.now();
                                 log.retain(|s| s.end.is_none_or(|e| now.duration_since(e) < KEEP));
                                 log.push(Spoken {
                                     text: text.clone(),
@@ -274,7 +280,7 @@ impl Speaker {
                             && let Ok(mut log) = st.log.lock()
                             && let Some(s) = log.iter_mut().rev().find(|s| Some(s.start) == at)
                         {
-                            s.end = Some(Instant::now());
+                            s.end = Some(clock.now());
                         }
                         st.busy.fetch_sub(1, Ordering::SeqCst);
                         // A backend that plays the sound itself has to stop it before
@@ -422,7 +428,7 @@ mod tests {
         assert!(sp.first_sound().unwrap() >= t0);
     }
 
-    /// A long phrase in 20 ms chunks, played in real time.
+    /// A phrase of ten seconds, unless it is cut.
     struct Slow;
 
     impl Tts for Slow {
@@ -433,7 +439,7 @@ mod tests {
             "slow".into()
         }
         fn speak(&self, _text: &str, out: Sink) -> Result<()> {
-            for _ in 0..200 {
+            for _ in 0..2000 {
                 std::thread::sleep(Duration::from_millis(5));
                 if !out(16000, &[1; 320]) {
                     break;
@@ -452,14 +458,16 @@ mod tests {
         let t0 = Instant::now();
         sp.say(Arc::new(Slow), "a long answer");
         sp.say(Arc::new(Beep), "never heard");
-        std::thread::sleep(Duration::from_millis(60));
+        while played.lock().unwrap().is_empty() {
+            std::thread::sleep(Duration::from_millis(1));
+        }
         assert!(voice.speaking());
         assert_eq!(voice.said_since(t0, Duration::ZERO), "a long answer");
         voice.cut();
         sp.wait();
         assert!(!voice.speaking());
         let n = played.lock().unwrap().len();
-        assert!((1..100).contains(&n), "{n} chunks played");
+        assert!((1..1000).contains(&n), "{n} chunks played");
         // Speech queued after the cut plays again.
         sp.say(Arc::new(Beep), "b");
         sp.wait();

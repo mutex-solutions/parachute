@@ -10,6 +10,7 @@
 //! Then: the `heard_speech` gate, the early transcript when it is still valid,
 //! else one transcription of the whole recording, then noise-tag cleaning.
 
+use crate::clock::Clock;
 use crate::early::{EarlyMode, EarlyStats, EarlyTranscriber};
 use crate::echo;
 use crate::pcm::{RATE, rms_dbfs};
@@ -23,7 +24,7 @@ use anyhow::{Context, Result};
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, channel, sync_channel};
 use std::time::{Duration, Instant};
 
 /// The room and the device carry a phrase a little after its last sample was queued.
@@ -84,6 +85,8 @@ pub struct HearOptions {
     /// In a session: hear one request only. What is said while Parachute works on it
     /// is neither kept nor transcribed; an answer to a question is.
     pub once: bool,
+    /// The time everything here goes by.
+    pub clock: Clock,
 }
 
 impl Default for HearOptions {
@@ -99,6 +102,7 @@ impl Default for HearOptions {
             barge_in: true,
             level: None,
             once: false,
+            clock: Clock::default(),
         }
     }
 }
@@ -320,19 +324,19 @@ pub(crate) fn record(
     let mut barge_job: Option<(u64, Job<String>)> = None;
     let mut last_barge_check: Option<Instant> = None;
     let mut barged = false;
-    let mut last_data = Instant::now();
+    let mut last_data = opts.clock.now();
     let mut released: Option<Instant> = None;
     let ended = loop {
         if (steer.quit)() {
             return None;
         }
         if released.is_none() && stop.load(Ordering::SeqCst) {
-            released = Some(Instant::now());
+            released = Some(opts.clock.now());
         }
         // Released in the middle of a word: the end of it is still on its way.
         let speaking_now = started && ep.is_active() && ep.silent_ms() < RELEASE_QUIET_MS;
         if let Some(at) = released
-            && (!speaking_now || at.elapsed() >= RELEASE_TAIL)
+            && (!speaking_now || opts.clock.now().duration_since(at) >= RELEASE_TAIL)
         {
             break Ended::Stopped;
         }
@@ -347,7 +351,7 @@ pub(crate) fn record(
             Ok(c) => c,
             Err(RecvTimeoutError::Timeout) => {
                 // A microphone sends silence as well; no samples at all means it is gone.
-                let idle = last_data.elapsed();
+                let idle = opts.clock.now().duration_since(last_data);
                 if too_late(waited, idle) {
                     break Ended::NoSpeech;
                 }
@@ -359,7 +363,7 @@ pub(crate) fn record(
             }
             Err(RecvTimeoutError::Disconnected) => break Ended::SourceClosed,
         };
-        let now = Instant::now();
+        let now = opts.clock.now();
         last_data = now;
         time.push(chunk.len(), now);
         if request {
@@ -521,7 +525,7 @@ pub(crate) fn record(
         closed: closed.unwrap_or((Sense::Unknown, ep.silent_ms())),
         barged,
         generation: opts.voice.as_ref().map_or(0, Voice::generation),
-        end: Instant::now(),
+        end: opts.clock.now(),
         open: ep.is_active(),
     })
 }
@@ -597,7 +601,7 @@ impl Recording {
                 && !self.barged;
             (text, echo_only) = self.words(stt, opts, &phrases, &clear, over_own_voice)?;
         }
-        let text_at = Instant::now();
+        let text_at = opts.clock.now();
         let ms = |d: Duration| d.as_millis() as u64;
         Ok(Heard {
             text,
@@ -703,6 +707,60 @@ pub fn pace(samples: Vec<i16>, realtime: bool) -> Receiver<Vec<i16>> {
     rx
 }
 
+/// A source that moves a manual [`Clock`] by the audio it sends, in step with the
+/// listener: a chunk is handed over once the one before it has been judged, so a busy
+/// computer makes a test slower and changes nothing it hears. Drop the receiver when
+/// nobody listens any more: a send waits for as long as somebody might.
+pub struct Paced {
+    tx: SyncSender<Vec<i16>>,
+    clock: Clock,
+}
+
+impl Paced {
+    pub fn new(clock: &Clock) -> (Self, Receiver<Vec<i16>>) {
+        // No buffer: a send ends when the listener takes the chunk.
+        let (tx, rx) = sync_channel(0);
+        let clock = clock.clone();
+        (Self { tx, clock }, rx)
+    }
+
+    /// Record `chunk`: when this returns, its time has passed and the listener has
+    /// drawn its conclusions (a request it ended is on its way to speech-to-text).
+    /// False when nobody listens any more.
+    pub fn send(&self, chunk: &[i16]) -> bool {
+        self.clock.advance(Duration::from_micros(
+            chunk.len() as u64 * 1_000_000 / u64::from(RATE),
+        ));
+        // The listener takes the empty chunk only when it is done with the first.
+        self.tx.send(chunk.to_vec()).is_ok() && self.settle()
+    }
+
+    /// Record `samples` in chunks of 20 ms.
+    pub fn play(&self, samples: &[i16]) -> bool {
+        samples.chunks((RATE / 50) as usize).all(|c| self.send(c))
+    }
+
+    /// Wait until the listener has looked at everything sent and at its flags.
+    pub fn settle(&self) -> bool {
+        self.tx.send(Vec::new()).is_ok() && self.tx.send(Vec::new()).is_ok()
+    }
+}
+
+/// [`pace`] in real time, in the time of a manual `clock`. It never hurries to catch up,
+/// so what does not go by the clock (speech-to-text) keeps its share of the time.
+pub fn pace_on(clock: &Clock, samples: Vec<i16>) -> Receiver<Vec<i16>> {
+    let (source, rx) = Paced::new(clock);
+    std::thread::spawn(move || {
+        for c in samples.chunks((RATE / 50) as usize) {
+            if !source.send(c) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    });
+    rx
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -733,11 +791,15 @@ mod tests {
     #[test]
     fn vad_ends_a_paced_file_and_early_stt_saves_the_wait() {
         let stop = AtomicBool::new(false);
+        let clock = Clock::manual();
         let h = hear(
-            &pace(audio(), true),
+            &pace_on(&clock, audio()),
             &stop,
             Arc::new(Fixed(" [music] open files ", true)),
-            &HearOptions::default(),
+            &HearOptions {
+                clock,
+                ..HearOptions::default()
+            },
         )
         .unwrap();
         assert_eq!(h.text, "open files");
@@ -747,7 +809,7 @@ mod tests {
         assert!((want - 20..=want + 120).contains(&ep), "endpoint {ep}");
         assert!(h.early_enabled && h.early.used == 1, "{:?}", h.early);
         // The 100 ms transcription ran inside the hangover.
-        assert!(h.timing.stt_ms < 60, "stt {}", h.timing.stt_ms);
+        assert!(h.early.wait_ms < 100, "{:?}", h.early);
     }
 
     #[test]
@@ -774,19 +836,16 @@ mod tests {
             vad_end: false,
             ..Default::default()
         };
-        let (tx, rx) = std::sync::mpsc::channel();
-        for c in audio().chunks(320) {
-            tx.send(c.to_vec()).unwrap();
-        }
+        let (source, rx) = Paced::new(&Clock::default());
         let flag = std::sync::Arc::new(AtomicBool::new(false));
         let f2 = flag.clone();
         let t = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(200));
+            assert!(source.play(&audio()), "it ended before the key");
             f2.store(true, Ordering::SeqCst);
+            source // open until the recording has ended
         });
         let h = hear(&rx, &flag, Arc::new(Fixed("go", false)), &opts).unwrap();
         t.join().unwrap();
-        drop(tx);
         assert_eq!(h.ended, Ended::Stopped);
         assert_eq!(h.text, "go");
     }

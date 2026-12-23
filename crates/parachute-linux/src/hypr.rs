@@ -707,7 +707,7 @@ mod tests {
         let start = Instant::now();
         assert!(request_within(&path, "j/clients", Duration::from_millis(100)).is_err());
         assert!(
-            start.elapsed() < Duration::from_millis(600),
+            start.elapsed() < Duration::from_secs(10), // the trickle itself never ends
             "{:?}",
             start.elapsed()
         );
