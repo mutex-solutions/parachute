@@ -50,6 +50,10 @@ class VoiceInput(
     var listening = false
         private set
 
+    /** Someone has begun to speak since [start]. */
+    var speech = false
+        private set
+
     /** Silence that ends the turn, from the turn detection preset. */
     private var endSilenceMs = Capture.END_SILENCE_MS
 
@@ -58,6 +62,7 @@ class VoiceInput(
         endSilenceMs = settings.endSilenceMs
         val id = ++session
         listening = true
+        speech = false
         onState(State.LISTENING, "Listening…")
         if (settings.hearsWithEleven) {
             scribe(id, "elevenlabs ${ElevenLabs.STT_MODEL}", testAudio) { wav -> ElevenLabs.transcribe(settings.elevenKey, wav) }
@@ -187,7 +192,7 @@ class VoiceInput(
             }
 
             override fun onReadyForSpeech(params: Bundle?) { Log.d(TAG, "ready") }
-            override fun onBeginningOfSpeech() = current { Log.d(TAG, "speech began"); lastVoiceAt = SystemClock.uptimeMillis() }
+            override fun onBeginningOfSpeech() = current { Log.d(TAG, "speech began"); speech = true; lastVoiceAt = SystemClock.uptimeMillis() }
             override fun onRmsChanged(rmsdB: Float) = current {
                 if (rmsdB >= VOICE_RMS_DB && endpointAt == 0L) lastVoiceAt = SystemClock.uptimeMillis()
                 // Recognizers report about -2 dB (quiet) to 10 dB (loud).

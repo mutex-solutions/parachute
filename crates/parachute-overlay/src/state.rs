@@ -149,6 +149,8 @@ pub struct Model {
     pub refused: bool,
     /// The question that was refused ran out of time: nobody answered it.
     pub no_answer: bool,
+    /// It was a yes, but the step did not fit on the card.
+    too_long: bool,
     /// What the refused question was about ("Delete"); empty when nothing was refused.
     pub refused_verb: &'static str,
     /// The microphone has been open since the pill was opened.
@@ -194,6 +196,7 @@ impl Model {
             ask_clipped: false,
             refused: false,
             no_answer: false,
+            too_long: false,
             refused_verb: "",
             mic_open: false,
         }
@@ -227,6 +230,7 @@ impl Model {
     /// about the steps before it, which may well have run.
     pub fn refusal(&self) -> String {
         let who = match (self.refused, self.no_answer) {
+            _ if self.too_long => "Too long to show in full",
             (true, true) => "No answer",
             (true, false) => "You said no",
             _ => "Not approved",
@@ -408,6 +412,7 @@ impl Model {
                 self.stopping = false;
                 self.refused = false;
                 self.no_answer = false;
+                self.too_long = false;
                 self.refused_verb = "";
                 self.work_started = now;
                 self.progress_at = now;
@@ -484,9 +489,10 @@ impl Model {
                     (false, false) => Err(Refusal::NoAnswer),
                 };
                 let allow = answer.is_ok();
-                self.answer_ask(answer, &mut out);
                 self.refused = !allow;
+                self.too_long = answer == Err(Refusal::TooLong);
                 self.no_answer = !allow && !said;
+                self.answer_ask(answer, &mut out);
                 self.progress_at = now;
                 self.enter(Phase::Working, now);
             }
@@ -524,6 +530,7 @@ impl Model {
                 }
                 self.refused = false;
                 self.no_answer = false;
+                self.too_long = false;
                 self.refused_verb = "";
             }
             UiEvent::Error { message } => {
@@ -1084,6 +1091,8 @@ mod tests {
             m.apply(&answered(true, true), 1.2),
             vec![reply(Some(Refusal::TooLong))]
         );
+
+        assert_eq!(m.refusal(), "Too long to show in full, so it did not run.");
 
         // A yes to another run's question, which this one replaced.
         let mut m = asked();

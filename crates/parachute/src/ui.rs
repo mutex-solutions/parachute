@@ -173,6 +173,11 @@ pub fn stopped() -> bool {
     client().is_some_and(|c| c.cancel.load(Ordering::SeqCst) || c.dismissed.load(Ordering::SeqCst))
 }
 
+/// Whether the pill was closed (not only stopped).
+pub fn closed() -> bool {
+    client().is_some_and(|c| c.dismissed.load(Ordering::SeqCst))
+}
+
 /// A risky step on show in the pill.
 pub struct Card {
     pub id: u64,

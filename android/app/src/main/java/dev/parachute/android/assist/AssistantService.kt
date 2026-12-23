@@ -257,7 +257,7 @@ class AssistantService : Service(), TaskRunner.Listener {
     fun answered() = main.post {
         if (live === this && asked() == null) {
             // Words already begun may be a "stop": they are heard to their end. They answer nothing any more ([micFor]).
-            if (TaskRunner.running && voice.listening && speech) return@post
+            if (TaskRunner.running && voice.listening && (speech || voice.speech)) return@post
             voice.cancel()
             if (TaskRunner.running) listenForStop()
         }

@@ -21,6 +21,7 @@ use parachute_voice::session::{Ear, Mode};
 use parachute_voice::speaker::Voice;
 use parachute_voice::utterance;
 use std::cell::Cell;
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
@@ -107,6 +108,21 @@ impl VoiceStep<'_> {
             .map(|l| matches!(l.trim().to_lowercase().as_str(), "y" | "yes"))
     }
 
+    /// The pill says that it was stopped just before the stop itself arrives. Whoever ends the
+    /// run must find it, or the end would look like a refusal nobody spoke about.
+    fn pass_on_stop(&self) {
+        let sig = &self.ctl.signals;
+        for _ in 0..6 {
+            if sig.cancelled() || sig.dismissed() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        if !ui::closed() {
+            sig.cancel.store(true, Ordering::SeqCst);
+        }
+    }
+
     fn ask(&self, what: &str, card: Option<&Card>) -> End {
         let sig = &self.ctl.signals;
         let mut question = ask::question(what, "");
@@ -166,6 +182,11 @@ impl VoiceStep<'_> {
                     continue;
                 }
             };
+            // A stop is one whenever it was said, also behind an "umm" that was still being read.
+            if utterance::stops_work(&h.text, false) && !h.over_own_voice {
+                eprintln!("parachute listen: answer heard: {:?} (no)", h.text);
+                return self.settle(End::No, card);
+            }
             if self.too_early(&h, &question, asked) {
                 eprintln!(
                     "parachute listen: said before the question, ignored: {:?}",
@@ -246,6 +267,9 @@ impl Approver for VoiceStep<'_> {
         if self.ctl.signals.take_answer() == Some(Answer::Reject) && end == End::Yes {
             end = End::No;
         }
+        if end == End::Over {
+            self.pass_on_stop();
+        }
         if self.over() {
             end = End::Over;
         }
@@ -266,7 +290,7 @@ impl Approver for VoiceStep<'_> {
             End::TooLong => (self.say)(TOO_LONG, true),
             End::Over => {}
         }
-        self.refused.set(end != End::Yes);
+        self.refused.set(!matches!(end, End::Yes | End::Over));
         end == End::Yes
     }
 }
@@ -302,7 +326,7 @@ mod tests {
     use std::cell::RefCell;
     use std::path::Path;
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::AtomicUsize;
 
     const STEP: &str = "run `rm -rf ~/secret-plans`";
     const QUESTION: &str = "Run a command that deletes files?";
@@ -587,7 +611,7 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(1800));
                 tx.send(Err(why))
             });
-            let (ok, said, _) = Scene {
+            let (ok, said, refused) = Scene {
                 hears: vec![(8000, "Yes.")],
                 card: RefCell::new(Some(Card { id: 1, reply: rx })),
                 on_say: &|text, mic, _| {
@@ -599,9 +623,29 @@ mod tests {
             }
             .run();
             assert!(!ok, "{why:?}");
+            assert_eq!(refused, why != Refusal::Stopped, "a stop is told as a stop");
             let expected: Vec<&str> = std::iter::once(QUESTION).chain(told).collect();
             assert_eq!(said, expected, "{why:?}");
         }
+    }
+
+    #[test]
+    fn a_stop_said_before_the_question_was_asked_again_counts() {
+        let first = Cell::new(true);
+        let (ok, said, _) = Scene {
+            hears: vec![(8000, "Umm."), (5000, "Stop.")],
+            wait: Duration::from_secs(8),
+            on_say: &|text, mic, _| {
+                if text == QUESTION && first.replace(false) {
+                    // Both are said before it asks again.
+                    assert!(speak(mic, 8000) && speak(mic, 5000));
+                }
+            },
+            ..Scene::default()
+        }
+        .run();
+        assert!(!ok);
+        assert_eq!(said, [QUESTION.to_string(), again(), NO.into()]);
     }
 
     #[test]
