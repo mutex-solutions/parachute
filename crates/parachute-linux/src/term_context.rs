@@ -513,7 +513,7 @@ mod tests {
         }
     }
 
-    /// cross-linux-astra new #8: addresses are not in creation order.
+    /// Addresses are not in creation order.
     #[test]
     fn windows_are_matched_by_age_or_not_at_all() {
         let mut windows = vec![terminal_window(0x20, 100), terminal_window(0x10, 100)];
@@ -533,7 +533,6 @@ mod tests {
         assert!(contexts_with_processes(&windows, &processes).is_empty());
     }
 
-    /// cross-linux-opus F, cross-linux-astra new #7.
     #[test]
     fn a_background_job_is_not_what_the_terminal_runs() {
         let mut job = process(201, 200, 11, "sleep", Some("/dev/pts/0"));

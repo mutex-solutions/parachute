@@ -672,7 +672,6 @@ mod tests {
         dir
     }
 
-    /// hunt-linux-fable #14.
     #[test]
     fn a_title_that_is_not_utf8_hides_no_window() {
         let dir = test_dir("latin1");
@@ -692,7 +691,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// hunt-linux-astra #31: a slow trickle must not restart the clock with every read.
+    /// A slow trickle must not restart the clock with every read.
     #[test]
     fn a_request_ends_at_its_limit() {
         let dir = test_dir("slow");
@@ -714,7 +713,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// hunt-linux-astra #18.
     #[test]
     fn no_window_and_no_answer_are_different() {
         assert_eq!(parse_active("{}").unwrap(), None);
@@ -725,7 +723,6 @@ mod tests {
         );
     }
 
-    /// hunt-linux-fable #19.
     #[test]
     fn a_stale_signature_gives_way_to_the_live_instance() {
         let hypr = test_dir("stale");
@@ -760,7 +757,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(hypr);
     }
 
-    /// hunt-linux-astra #32.
     #[test]
     fn dropping_the_event_reader_closes_its_socket() {
         let (ours, theirs) = UnixStream::pair().unwrap();

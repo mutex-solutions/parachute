@@ -8,7 +8,7 @@ import android.provider.Settings
 import kotlin.math.abs
 
 /**
- * The colour tokens of the pill, the smoke and the edge glow (design/tokens.md section 1.2). On Android 12+ they
+ * The colour tokens of the pill, the smoke and the edge glow. On Android 12+ they
  * come from the phone's Material You palette, so Parachute looks at home with every wallpaper; below that, from
  * Parachute's own "Dusk" palette. Built again whenever the configuration changes (dark/light, new wallpaper).
  */

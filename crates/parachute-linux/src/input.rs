@@ -256,7 +256,6 @@ mod tests {
         assert!(!can_type("héllo"));
     }
 
-    /// hunt-linux-fable #5, hunt-linux-astra #13.
     #[test]
     fn a_symbol_in_a_chord_brings_its_shift() {
         use KeyCode as K;

@@ -1544,7 +1544,7 @@ mod tests {
         );
         // A dialog the compositor lists as another window is one.
         assert!(!kept_beside_window(&chromium, chosen, &["Open File".into()])[3]);
-        // hunt-linux-astra #17: GTK 4 calls its frames "window".
+        // GTK 4 calls its frames "window".
         let gtk4 = app_children(&[("window", "Main"), ("window", "Private letter"), ("window", "")]);
         assert_eq!(kept_beside_window(&gtk4, 0, &[]), [true, false, true]);
     }
@@ -1555,7 +1555,6 @@ mod tests {
         assert_eq!(matching_window(&single, None, "PlanetScale"), None);
     }
 
-    /// cross-linux-astra new #1.
     #[test]
     fn the_active_frame_wins_over_one_that_only_contains_the_title() {
         let app = app_children(&[("frame", "Notes"), ("frame", "Old Notes - Editor")]);
@@ -1566,7 +1565,6 @@ mod tests {
         assert!(!resembles("Notes", "Project - Chromium"));
     }
 
-    /// hunt-linux-astra #27, #28.
     #[test]
     fn rectangles_never_overflow_and_clips_add_up() {
         assert!(outside((i32::MAX, 80, 50, 50), (0, 0, 100, 100)));
@@ -1578,7 +1576,6 @@ mod tests {
         assert!(outside((0, 0, 5, 5), nothing));
     }
 
-    /// cross-linux-astra new #5, cross-linux-opus B.
     #[test]
     fn a_click_is_not_whatever_action_comes_first() {
         assert_eq!(click_action(&["show menu", "doDefault"]), Some(1));
@@ -1588,7 +1585,6 @@ mod tests {
         assert_eq!(click_action(&[]), None);
     }
 
-    /// hunt-linux-astra #23.
     #[test]
     fn typed_blanks_are_not_an_empty_field() {
         assert_eq!(typed_text("   "), "   ");

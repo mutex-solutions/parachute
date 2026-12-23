@@ -8,7 +8,7 @@ import android.os.SystemClock
 import android.view.View
 
 /**
- * Shows where the agent acts (design/spec.md section 4): a dot lands on the spot, two rings open from it like a
+ * Shows where the agent acts: a dot lands on the spot, two rings open from it like a
  * canopy seen from above, and the target gets an outline. An under-stroke in the body colour keeps it readable
  * on any background. Each mark lives [LIFE_MS].
  *

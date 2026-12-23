@@ -17,7 +17,7 @@
     <color name="ok">#FF146C3C</color>
     <color name="bad">#FFC7253E</color>
     <color name="warn">#FF8A5600</color>
-    <!-- The smoky gradient (LAB/design/tokens.md): the same three on both platforms. -->
+    <!-- The smoky gradient: the same three on both platforms. -->
     <color name="smoke_a">#FF5B46E0</color>
     <color name="smoke_b">#FFD6408A</color>
     <color name="smoke_c">#FF0E9BB8</color>

@@ -1,0 +1,53 @@
+name: Bug report
+description: Something does not work as it should.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Issues are public. Please take out keys, private text, host names and addresses before you paste anything.
+        For a security problem use [a private report](https://github.com/mutex-solutions/parachute/security/advisories/new) instead.
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options:
+        - Omarchy
+        - Hyprland, not Omarchy
+        - GNOME
+        - Another Linux desktop
+        - Android
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Parachute version
+      description: "Linux: `parachute --version`. Android: long-press the app icon, App info."
+      placeholder: "0.4.3"
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+      description: The task you gave (typed or spoken), what Parachute did, and what it should have done.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to repeat it
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Output of `parachute doctor`, or the result of the app's self-test
+      description: It prints no keys, but it does print host names, addresses, paths and window titles. Replace what should not be public.
+      render: text
+  - type: input
+    id: model
+    attributes:
+      label: Model and provider
+      placeholder: "for example Claude Sonnet, Anthropic"

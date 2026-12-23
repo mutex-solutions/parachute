@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: MIT
+// Origin: OpenPhoneUse (https://github.com/joungminsung/OpenPhoneUse), commit 1230431,
+// app/src/main/java/com/phoneuse/service/AccessibilityTreeReader.kt. Copyright (c) 2026 joungminsung.
+// Changed by Parachute: OWN_PACKAGE; the text of password fields is dropped.
 package com.phoneuse.service
 
 import android.graphics.Rect

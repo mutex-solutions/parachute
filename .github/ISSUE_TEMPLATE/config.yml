@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Security problem
+    url: https://github.com/mutex-solutions/parachute/security/advisories/new
+    about: Please report it in private, not in an issue.
+  - name: Docs and FAQ
+    url: https://mutex.solutions/docs/parachute/faq/
+    about: Set-up guides, troubleshooting and common questions.

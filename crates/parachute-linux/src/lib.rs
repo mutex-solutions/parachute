@@ -983,7 +983,6 @@ fn best_window<'a>(windows: &'a [hypr::Window], target: &str) -> Option<&'a hypr
 mod tests {
     use super::*;
 
-    /// hunt-linux-fable #15, hunt-linux-astra #21.
     #[test]
     fn switch_prefers_exact_names_and_the_window_used_last() {
         let windows = hypr::parse_clients(

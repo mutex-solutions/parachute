@@ -17,7 +17,7 @@ import kotlin.math.ceil
 import kotlin.math.sin
 
 /**
- * Drift: the smoke inside and around the pill, and the pill's shadow (design/tokens.md section 4). [PillView] owns
+ * Drift: the smoke inside and around the pill, and the pill's shadow. [PillView] owns
  * this view, tells it each frame where the pill is, and draws the pill's body under it and the text over it.
  *
  * The view is a third of the screen's resolution in each direction, kept in a hardware layer and scaled up by the

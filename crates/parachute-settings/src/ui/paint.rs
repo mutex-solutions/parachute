@@ -19,7 +19,7 @@ fn rgb(c: Rgb) -> (f64, f64, f64) {
     )
 }
 
-/// Draw the mark centred at (cx, cy), `size` across: the canopy of LAB/design/tokens.md §7
+/// Draw the mark centred at (cx, cy), `size` across: the canopy
 /// (24x24 viewBox, stroke 1.75, round caps).
 pub fn mark(cr: &cairo::Context, cx: f64, cy: f64, size: f64, ink: Rgb) {
     let (r, g, b) = rgb(ink);

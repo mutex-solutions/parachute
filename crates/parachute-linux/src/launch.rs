@@ -518,7 +518,6 @@ mod tests {
         find_in(all, target).map(|e| e.id.clone())
     }
 
-    /// hunt-linux-astra #38.
     #[test]
     fn a_blank_target_opens_nothing() {
         let apps = Apps::new("blank", &[("user/calc.desktop", "Name=Calculator")]);
@@ -529,7 +528,6 @@ mod tests {
         assert_eq!(found(&apps.read(&[]), "app:Calc"), Some("calc".into()));
     }
 
-    /// hunt-linux-astra #42, #43, #44; hunt-linux-fable #21.
     #[test]
     fn the_users_entry_replaces_the_systems() {
         let apps = Apps::new(
@@ -556,7 +554,6 @@ mod tests {
         assert!(all[2].path.ends_with("user/same.desktop"));
     }
 
-    /// cross-linux-astra new #3 and #9.
     #[test]
     fn names_match_in_any_script_and_in_the_users_language() {
         let apps = Apps::new(
@@ -575,7 +572,6 @@ mod tests {
         assert_eq!(found(&apps.read(&[]), "Exemple français"), None);
     }
 
-    /// hunt-linux-astra #41.
     #[test]
     fn an_override_is_found_by_every_name_of_the_app() {
         let map = std::collections::BTreeMap::from([
@@ -592,7 +588,6 @@ mod tests {
         assert_eq!(pick(&["Calc"]), None);
     }
 
-    /// hunt-linux-fable #7, #22; hunt-linux-astra #39.
     #[test]
     fn unusual_ids_go_to_uwsm_by_path() {
         let entry = |id: &str| Entry {
@@ -608,7 +603,6 @@ mod tests {
         assert_eq!(path_of(&entry("a")), "/apps/a.desktop");
     }
 
-    /// hunt-linux-fable #23, hunt-linux-astra #45.
     #[test]
     fn a_launched_program_is_waited_for() {
         let start = |prog: &str| {
