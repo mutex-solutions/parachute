@@ -79,14 +79,21 @@ class PhoneUseAccessibilityService : AccessibilityService() {
 
     override fun onUnbind(intent: Intent?): Boolean {
         stopHostSocket()
-        if (instance === this) instance = null
+        gone()
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
         stopHostSocket()
-        if (instance === this) instance = null
+        gone()
         super.onDestroy()
+    }
+
+    /** Without this service there is no pill and no Stop on it: nothing may go on listening or acting (Parachute's addition). */
+    private fun gone() {
+        if (instance !== this) return
+        instance = null
+        dev.parachute.android.assist.AssistantService.accessibilityLost()
     }
 
     companion object {

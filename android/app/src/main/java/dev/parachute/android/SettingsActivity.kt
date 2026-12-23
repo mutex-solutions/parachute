@@ -259,8 +259,13 @@ class SettingsActivity : Activity() {
             "calling" -> disk
             else -> disk.copy(planCheck = s.planCheck)
         }
-        store.save(s)
-        form?.let { s = it.save() }
+        var kept = store.save(s)
+        form?.let { f ->
+            s = f.save()
+            val disk = store.load()
+            kept = kept && s.key.trim() == disk.key && s.jevKey.trim() == disk.jevKey && s.elevenKey.trim() == disk.elevenKey
+        }
+        if (!kept) android.widget.Toast.makeText(this, "This phone could not encrypt the key, so it was not saved. Try again.", android.widget.Toast.LENGTH_LONG).show()
         return s
     }
 }

@@ -155,6 +155,7 @@ class MainActivity : Activity(), TaskRunner.Listener {
     /** "Or type it": a pill-shaped box with a send button. */
     private fun taskBox(): View {
         task = EditText(this).apply {
+            id = android.R.id.edit // With an id, a draft survives a rotation.
             hint = "Or type what you need…"
             textSize = 16f
             background = null
@@ -292,7 +293,7 @@ class MainActivity : Activity(), TaskRunner.Listener {
         }
         offer()
         // Everything is set up, but the last task ran into a wall (the key was refused, no connection): say that.
-        standing = if (!allSet) null else if (!Problems.online(this)) Problems.noNetwork else Problems.last(this)?.takeIf { it.kind != dev.parachute.android.app.Problem.Kind.NO_NETWORK }
+        standing = if (!allSet) null else if (!Problems.online(this) && !Problems.onThisPhone(SettingsStore(this).load().baseUrl)) Problems.noNetwork else Problems.last(this)?.takeIf { it.kind != dev.parachute.android.app.Problem.Kind.NO_NETWORK }
         val fine = allSet && standing == null
         val tone = if (fine) R.color.ok else R.color.warn
         statusLine.text = when {
@@ -386,10 +387,11 @@ class MainActivity : Activity(), TaskRunner.Listener {
         if (text.isEmpty()) return
         // Without accessibility or a key nothing can run: lead there and keep the words. (Without the microphone it can.)
         if (PhoneUseAccessibilityService.instance == null || !SettingsStore(this).load().ready) return fixSetup()
+        // Through the session, so the pill, the result and the follow-up listening are the same as for a spoken task.
+        // Not taken (a task is still running): the words stay in the box.
+        if (!AssistantService.task(this, text)) return
         getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(task.windowToken, 0)
         task.setText("")
-        // Through the session, so the pill, the result and the follow-up listening are the same as for a spoken task.
-        AssistantService.task(this, text)
     }
 
     /**
@@ -400,10 +402,7 @@ class MainActivity : Activity(), TaskRunner.Listener {
     private fun showRecent() {
         recent.removeAllViews()
         // One row per request (its newest run), so asking the same thing three times does not fill the list with one line.
-        val runs = runCatching {
-            java.io.File(filesDir, "runs.jsonl").readLines().takeLast(30).reversed().map { JSONObject(it) }
-                .distinctBy { it.optString("task").lowercase().filter { c -> c.isLetterOrDigit() } }.take(3)
-        }.getOrDefault(emptyList())
+        val runs = History.last(this, 30).distinctBy { it.optString("task").trim().lowercase().replace(Regex("\\s+"), " ") }.take(3)
         Kit.section(recent, if (runs.isEmpty()) "Try saying" else "Recent")
         recent.addView(Kit.group(this) {
             if (runs.isEmpty()) for (idea in listOf("Set a timer for 5 minutes", "Turn on dark theme", "What is my battery level?")) {
@@ -421,7 +420,7 @@ class MainActivity : Activity(), TaskRunner.Listener {
         val request = run.optString("task")
         val icon = if (ok) R.drawable.ic_l_ok else if (stopped) R.drawable.ic_l_minus else R.drawable.ic_l_alert
         val ago = Kit.ago(run.optLong("at"))?.replaceFirstChar { it.uppercase() }
-        val brief = Kit.humanResult(ok, stopped, run.optString("summary"), request, run.optString("text")).let { if (it.startsWith("Not done · you said no")) "Not done · you said no" else it }
+        val brief = Kit.humanResult(ok, stopped, run.optString("summary"), request, run.optString("text")).let { if (it.startsWith("Not done · you said no")) "Not done · you said no" else if (it.startsWith("Not done · no answer")) "Not done · no answer" else it }
         // The whole sentence, also of a problem, whose short form is only its headline.
         val whole = run.optString("text").trim().takeIf { !stopped && Problems.isLine(it) } ?: Kit.humanResult(ok, stopped, run.optString("summary"), request, run.optString("text"))
         val more = actions(request, if (newest) TaskRunner.steps() else emptyList())

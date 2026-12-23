@@ -780,6 +780,8 @@ Methods the core calls on the phone (`AndroidHost.kt`):
 | `observe` | Returns every node of the screen and starts a new read generation. |
 | `click` | `ACTION_CLICK` on the node or a clickable parent; if that fails, a tap gesture on its uncovered part. |
 | `set_text` | `ACTION_SET_TEXT`. |
+| `append_text`, `delete_last` | Adds text at the end of the field, or removes its last character, starting from the field's own full text (`observe` cuts it at 400 characters). |
+| `aim` | Before `approve`: which node the question is about. |
 | `focus` | `ACTION_FOCUS`. |
 | `global` | Back, Home, Recents, Notifications, Quick settings; `enter` performs the keyboard's action key on the focused field. |
 | `scroll` | A scroll action on the list, or a swipe if the list does not take one. |
@@ -796,7 +798,7 @@ A node handle belongs to one read generation. An action with an older generation
 | Step | On Android |
 |---|---|
 | `key` | Phone keys only: `Back`, `Home`, `Recents`, `Notifications`, `Enter`, `Backspace`, and `PageDown`/`PageUp`/arrows, which scroll the largest scrollable list. Other chords are refused. |
-| `type` | Appends to the focused field with `set_text`. Text never goes through the on-screen keyboard. |
+| `type` | Appends to the focused field with `append_text`. Text never goes through the on-screen keyboard. |
 | `open` | A link (`https:`, `tel:`, `smsto:`, …) is opened with the system. Otherwise the app is found by package, exact label, or a unique part of a label, and started fresh. An app that is not installed is refused with "no installed app is called …". |
 | `switch` | The same, without restarting the app. |
 | `shell`, `call` | Refused. There is no shell on Android. |

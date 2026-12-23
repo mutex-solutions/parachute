@@ -63,15 +63,25 @@ object UiBus {
     @Volatile var current: UiState = UiState.Hidden
         private set
 
-    fun publish(state: UiState) {
+    fun publish(state: UiState) = synchronized(states) {
         if (state !is UiState.ActingAt) current = state
-        main.post { states.forEach { it.onState(state) } }
+        main.post { for (l in states) if (l in states) l.onState(state) } // One may remove another.
+        Unit
     }
 
     fun act(action: UiAction) = main.post { actions.forEach { it.onAction(action) } }
 
-    fun addStateListener(l: StateListener) { states.add(l); main.post { l.onState(current) } }
-    fun removeStateListener(l: StateListener) = states.remove(l)
+    /** Added, but not yet told the current state; they join [states] then, so nothing older comes after it. */
+    private val joining = CopyOnWriteArrayList<StateListener>()
+
+    /** [l] is called with the state of now, then with every later one, in order. */
+    fun addStateListener(l: StateListener) = synchronized(states) {
+        val now = current
+        joining.add(l)
+        main.post { if (joining.remove(l)) { states.add(l); l.onState(now) } }
+        Unit
+    }
+    fun removeStateListener(l: StateListener) { joining.remove(l); states.remove(l) }
     fun addActionListener(l: ActionListener) = actions.add(l)
     fun removeActionListener(l: ActionListener) = actions.remove(l)
 }

@@ -372,6 +372,7 @@ impl<B: Backend + ?Sized> Backend for Guarded<'_, B> {
             return Err(DispatchError::Denied);
         }
         if let Some(label) = risky_label(self.inner.snapshot(), &effect) {
+            self.inner.asking(&effect);
             if !self.approver.approve(&label) {
                 self.refused.push(label);
                 return Err(DispatchError::Denied);

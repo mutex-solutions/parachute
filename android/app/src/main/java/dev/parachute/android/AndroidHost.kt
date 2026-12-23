@@ -2,6 +2,7 @@ package dev.parachute.android
 
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction
+import com.phoneuse.agent.DeviceController
 import com.phoneuse.agent.GlobalAction
 import com.phoneuse.agent.ServiceUnavailableException
 import com.phoneuse.agent.SettleKind
@@ -26,6 +27,9 @@ import org.json.JSONObject
 class AndroidHost : Host {
     private var gen = 0L
     private var nodes: List<UiNode> = emptyList()
+
+    /** The node the next question is about ("aim"), or null when the core named none. */
+    private var aimed: UiNode? = null
 
     /** JNI entry: the same envelope as the socket, without the id. */
     override fun call(method: String, argsJson: String): String = try {
@@ -58,6 +62,16 @@ class AndroidHost : Host {
                     JSONObject().put("done", done).put("how", how)
                 }
                 "set_text" -> done(c.setText(node(a).also { actingAt(it) }, a.getString("text")))
+                "append_text" -> {
+                    val more = a.getString("text")
+                    edit(c, service, node(a), secret = { more }) { it + more }
+                }
+                "delete_last" -> edit(c, service, node(a), secret = { throw IllegalStateException("a password cannot be edited, only set") }) {
+                    // One character as the reader sees it: an emoji or an accented letter goes as a whole.
+                    val at = java.text.BreakIterator.getCharacterInstance().apply { setText(it); last() }.previous()
+                    if (at == java.text.BreakIterator.DONE) "" else it.substring(0, at)
+                }
+                "aim" -> { aimed = if (a.has("id")) node(a) else null; JSONObject() }
                 "focus" -> {
                     val node = node(a)
                     actingAt(node)
@@ -100,6 +114,26 @@ class AndroidHost : Host {
         }
     }
 
+    /**
+     * Sets a field to [change] of the text it holds now. The text comes from the live node, whole: `observe` cuts it
+     * at [MAX_TEXT] and the core drops the spaces round it. [secret] is the new text of a password field, whose
+     * present text nobody can read. "changed" tells that the field was seen to take it.
+     */
+    private suspend fun edit(
+        c: DeviceController, service: PhoneUseAccessibilityService, node: UiNode, secret: () -> String, change: (String) -> String,
+    ): JSONObject {
+        val live = AccessibilityTreeReader(service).resolve(node) ?: throw IllegalStateException("stale: node gone")
+        live.refresh()
+        val old = if (live.isShowingHintText) "" else live.text?.toString().orEmpty()
+        // Android hands out at most this much of a text: setting the field from it would cut the rest off.
+        if (old.length >= WHOLE_TEXT) throw IllegalStateException("the field holds too much text to edit it at its end")
+        val new = if (live.isPassword) secret() else change(old)
+        actingAt(node)
+        val ok = c.setText(node, new)
+        val changed = ok && !live.isPassword && new != old && live.refresh() && live.text?.toString().orEmpty() == new
+        return done(ok).put("changed", changed)
+    }
+
     private fun done(ok: Boolean) = JSONObject().put("done", ok)
 
     /**
@@ -116,7 +150,7 @@ class AndroidHost : Host {
         }
         when (method) {
             "click" -> (if (a.optBoolean("long", false)) "longclick" else "click") + name()
-            "set_text" -> "set_value" + name()
+            "set_text", "append_text" -> "set_value" + name()
             "focus" -> "focus" + name()
             "scroll" -> "key page" + a.optString("direction")
             "global" -> "key " + a.optString("action")
@@ -143,8 +177,11 @@ class AndroidHost : Host {
         val all = synchronized(this) { nodes }
         fun labelOf(n: UiNode) = (n.text?.takeIf { it.isNotBlank() } ?: n.contentDescription)?.lineSequence()?.firstOrNull()?.trim().orEmpty()
         val want = label.trim()
-        val t = all.firstOrNull { it.clickable && labelOf(it).equals(want, true) }
-            ?: all.firstOrNull { labelOf(it).equals(want, true) } ?: return null
+        // The node the core is about to act on. Without it, only a label that is on the screen once: a question that
+        // names the wrong row is worse than one that names none.
+        val named = all.filter { labelOf(it).equals(want, true) }
+        val t = synchronized(this) { aimed?.takeIf { a -> all.any { it === a } } }
+            ?: named.filter { it.clickable }.ifEmpty { named }.singleOrNull() ?: return null
         val service = PhoneUseAccessibilityService.instance
         val app = service?.let { s ->
             val pkg = AccessibilityTreeReader(s).resolve(t)?.packageName?.toString()
@@ -243,6 +280,9 @@ class AndroidHost : Host {
 
     companion object {
         private const val MAX_TEXT = 400
+
+        /** The most text an accessibility node carries (TextUtils.PARCEL_SAFE_TEXT_LENGTH). */
+        private const val WHOLE_TEXT = 100_000
 
         /** How long a tap mark shows before the input it announces. */
         private const val MARK_LEAD_MS = 80L

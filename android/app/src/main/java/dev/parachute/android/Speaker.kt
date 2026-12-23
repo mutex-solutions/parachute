@@ -21,6 +21,9 @@ import kotlin.concurrent.thread
  */
 object Speaker {
     private const val TAG = "ParachuteSpeaker"
+
+    /** Added to the end of a streamed line, for what the phone's mixer and loudspeaker still hold. */
+    private const val TAIL_MS = 120L
     private var tts: TextToSpeech? = null
     private var ready = false
     private var pending: Pair<String, (Long) -> Unit>? = null
@@ -52,8 +55,17 @@ object Speaker {
     @Synchronized
     fun warm(context: Context) {
         if (tts != null) return
-        tts = TextToSpeech(context.applicationContext) { status -> onInit(status) }
+        early = null
+        val engine = TextToSpeech(context.applicationContext) { status -> onInit(status) }
+        // Without any engine on the phone the answer comes from inside the constructor, before there is an instance.
+        val status = early
+        if (status != null && status != TextToSpeech.SUCCESS) { engine.shutdown(); return }
+        tts = engine
+        if (status != null) onInit(status)
     }
+
+    /** What the engine answered while it was still being made ([warm]). */
+    private var early: Int? = null
 
     fun say(context: Context, text: String, settings: AppSettings, onFirstAudio: (Long) -> Unit = {}) {
         val mine = turn.incrementAndGet()
@@ -80,6 +92,7 @@ object Speaker {
         speaking?.let { ended(it) }
         synchronized(this) {
             pending = null
+            started.clear()
             tts?.stop()
         }
     }
@@ -95,6 +108,8 @@ object Speaker {
             .build()
         try {
             var first = true
+            var frames = 0L
+            var playingSince = 0L
             // A chunk can end in the middle of a 16-bit sample; the odd byte waits for the next chunk.
             var carry: Byte? = null
             val play = { buf: ByteArray, n: Int ->
@@ -107,18 +122,23 @@ object Speaker {
                 if (first && len > 0) {
                     first = false
                     track.play()
+                    playingSince = SystemClock.uptimeMillis()
                     onFirstAudio(SystemClock.uptimeMillis())
                 }
                 track.write(data, 0, len)
+                frames += len / 2
                 true
                 }
             }
             if (server) SpeechServer.speak(settings.speechUrl, text, play) else ElevenLabs.speak(settings.elevenKey, settings.elevenVoice, text, play)
             // Let the buffered tail play out unless a newer line took over.
             if (turn.get() == mine && !first) {
+                // stop() plays what is buffered, but at once reads as stopped, at position 0: work out before it how
+                // long the rest takes, by the position and by the clock.
+                val left = maxOf(frames - track.playbackHeadPosition, frames - (SystemClock.uptimeMillis() - playingSince) * rate / 1000)
                 track.stop()
-                val end = SystemClock.uptimeMillis() + 15_000
-                while (turn.get() == mine && track.playState == AudioTrack.PLAYSTATE_PLAYING && SystemClock.uptimeMillis() < end) Thread.sleep(50)
+                val end = SystemClock.uptimeMillis() + (left * 1000 / rate).coerceIn(0, 15_000) + TAIL_MS
+                while (turn.get() == mine && SystemClock.uptimeMillis() < end) Thread.sleep(20)
             }
             if (first) throw java.io.IOException("no audio")
         } finally {
@@ -135,38 +155,48 @@ object Speaker {
             warm(context)
             return
         }
+        speak(engine, text, onFirstAudio)
+    }
+
+    private fun speak(engine: TextToSpeech, text: String, onFirstAudio: (Long) -> Unit) {
         val id = "parachute-${utterance.incrementAndGet()}"
+        started.clear() // A new line replaces the others.
         started[id] = onFirstAudio
         current = id
-        engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, id)
+        if (engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, id) == TextToSpeech.ERROR) {
+            Log.w(TAG, "the phone's voice refused a line")
+            started.remove(id)
+            ended(text)
+        }
     }
 
     @Synchronized
     private fun onInit(status: Int) {
-        val engine = tts ?: return
+        val engine = tts
+        if (engine == null) early = status
         if (status != TextToSpeech.SUCCESS) {
             Log.w(TAG, "text-to-speech unavailable ($status)")
-            engine.shutdown()
+            engine?.shutdown()
             tts = null
+            ready = false
+            pending?.let { ended(it.first) }
             pending = null
-            speaking = null
             return
         }
+        if (engine == null) return
         ready = true
         engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(utteranceId: String?) {
                 started.remove(utteranceId)?.invoke(SystemClock.uptimeMillis())
             }
+            override fun onStop(utteranceId: String?, interrupted: Boolean) { started.remove(utteranceId) }
             override fun onDone(utteranceId: String?) { started.remove(utteranceId); if (utteranceId == current) speaking?.let { ended(it) } }
             @Deprecated("Deprecated in Java")
             override fun onError(utteranceId: String?) { started.remove(utteranceId); if (utteranceId == current) speaking?.let { ended(it) } }
         })
         pending?.let { (text, cb) ->
             pending = null
-            val id = "parachute-${utterance.incrementAndGet()}"
-            started[id] = cb
-            current = id
-            engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, id)
+            speak(engine, text, cb)
         }
     }
 }

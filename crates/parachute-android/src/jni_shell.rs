@@ -4,6 +4,7 @@
 //!
 //! JNI entry points must export unmangled symbols, so this one module allows `unsafe_code`.
 #![allow(unsafe_code)]
+use crate::runs::Runs;
 use crate::{AndroidPlatform, CallError, Transport};
 use jni::JNIEnv;
 use jni::objects::{JClass, JObject, JString, JValue};
@@ -11,15 +12,14 @@ use jni::sys::jstring;
 use parachute_core::{Backend, Program, Session, view};
 use serde_json::{Value, json};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
-/// The task in flight: its id (chosen by the app) and its stop flag.
-static RUNNING: Mutex<Option<(i64, Arc<AtomicBool>)>> = Mutex::new(None);
+/// The task in flight and its Stop.
+static RUNS: Mutex<Runs> = Mutex::new(Runs::new());
 
-fn running() -> std::sync::MutexGuard<'static, Option<(i64, Arc<AtomicBool>)>> {
-    // The guarded value is a plain pair, so a poisoned lock is still usable.
-    RUNNING.lock().unwrap_or_else(|e| e.into_inner())
+fn runs() -> std::sync::MutexGuard<'static, Runs> {
+    // The guarded value is plain data, so a poisoned lock is still usable.
+    RUNS.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 struct Jni<'a, 'l> {
@@ -103,10 +103,9 @@ fn run(transport: Jni, request: &str) -> Value {
             }
         }
         "task" => {
-            let cancel = Arc::new(AtomicBool::new(false));
-            *running() = Some((req["id"].as_i64().unwrap_or(0), Arc::clone(&cancel)));
+            let cancel = runs().start(req["id"].as_i64().unwrap_or(0));
             let out = crate::ondevice::run_task(transport, &req, cancel);
-            *running() = None;
+            runs().end();
             out
         }
         "test_model" => crate::ondevice::test_model(&req),
@@ -127,18 +126,14 @@ pub extern "system" fn Java_dev_parachute_android_Core_nativeVersion<'l>(
         .unwrap_or(std::ptr::null_mut())
 }
 
-/// Stops task `id` if it is the one running. Safe from any thread; returns at once.
+/// Stops task `id`: now if it is running, else as soon as it starts. Safe from any thread; returns at once.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_parachute_android_Core_nativeCancel<'l>(
     _env: JNIEnv<'l>,
     _class: JClass<'l>,
     id: jni::sys::jlong,
 ) {
-    if let Some((running_id, cancel)) = running().as_ref()
-        && *running_id == id
-    {
-        cancel.store(true, Ordering::Relaxed);
-    }
+    runs().cancel(id);
 }
 
 #[unsafe(no_mangle)]
