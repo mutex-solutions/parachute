@@ -14,6 +14,7 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.util.Log
 import dev.parachute.android.AppSettings
+import dev.parachute.android.Diag
 import dev.parachute.android.VoiceTiming
 import java.io.File
 import java.util.Locale
@@ -54,11 +55,15 @@ class VoiceInput(
     var speech = false
         private set
 
+    private var finalWaitMs = FINAL_WAIT_MS
+
     /** Silence that ends the turn, from the turn detection preset. */
     private var endSilenceMs = Capture.END_SILENCE_MS
 
-    fun start(settings: AppSettings, testAudio: File? = null) {
+    /** [answer]: the words may allow something, so the recognizer gets longer to send its final text. */
+    fun start(settings: AppSettings, testAudio: File? = null, answer: Boolean = false) {
         cancel()
+        finalWaitMs = if (answer) ANSWER_FINAL_WAIT_MS else FINAL_WAIT_MS
         endSilenceMs = settings.endSilenceMs
         val id = ++session
         listening = true
@@ -131,7 +136,7 @@ class VoiceInput(
                 }
                 main.post { if (id == session) onState(State.TRANSCRIBING, "Transcribing…") }
                 val text = transcribe(heard.wav)
-                val timing = VoiceTiming(engine, heard.lastVoiceAt, heard.endpointAt, SystemClock.uptimeMillis())
+                val timing = VoiceTiming(engine, heard.lastVoiceAt, heard.endpointAt, SystemClock.uptimeMillis(), if (heard.loud) "" else "faint")
                 main.post { deliver(id, text, timing) }
             } catch (e: Exception) {
                 Log.w(TAG, "scribe failed: ${e.javaClass.simpleName}")
@@ -182,18 +187,30 @@ class VoiceInput(
             private var lastVoiceAt = 0L
             private var endpointAt = 0L
 
+            /** The loudest moment the recognizer reported; none yet is as good as silence. */
+            private var peakDb = Float.NEGATIVE_INFINITY
+
             /** Of this turn and of this engine: the on-device one may have been replaced by the default service. */
             private fun current(block: () -> Unit) { if (id == session && recognizer === r) block() }
             private fun texts(b: Bundle?) = b?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
-            private fun finish(text: String) {
+            /** [final]: the recognizer's last word, with its [confidence] (0..1, below 0 when it has none). */
+            private fun finish(text: String, final: Boolean = false, confidence: Float = -1f) {
                 val now = SystemClock.uptimeMillis()
                 val end = if (endpointAt > 0) endpointAt else now
-                deliver(id, text, VoiceTiming(engine, if (lastVoiceAt > 0) minOf(lastVoiceAt, end) else end, end, now))
+                val doubt = when {
+                    !final -> "partial"
+                    peakDb < ANSWER_RMS_DB -> "faint"
+                    confidence > 0f && confidence < ANSWER_CONFIDENCE -> "unsure"
+                    else -> ""
+                }
+                Diag.log(TAG, "heard: final=$final peak=$peakDb dB confidence=$confidence ${doubt.ifEmpty { "clear" }}")
+                deliver(id, text, VoiceTiming(engine, if (lastVoiceAt > 0) minOf(lastVoiceAt, end) else end, end, now, doubt))
             }
 
             override fun onReadyForSpeech(params: Bundle?) { Log.d(TAG, "ready") }
             override fun onBeginningOfSpeech() = current { Log.d(TAG, "speech began"); speech = true; lastVoiceAt = SystemClock.uptimeMillis() }
             override fun onRmsChanged(rmsdB: Float) = current {
+                peakDb = maxOf(peakDb, rmsdB)
                 if (rmsdB >= VOICE_RMS_DB && endpointAt == 0L) lastVoiceAt = SystemClock.uptimeMillis()
                 // Recognizers report about -2 dB (quiet) to 10 dB (loud).
                 onLevel(((rmsdB + 2f) / 12f).coerceIn(0f, 1f))
@@ -207,7 +224,7 @@ class VoiceInput(
                 feeding = false
                 onState(State.TRANSCRIBING, partial.ifBlank { "Transcribing…" })
                 // Some engines never send a final. Use the last partial if they stay silent.
-                main.postDelayed({ current { finish(partial) } }, FINAL_WAIT_MS)
+                main.postDelayed({ current { finish(partial) } }, finalWaitMs)
             }
 
             override fun onPartialResults(partialResults: Bundle?) = current {
@@ -219,7 +236,12 @@ class VoiceInput(
                 }
             }
 
-            override fun onResults(results: Bundle?) = current { Log.d(TAG, "final"); finish(texts(results).firstOrNull().orEmpty().ifBlank { partial }) }
+            override fun onResults(results: Bundle?) = current {
+                Log.d(TAG, "final")
+                val text = texts(results).firstOrNull().orEmpty()
+                val confidence = results?.getFloatArray(SpeechRecognizer.CONFIDENCE_SCORES)?.firstOrNull() ?: -1f
+                if (text.isBlank()) finish(partial) else finish(text, final = true, confidence)
+            }
 
             override fun onError(error: Int) = current {
                 Log.i(TAG, "recognizer error $error ($engine)")
@@ -279,7 +301,14 @@ class VoiceInput(
     private companion object {
         const val TAG = "ParachuteVoice"
         const val FINAL_WAIT_MS = 1_500L
+        const val ANSWER_FINAL_WAIT_MS = 4_000L
         const val VOICE_RMS_DB = 2f
+
+        /** Quieter than this at its loudest, a "yes" was not said to this phone (about -2 is silence, 10 is loud). */
+        const val ANSWER_RMS_DB = 2f
+
+        /** Below this the recognizer itself was guessing. */
+        const val ANSWER_CONFIDENCE = 0.5f
 
         /** ERROR_CLIENT, ERROR_SERVER, ERROR_LANGUAGE_NOT_SUPPORTED, ERROR_LANGUAGE_UNAVAILABLE, ERROR_SERVER_DISCONNECTED, ERROR_CANNOT_CHECK_SUPPORT. */
         val ON_DEVICE_FALLBACK = setOf(4, 5, 11, 12, 13, 14)

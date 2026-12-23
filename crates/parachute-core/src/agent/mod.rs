@@ -1,6 +1,9 @@
 //! The agent loop, shared by every platform: observe → plan a segment → run it
 //! locally → repeat, then verify the end state independently.
+pub mod aloud;
 pub mod ask;
+pub mod confidential;
+pub mod consent;
 pub mod decider;
 pub mod fastpath;
 pub mod http_error;
@@ -15,6 +18,7 @@ pub mod risk;
 pub mod say;
 pub mod segment;
 pub mod shell_line;
+mod shell_words;
 pub mod sse;
 
 use crate::{Backend, Program, view};

@@ -58,7 +58,7 @@ class PlanTest : AppTest() {
         planFirst(answers)
         val s = session(); type(s, "dark mode")
         until("the plan listens") { UiBus.current is UiState.Plan && mic(s) && Speaker.speaking?.contains("Settings") == true }
-        recognizer().triggerOnResults(words("go ahead"))
+        recognizer().triggerOnRmsChanged(8f); recognizer().triggerOnResults(words("go ahead"))
         until("answered") { answers.isNotEmpty() }
         assertEquals("go ahead", answers[0].optString("said"))
     }
@@ -68,7 +68,7 @@ class PlanTest : AppTest() {
         planFirst(answers)
         val s = session(); type(s, "dark mode")
         until("the plan listens") { UiBus.current is UiState.Plan && mic(s) && Speaker.speaking?.contains("Settings") == true }
-        recognizer().triggerOnResults(words("I'll open settings")); idle(100); Thread.sleep(100)
+        recognizer().triggerOnRmsChanged(8f); recognizer().triggerOnResults(words("I'll open settings")); idle(100); Thread.sleep(100)
         assertTrue(PlanCheck.pending)
     }
 

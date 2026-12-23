@@ -27,11 +27,16 @@ object Spoken {
     private fun core(request: JSONObject): JSONObject =
         runCatching { JSONObject(Core.nativeRun(AndroidHost.shared, request.toString())) }.getOrDefault(JSONObject())
 
-    /** The question for the risky step [what] about [subject], and the same with "I didn't catch that" before it. */
-    fun question(what: String, subject: String): Pair<String, String> {
-        val reply = core(JSONObject().put("op", "question").put("what", what).put("subject", subject))
-        val say = reply.optString("say").ifBlank { "Should I?" }
-        return say to reply.optString("again").ifBlank { "Sorry, I didn't catch that. $say" }
+    /** The question for a risky step; [again] is the same with "I didn't catch that" before it; [tap] answers a yes to a payment. */
+    data class Lines(val say: String, val again: String, val tap: String)
+
+    fun question(step: StepAsk.Step): Lines {
+        val reply = core(
+            JSONObject().put("op", "question").put("what", step.what).put("subject", step.subject).put("app", step.app).put("to", step.to)
+                .put("payment", step.payment),
+        )
+        val say = reply.optString("say").ifBlank { "Look at the pill first. Should I?" }
+        return Lines(say, reply.optString("again").ifBlank { "Sorry, I didn't catch that. $say" }, reply.optString("tap").ifBlank { "This needs a tap on the pill." })
     }
 
     fun heard(text: String, question: String = "", offer: Offer? = null): Meaning {

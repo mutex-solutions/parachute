@@ -228,7 +228,7 @@ class AssistantService : Service(), TaskRunner.Listener {
         listeningSince = now
         micFor = asked()
         speech = false
-        voice.start(settings, audio)
+        voice.start(settings, audio, answer = micFor != null)
         main.removeCallbacks(silence)
         main.postDelayed(silence, IDLE_AFTER_MS)
         // Under a result the pill does not change when the microphone opens: tell the tile and Home.
@@ -399,10 +399,12 @@ class AssistantService : Service(), TaskRunner.Listener {
         }
         Speaker.stop()
         if (question is StepAsk.Question) {
-            StepAsk.said(question, text)
+            StepAsk.said(question, text, timing.doubt)
             return
         }
         if (PlanCheck.pending) {
+            // Words the recognizer did not stand by start nothing: only a no is taken from them.
+            if (timing.doubt.isNotEmpty() && Spoken.heard(text).answer != "no") { listenForAnswer(); return }
             // "Yes", "no", or a change in the user's words: the core reads it (and plans again after a change).
             PlanCheck.said(text)
             return

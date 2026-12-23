@@ -9,6 +9,39 @@ use std::sync::atomic::{AtomicBool, Ordering};
 pub trait Approver {
     /// Return true to let the action through.
     fn approve(&mut self, what: &str) -> bool;
+
+    /// The same, for a front end that asks aloud or must tell a payment from other steps.
+    fn approve_about(&mut self, what: &str, about: &About) -> bool {
+        let _ = about;
+        self.approve(what)
+    }
+}
+
+/// What a risky step is about, beside its text. Text from the screen: for a question, not for a
+/// decision, except [`About::payment`], which only makes the question stricter.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct About {
+    /// The app in front, as the platform names it ("org.telegram.desktop").
+    pub app: String,
+    /// The open chat, when a message would be sent and the window's title names it.
+    pub to: String,
+    /// It spends or moves money: a spoken yes is not enough, it takes a tap.
+    pub payment: bool,
+}
+
+impl About {
+    /// About the step `what` ([`risky_label`]) on the screen `ui`.
+    pub fn step(ui: &Ui, what: &str) -> Self {
+        Self {
+            app: ui.app.clone().unwrap_or_default(),
+            to: if sends_on_enter(ui) {
+                chat_name(ui)
+            } else {
+                String::new()
+            },
+            payment: risk::is_payment(ui, what),
+        }
+    }
 }
 
 /// Denies everything risky (for MCP and non-interactive runs without `--yes`).
@@ -114,6 +147,13 @@ fn risky_key(ui: &Ui, chord: &str) -> Option<String> {
     if !has("enter") && !has("space") {
         return None;
     }
+    // Enter in a field of a checkout form places the order.
+    if has("enter") && risk::on_payment_page(ui) && risk::focused(ui).is_none_or(risk::takes_text) {
+        return Some(format!(
+            "press {chord} in {} (a payment page)",
+            app_name(ui, "this app")
+        ));
+    }
     if has("tab") {
         return risky_press_after_tab(ui);
     }
@@ -186,6 +226,39 @@ fn sends_on_enter(ui: &Ui) -> bool {
         // "element" only as a whole part: elementary OS apps are no chats.
         || parts.clone().any(|p| p == "element" || CHATS.iter().any(|c| p.starts_with(c)))
         || parts.any(|p| BROWSERS.contains(&p)) && chat_page(ui)
+}
+
+/// The chat that is open, going by the window's title: "(3) Anna – Telegram" → "Anna",
+/// "general (Channel) - Acme - Slack" → "general". Empty when the title names only the app.
+fn chat_name(ui: &Ui) -> String {
+    let title = printable(ui.window.as_deref().unwrap_or(""))
+        .replace(['–', '—', '|', '•'], "-")
+        .replace(" - ", "\n");
+    title
+        .lines()
+        .map(|part| {
+            // "(3)" unread, "(Channel)", "#general", "* new"
+            let mut out = String::new();
+            let mut depth = 0;
+            for c in part.chars() {
+                match c {
+                    '(' => depth += 1,
+                    ')' if depth > 0 => depth -= 1,
+                    c if depth == 0 => out.push(c),
+                    _ => {}
+                }
+            }
+            out.trim_matches(|c: char| !c.is_alphanumeric()).to_string()
+        })
+        .find(|part| {
+            let low = part.to_lowercase();
+            let first = low.split_whitespace().next().unwrap_or("");
+            !low.is_empty()
+                && !CHATS.contains(&first)
+                && !["element", "messenger", "messages"].contains(&first)
+                && !low.split_whitespace().any(|w| BROWSERS.contains(&w))
+        })
+        .unwrap_or_default()
 }
 
 /// Whether the page in this browser window is a chat's web app, going by its title. Enter in the
@@ -417,18 +490,23 @@ impl<B: Backend + ?Sized> Backend for Guarded<'_, B> {
             return Err(DispatchError::Denied);
         }
         if let Some(label) = risky_label(self.inner.snapshot(), &effect) {
+            let about = About::step(self.inner.snapshot(), &label);
             self.inner.asking(&effect);
-            if !self.approver.approve(&label) {
+            if !self.approver.approve_about(&label, &about) {
                 self.refused.push(label);
                 return Err(DispatchError::Denied);
             }
             // The user may have taken a while. Act only if what they approved is still there:
-            // read again, and the same effect must still earn the same label.
+            // read again, and the same effect must still earn the same label, in the same app and
+            // chat, and must not have become a payment.
             self.inner.refresh();
             if self.cancelled() {
                 return Err(DispatchError::Denied);
             }
-            if risky_label(self.inner.snapshot(), &effect).as_deref() != Some(label.as_str()) {
+            let now = self.inner.snapshot();
+            if risky_label(now, &effect).as_deref() != Some(label.as_str())
+                || About::step(now, &label) != about
+            {
                 return Err(DispatchError::Stale);
             }
         }
@@ -519,6 +597,79 @@ mod tests {
             assert_eq!(guarded.dispatch(click.clone()), expected);
             assert!(guarded.refused.is_empty());
             assert_eq!(screen.delivered, usize::from(!changes));
+        }
+    }
+
+    fn on(app: &str, window: &str, button: &str) -> Ui {
+        Ui {
+            app: Some(app.into()),
+            window: Some(window.into()),
+            nodes: vec![Node::new(1, "button", button)],
+            ..Ui::default()
+        }
+    }
+
+    #[test]
+    fn a_payment_is_told_from_other_steps() {
+        let about = |ui: &Ui| {
+            let click = Effect::Act {
+                window: "w".into(),
+                id: 1,
+                action: Action::Click,
+            };
+            let label = risky_label(ui, &click).expect("risky");
+            About::step(ui, &label)
+        };
+        for ui in [
+            on("chromium", "Shop", "Pay $49.00"),
+            on("chromium", "Shop", "Buy It Now"),
+            on("chromium", "Shop", "Place order"),
+            on("chromium", "Checkout - Shop", "Continue"),
+            on("chromium", "Shop", "Subscribe for 9,99 €"),
+            on("com.mybank.android", "", "Confirm"),
+            on("com.paypal.android", "", "Send"),
+            on("chromium", "", "Chuyển tiền"),
+            on("chromium", "", "立即支付"),
+        ] {
+            assert!(about(&ui).payment, "{ui:?}");
+        }
+        for ui in [
+            on("chromium", "Inbox - Gmail", "Send"),
+            on("files", "Downloads", "Delete"),
+            on("dialer", "", "Call"),
+            on("chromium", "YouTube", "Subscribe"),
+        ] {
+            assert!(!about(&ui).payment, "{ui:?}");
+        }
+    }
+
+    #[test]
+    fn enter_in_a_checkout_form_asks_as_a_payment() {
+        let mut ui = on("chromium", "Checkout - Shop", "x");
+        ui.nodes.push(Node::new(2, "input", "Card number"));
+        ui.focus = Some(2);
+        let enter = Effect::Key {
+            window: "w".into(),
+            chord: "Enter".into(),
+        };
+        let label = risky_label(&ui, &enter).expect("asks");
+        assert!(About::step(&ui, &label).payment);
+        ui.window = Some("Search - Shop".into());
+        assert!(risky_label(&ui, &enter).is_none());
+    }
+
+    #[test]
+    fn the_open_chat_is_named_by_the_title() {
+        for (app, title, to) in [
+            ("org.telegram.desktop", "Anna – (3)", "Anna"),
+            ("org.telegram.desktop", "(3) Anna", "Anna"),
+            ("org.telegram.desktop", "Telegram (3)", ""),
+            ("Slack", "general (Channel) - Acme - Slack", "general"),
+            ("discord", "Discord | #general | Rust", "general"),
+            ("chromium", "Discord | #general | Rust - Chromium", "general"),
+            ("chromium", "WhatsApp - Chromium", ""),
+        ] {
+            assert_eq!(About::step(&on(app, title, "x"), "").to, to, "{title}");
         }
     }
 

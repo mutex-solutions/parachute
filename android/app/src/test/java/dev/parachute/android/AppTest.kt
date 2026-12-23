@@ -73,7 +73,7 @@ abstract class AppTest {
                 "task" -> { started.add(q.getString("task")); script(host).toString() }
                 // The core's own answers for the texts used here.
                 "turn" -> if (q.getString("text").endsWith(" and")) """{"ok":true,"sense":"incomplete","max_silence_ms":1600}""" else """{"ok":true,"sense":"complete"}"""
-                "question" -> """{"ok":true,"say":"$ASKED","again":"Sorry, I didn't catch that. $ASKED"}"""
+                "question" -> """{"ok":true,"say":"$ASKED","again":"Sorry, I didn't catch that. $ASKED","tap":"$TAP"}"""
                 "heard" -> meaning(q)
                 else -> """{"ok":true}"""
             }
@@ -86,7 +86,10 @@ abstract class AppTest {
     protected var longText = false
     private val pill = UiBus.StateListener { s -> if (s is UiState.Approval && !longText) UiBus.readable = s.id }
 
-    protected companion object { const val ASKED = "Delete it?" }
+    protected companion object { const val ASKED = "Delete it?"; const val TAP = "A payment needs a tap on the pill." }
+
+    /** The core calls the risky step a payment. */
+    protected var payment = false
 
     @After fun tearDownPhone() {
         release.countDown()
@@ -119,7 +122,7 @@ abstract class AppTest {
     /** A task whose script asks about one risky step; [allowed] gets what the app told the core. */
     protected fun riskyStep(allowed: MutableList<Boolean>) {
         script = { host ->
-            val yes = JSONObject(host.call("approve", JSONObject().put("what", "click \"Delete\"").toString())).getJSONObject("result").getBoolean("approved")
+            val yes = JSONObject(host.call("approve", JSONObject().put("what", "click \"Delete\"").put("payment", payment).toString())).getJSONObject("result").getBoolean("approved")
             allowed.add(yes)
             if (yes) done() else JSONObject().put("ok", true).put("user_text", "I stopped before a step that needs your OK.")
                 .put("outcome", JSONObject().put("ok", false).put("end", "refused").put("summary", "stopped before a risky action the user did not approve: click \"Delete\""))
@@ -205,7 +208,7 @@ abstract class AppTest {
     }
 
     /** The recognizer that listens now returns [text]. */
-    protected fun say(text: String) { recognizer().triggerOnResults(words(text)); idle() }
+    protected fun say(text: String, level: Float? = 8f) { level?.let { recognizer().triggerOnRmsChanged(it) }; recognizer().triggerOnResults(words(text)); idle() }
 
     protected fun recognizer(): ShadowSpeechRecognizer = shadowOf(ShadowSpeechRecognizer.getLatestSpeechRecognizer())
     protected fun words(text: String) = Bundle().apply { putStringArrayList(android.speech.SpeechRecognizer.RESULTS_RECOGNITION, arrayListOf(text)) }

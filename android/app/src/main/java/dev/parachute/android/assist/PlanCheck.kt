@@ -81,7 +81,7 @@ object PlanCheck {
     /** A spoken answer, in the user's words: the core decides whether it is a yes, a no or a change to the plan. */
     fun said(text: String) = finish(JSONObject().put("said", text))
 
-    /** The host method: `plan {"summary","question","round"}` ([QUESTION] is said instead of the core's) -> `{"ok":true,"result":{"answer":..} | {"said":..}}`. */
+    /** The host method: `plan {"summary","say","question","round"}`; `say` is the plan without anything private ([QUESTION] is said instead of the core's) -> `{"ok":true,"result":{"answer":..} | {"said":..}}`. */
     fun host(argsJson: String): String {
         val args = JSONObject(argsJson)
         val summary = args.optString("summary")
@@ -89,7 +89,7 @@ object PlanCheck {
         val context: Context? = AssistantService.live ?: PhoneUseAccessibilityService.instance
         val settings = context?.let { SettingsStore(it).load() }
         val result = askBlocking(summary) {
-            if (context != null && settings != null && settings.speak) Speaker.say(context, "$summary $QUESTION", settings)
+            if (context != null && settings != null && settings.speak) Speaker.say(context, "${args.optString("say").ifBlank { summary }} $QUESTION", settings)
         }
         Speaker.stop()
         return JSONObject().put("ok", true).put("result", result).toString()

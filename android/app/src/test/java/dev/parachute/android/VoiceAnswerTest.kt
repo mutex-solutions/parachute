@@ -34,6 +34,110 @@ class VoiceAnswerTest : AppTest() {
         assertEquals(listOf(true), allowed)
     }
 
+    /** prepub-astra C1: "yes" as a partial, then an error, allowed the step. */
+    @Test fun aPartialYesBeforeAnErrorIsNoYes() {
+        val s = asking()
+        recognizer().triggerOnRmsChanged(8f); recognizer().triggerOnPartialResults(words("yes"))
+        recognizer().triggerOnError(android.speech.SpeechRecognizer.ERROR_SERVER); idle()
+        until("it asks again") { idle(20); mic(s) }
+        assertTrue("$allowed", allowed.isEmpty())
+        say("yes")
+        until("answered") { allowed.isNotEmpty() }
+        assertEquals(listOf(true), allowed)
+    }
+
+    /** prepub-astra C1: the "no" came after the wait for a final text, and the partial "yes" had allowed the step. */
+    @Test fun aPartialYesDoesNotOutrunTheFinalNo() {
+        asking()
+        val hearing = recognizer()
+        hearing.triggerOnRmsChanged(8f); hearing.triggerOnPartialResults(words("yes")); hearing.triggerOnEndOfSpeech()
+        idle(1_501)
+        hearing.triggerOnResults(words("no")); idle()
+        until("answered") { allowed.isNotEmpty() }
+        assertEquals(listOf(false), allowed)
+    }
+
+    @Test fun aPartialYesWithoutAnyFinalAllowsNothing() {
+        val s = asking()
+        repeat(2) {
+            until("it listens") { idle(20); mic(s) }
+            recognizer().triggerOnRmsChanged(8f); recognizer().triggerOnPartialResults(words("yes")); recognizer().triggerOnEndOfSpeech()
+            idle(5_000)
+        }
+        until("answered") { allowed.isNotEmpty() }
+        assertEquals(listOf(false), allowed)
+    }
+
+    @Test fun anEmptyFinalDoesNotMakeThePartialAYes() {
+        val s = asking()
+        recognizer().triggerOnRmsChanged(8f); recognizer().triggerOnPartialResults(words("yes")); recognizer().triggerOnResults(words("")); idle()
+        until("it asks again") { idle(20); mic(s) }
+        assertTrue("$allowed", allowed.isEmpty())
+    }
+
+    @Test fun aPartialNoStillRefuses() {
+        asking()
+        recognizer().triggerOnPartialResults(words("no")); recognizer().triggerOnError(android.speech.SpeechRecognizer.ERROR_SERVER); idle()
+        until("answered") { allowed.isNotEmpty() }
+        assertEquals(listOf(false), allowed)
+    }
+
+    /** prepub-voice-safety M2: a yes 30 to 50 dB down, as from another room, allowed the step. */
+    @Test fun aFaintYesIsNoYes() {
+        for (level in listOf(-2f, null)) {
+            allowed.clear()
+            val s = asking()
+            say("yes", level)
+            until("it asks again") { idle(20); mic(s) }
+            say("yes", level)
+            until("answered") { allowed.isNotEmpty() }
+            assertEquals("$level", listOf(false), allowed)
+            until("the task ends") { !TaskRunner.running }; s.onDestroy(); idle()
+        }
+    }
+
+    @Test fun aYesTheRecognizerDoubtsIsNoYes() {
+        val s = asking()
+        recognizer().triggerOnRmsChanged(8f)
+        recognizer().triggerOnResults(words("yes").apply { putFloatArray(android.speech.SpeechRecognizer.CONFIDENCE_SCORES, floatArrayOf(0.2f)) }); idle()
+        until("it asks again") { idle(20); mic(s) }
+        assertTrue("$allowed", allowed.isEmpty())
+    }
+
+    @Test fun aPaymentTakesATapAndNoSpokenYes() {
+        payment = true
+        settings { it.copy(voiceOut = "phone") }
+        val s = asking()
+        say("yes")
+        until("it says what is needed") { idle(20); Speaker.lastSaid == TAP }
+        until("it listens on, for a no") { idle(20); mic(s) }
+        say("yes"); idle(500)
+        assertTrue("$allowed", allowed.isEmpty())
+        UiBus.act(UiAction.Answer((UiBus.current as UiState.Approval).id, true))
+        until("answered") { allowed.isNotEmpty() }
+        assertEquals(listOf(true), allowed)
+    }
+
+    @Test fun aPaymentIsRefusedByASpokenNo() {
+        payment = true
+        asking(); say("no")
+        until("answered") { allowed.isNotEmpty() }
+        assertEquals(listOf(false), allowed)
+    }
+
+    @Test fun aPartialYesStartsNoPlan() {
+        val answers = CopyOnWriteArrayList<JSONObject>()
+        planFirst(answers)
+        val s = session(); type(s, "open settings")
+        until("the plan is asked") { idle(20); dev.parachute.android.assist.PlanCheck.pending && mic(s) }
+        recognizer().triggerOnPartialResults(words("yes")); recognizer().triggerOnError(android.speech.SpeechRecognizer.ERROR_SERVER); idle(300)
+        assertTrue("$answers", answers.isEmpty())
+        until("it listens on") { idle(20); mic(s) }
+        say("yes")
+        until("answered") { answers.isNotEmpty() }
+        assertEquals("yes", answers[0].optString("said"))
+    }
+
     @Test fun aSpokenNoIsANo() {
         asking(); say("no")
         until("answered") { allowed.isNotEmpty() }

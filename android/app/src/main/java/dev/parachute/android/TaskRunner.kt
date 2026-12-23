@@ -23,6 +23,11 @@ data class VoiceTiming(
     /** When the recognizer decided the speaker had finished. */
     val endpointAt: Long,
     val transcriptAt: Long,
+    /**
+     * Why these words cannot allow a risky step, or "" when they can: `partial` (the recognizer gave no final text),
+     * `faint` (barely audible), `unsure` (the recognizer's own low confidence). A no or a stop counts all the same.
+     */
+    val doubt: String = "",
 )
 
 /**
@@ -447,9 +452,10 @@ object TaskRunner {
                 OK
             }
             "approve" -> {
-                val what = JSONObject(argsJson).optString("what")
+                val args = JSONObject(argsJson)
+                val what = args.optString("what")
                 line("asking you: $what", "approval asked")
-                val yes = ask(what)
+                val yes = ask(what, args.optBoolean("payment"))
                 line(if (yes) "you allowed: $what" else "you did not allow: $what", if (yes) "approval given" else "approval refused")
                 JSONObject().put("ok", true).put("result", JSONObject().put("approved", yes)).toString()
             }
@@ -467,9 +473,10 @@ object TaskRunner {
 
         /**
          * Shows the question on the pill and waits for the tap. No overlay to show it on, no answer within
-         * [APPROVAL_MS], or Stop all mean no: a risky step is never approved by default.
+         * [APPROVAL_MS], or Stop all mean no: a risky step is never approved by default. A [payment] takes the tap;
+         * no spoken yes allows it.
          */
-        private fun ask(what: String): Boolean {
+        private fun ask(what: String, payment: Boolean): Boolean {
             if (com.phoneuse.service.PhoneUseAccessibilityService.instance == null || stopped) return false
             val p = Pending(synchronized(TaskRunner) { nextApproval++ })
             pending = p
@@ -488,7 +495,7 @@ object TaskRunner {
                 ),
             )
             // Said aloud too, short, and the microphone opens for the answer. What was typed is never read out.
-            dev.parachute.android.assist.StepAsk.begin(p.id, what, about?.name.orEmpty()) { yes -> p.answer(yes == true, clear = yes != null) }
+            dev.parachute.android.assist.StepAsk.begin(p.id, dev.parachute.android.assist.StepAsk.Step(what, about?.name.orEmpty(), about?.app.orEmpty(), draft?.to.orEmpty(), payment)) { yes -> p.answer(yes == true, clear = yes != null) }
             // The countdown stands still while the user's finger reads a long question.
             var answered = false
             while (!answered && clock.left(SystemClock.uptimeMillis()) > 0) {

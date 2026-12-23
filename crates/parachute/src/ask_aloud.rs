@@ -7,19 +7,21 @@
 //! - Only a clear yes that began after the question was heard lets the step through. Words
 //!   recorded under Parachute's own voice never do.
 //! - An answer that is neither yes nor no is asked again, once. Then the step is refused.
+//! - A payment takes no spoken yes at all, only a click, a key or a typed line. A spoken no counts.
+//! - A yes that was barely audible is asked again: it may come from the next room or a television.
 //! - Silence until the time is up is "No answer", not a no.
 //! - Stop, Esc and closing outrank every answer. With a pill, the pill decides which came first.
 
 use crate::ui::{self, APPROVAL_TIMEOUT, Card};
 use parachute_core::agent::ask::{self, Consent};
-use parachute_core::agent::policy::Approver;
+use parachute_core::agent::policy::{About, Approver};
 use parachute_core::agent::risk::printable;
 use parachute_core::ui_event::{Refusal, UiEvent};
 use parachute_voice::control::{Answer, Control, Phase};
 use parachute_voice::hear::Heard;
 use parachute_voice::session::{Ear, Mode};
 use parachute_voice::speaker::Voice;
-use parachute_voice::utterance;
+use parachute_voice::{pcm, utterance};
 use std::cell::Cell;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, channel};
@@ -123,9 +125,9 @@ impl VoiceStep<'_> {
         }
     }
 
-    fn ask(&self, what: &str, card: Option<&Card>) -> End {
+    fn ask(&self, what: &str, about: &About, card: Option<&Card>) -> End {
         let sig = &self.ctl.signals;
-        let mut question = ask::question(what, "");
+        let mut question = ask::question(what, "", about);
         let short = question.clone();
         let mut asked = Instant::now();
         let deadline = asked + self.wait;
@@ -199,6 +201,17 @@ impl VoiceStep<'_> {
             } else {
                 match ask::consent(&h.text, &short) {
                     Consent::Yes if h.over_own_voice => Consent::Unclear,
+                    Consent::Yes if !pcm::said_to_the_microphone(&h.pcm) => {
+                        eprintln!("parachute listen: too quiet for a yes: {:?}", h.text);
+                        Consent::Unclear
+                    }
+                    Consent::Yes if about.payment => {
+                        eprintln!("parachute listen: a payment needs a tap: {:?}", h.text);
+                        question = ask::NEEDS_A_TAP.into();
+                        asked = Instant::now();
+                        (self.say)(&question, true);
+                        continue;
+                    }
                     c => c,
                 }
             };
@@ -239,6 +252,10 @@ impl VoiceStep<'_> {
 
 impl Approver for VoiceStep<'_> {
     fn approve(&mut self, what: &str) -> bool {
+        self.approve_about(what, &About::default())
+    }
+
+    fn approve_about(&mut self, what: &str, about: &About) -> bool {
         if self.over() {
             return false;
         }
@@ -253,7 +270,7 @@ impl Approver for VoiceStep<'_> {
             while rx.try_recv().is_ok() {}
             eprint!("{}", crate::approval_question(what));
         }
-        let mut end = self.ask(what, card.as_ref());
+        let mut end = self.ask(what, about, card.as_ref());
         // The question may still be playing when a click answers it. After a stop the session
         // cuts it itself, and what plays now may be its "Okay, stopped".
         if !self.over() || self.ctl.signals.dismissed() {
@@ -329,7 +346,7 @@ mod tests {
     use std::sync::atomic::AtomicUsize;
 
     const STEP: &str = "run `rm -rf ~/secret-plans`";
-    const QUESTION: &str = "Run a command that deletes files?";
+    const QUESTION: &str = "I won't read the name out, so look at the pill first. Delete something and everything in it for good?";
 
     /// Hears one of its texts by how loud the recording is.
     struct ByLoudness(Vec<(i16, &'static str)>);
@@ -375,6 +392,8 @@ mod tests {
         /// Heard before the question, and still waiting to be read.
         leftover: Option<i16>,
         wait: Duration,
+        /// The step moves money.
+        payment: bool,
         /// Runs each time something is said: the text, the microphone, the control socket.
         on_say: &'a dyn Fn(&str, &Paced, &Path),
     }
@@ -389,6 +408,7 @@ mod tests {
                 card: RefCell::new(None),
                 leftover: None,
                 wait: Duration::from_millis(2500),
+                payment: false,
                 on_say: &silence,
             }
         }
@@ -440,7 +460,13 @@ mod tests {
                 refused: &refused,
                 wait: self.wait,
             }
-            .approve(STEP);
+            .approve_about(
+                STEP,
+                &About {
+                    payment: self.payment,
+                    ..About::default()
+                },
+            );
             drop(ear);
             (allowed, said.into_inner(), refused.get())
         }
@@ -457,6 +483,8 @@ mod tests {
                     && let Some(amp) = answers.get(next.replace(next.get() + 1))
                 {
                     assert!(speak(mic, *amp));
+                    // An unfinished sentence is waited for longer, and a microphone never pauses.
+                    mic.play(&sound(1500, 0));
                 }
             },
             ..Scene::default()
@@ -477,6 +505,62 @@ mod tests {
             !said.iter().any(|s| s.contains("secret") || s.contains("rm")),
             "{said:?}"
         );
+    }
+
+    /// prepub-voice-safety C1, prepub-astra C2: these deleted a folder.
+    #[test]
+    fn small_talk_and_a_cut_off_sentence_allow_nothing() {
+        for words in ["Fine, thank you.", "Yes, the", "Right, thanks."] {
+            let (ok, said, _) = answers(&[(8000, words)], &[8000, 8000]);
+            assert!(!ok, "{words}");
+            assert_eq!(said, [QUESTION.to_string(), again(), NO_ANSWER.into()], "{words}");
+        }
+    }
+
+    #[test]
+    fn a_barely_audible_yes_is_asked_again_and_allows_nothing() {
+        // 300 is about -41 dBFS: the turn detection hears it, but nobody said it to this computer.
+        let (ok, said, _) = answers(&[(300, "Yes.")], &[300, 300]);
+        assert!(!ok);
+        assert_eq!(said, [QUESTION.to_string(), again(), NO_ANSWER.into()]);
+        let (ok, _, _) = answers(&[(300, "Yes."), (8000, "Yes.")], &[300, 8000]);
+        assert!(ok, "said again, aloud");
+    }
+
+    #[test]
+    fn a_payment_takes_a_tap_and_no_spoken_yes() {
+        let run = |word: &'static str, card: Option<Card>| {
+            Scene {
+                hears: vec![(8000, word)],
+                payment: true,
+                wait: Duration::from_millis(4000),
+                card: RefCell::new(card),
+                on_say: &|text, mic, _| {
+                    if text.ends_with('?') {
+                        assert!(speak(mic, 8000));
+                    }
+                },
+                ..Scene::default()
+            }
+            .run()
+        };
+        let (ok, said, _) = run("Yes.", None);
+        assert!(!ok, "{said:?}");
+        assert!(
+            said[0].starts_with("This is a payment, so it needs a tap on the pill."),
+            "{said:?}"
+        );
+        assert_eq!(said[1..], [ask::NEEDS_A_TAP, NO_ANSWER]);
+        let (ok, said, _) = run("No.", None);
+        assert!(!ok && said.last().is_some_and(|s| s == NO), "{said:?}");
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(2200));
+            tx.send(Ok(()))
+        });
+        let (ok, said, _) = run("Yes.", Some(Card { id: 1, reply: rx }));
+        assert!(ok, "the tap: {said:?}");
+        assert_eq!(said[1..], [ask::NEEDS_A_TAP, YES]);
     }
 
     #[test]

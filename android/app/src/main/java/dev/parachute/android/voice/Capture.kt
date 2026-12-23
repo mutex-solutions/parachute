@@ -79,8 +79,8 @@ class FileSource(file: File) : PcmSource {
     }
 }
 
-/** One utterance: WAV bytes, and when its speech ended and when the end was decided (uptime milliseconds). */
-class Utterance(val wav: ByteArray, val lastVoiceAt: Long, val endpointAt: Long)
+/** One utterance: [loud] when it was said to this phone and not somewhere in the next room; WAV bytes, and when its speech ended and when the end was decided (uptime milliseconds). */
+class Utterance(val wav: ByteArray, val lastVoiceAt: Long, val endpointAt: Long, val loud: Boolean = false)
 
 /** Records one utterance and finds its end by loudness. Blocking; run it on a worker thread. */
 class Capture(private val source: PcmSource, private val endSilenceMs: Int = END_SILENCE_MS) {
@@ -103,11 +103,13 @@ class Capture(private val source: PcmSource, private val endSilenceMs: Int = END
         var silenceMs = 0
         var elapsedMs = 0
         var lastVoiceAt = 0L
+        var clearFrames = 0
         while (active) {
             val n = src.read(frame)
             if (n <= 0) break
             elapsedMs += FRAME_MS
             val level = rms(frame, n)
+            if (level >= ANSWER_RMS) clearFrames++
             onLevel((level / 8000.0).coerceIn(0.0, 1.0).toFloat())
             if (elapsedMs <= CALIBRATION_MS) {
                 // The room's noise sets the bar: speech must be clearly louder than it.
@@ -141,7 +143,7 @@ class Capture(private val source: PcmSource, private val endSilenceMs: Int = END
         }
         // Too little real speech is noise; a transcriber invents words for it.
         if (!speechStarted || loudFrames < MIN_SPEECH_MS / FRAME_MS) return null
-        Utterance(wav(pcm.toByteArray()), lastVoiceAt, SystemClock.uptimeMillis())
+        Utterance(wav(pcm.toByteArray()), lastVoiceAt, SystemClock.uptimeMillis(), loud = clearFrames >= ANSWER_FRAMES)
     }
 
     private fun rms(buf: ShortArray, n: Int): Double {
@@ -156,6 +158,9 @@ class Capture(private val source: PcmSource, private val endSilenceMs: Int = END
         const val FRAME_SAMPLES = SAMPLE_RATE * FRAME_MS / 1000
         private const val PREROLL_MS = 400
         private const val SPEECH_RMS = 1000.0
+        /** -38 dBFS for 120 ms, as on the desktop (parachute-voice, pcm.rs). */
+        private const val ANSWER_RMS = 412.0
+        private const val ANSWER_FRAMES = 6
         private const val NOISE_MULTIPLIER = 2.5
         private const val NOISE_FLOOR_MIN = 300.0
         private const val CALIBRATION_MS = 300

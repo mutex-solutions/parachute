@@ -273,6 +273,111 @@ const HARMLESS_LABELS: &[&str] = &[
     "sort order",
 ];
 
+/// Words on a button that spends or moves money. A spoken yes is not enough for these: see
+/// [`is_payment`].
+const PAYMENT: &[&str] = &[
+    "pay",
+    "buy",
+    "sell",
+    "order",
+    "purchase",
+    "checkout",
+    "check out",
+    "book now",
+    "reserve",
+    "donate",
+    "commit to buy",
+    "bid",
+    "transfer",
+    "withdraw",
+    "send money",
+    "top up",
+    "mua",
+    "đặt hàng",
+    "đặt mua",
+    "thanh toán",
+    "chuyển khoản",
+    "chuyển tiền",
+    "kaufen",
+    "bestellen",
+    "bezahlen",
+    "überweisen",
+    "spenden",
+    "comprar",
+    "compra",
+    "pagar",
+    "pedido",
+    "transferir",
+    "donar",
+    "doar",
+    "acheter",
+    "payer",
+    "commander",
+    "passer la commande",
+    "virement",
+    "acquista",
+    "paga",
+    "ordina",
+    "kopen",
+    "betalen",
+    "kup",
+    "zapłać",
+    "zamów",
+    "zamawiam",
+    "satın al",
+    "öde",
+    "купить",
+    "оплатить",
+    "заказать",
+    "оформить заказ",
+    "перевести",
+    "купити",
+    "оплатити",
+    "замовити",
+    "شراء",
+    "دفع",
+    "खरीदें",
+];
+/// The same for scripts written without spaces.
+const PAYMENT_ANYWHERE: &[&str] = &[
+    "購入",
+    "注文",
+    "支払",
+    "振込",
+    "购买",
+    "購買",
+    "支付",
+    "付款",
+    "下单",
+    "转账",
+    "轉帳",
+    "구매",
+    "결제",
+    "주문",
+    "송금",
+    "ซื้อ",
+    "ชำระเงิน",
+];
+/// Parts of the names of apps and sites where any risky press can move money.
+const MONEY_APPS: &[&str] = &[
+    "bank",
+    "banking",
+    "paypal",
+    "venmo",
+    "revolut",
+    "wallet",
+    "cashapp",
+    "zelle",
+    "paisa",
+    "momo",
+    "zalopay",
+    "alipay",
+    "coinbase",
+    "binance",
+    "transferwise",
+    "stripe",
+];
+
 /// Window titles of a payment page.
 const CHECKOUT_TITLES: &[&str] = &[
     "checkout",
@@ -373,6 +478,35 @@ pub fn risky_node(ui: &Ui, node: &Node) -> bool {
             .any(|w| label.starts_with(w) && contains_word(&label, w));
     }
     label.is_empty() && has_any(&title, COMPOSE_TITLES)
+}
+
+/// Whether the window in front is a payment page, going by its title.
+pub fn on_payment_page(ui: &Ui) -> bool {
+    has_any(&fold(ui.window.as_deref().unwrap_or("")), CHECKOUT_TITLES)
+}
+
+/// Whether the risky step `what` on this screen spends or moves money. It errs on the side of yes:
+/// that costs the user a tap, and a no could cost them the money.
+pub fn is_payment(ui: &Ui, what: &str) -> bool {
+    // A command line is no button: "mv payment.pdf old" pays nothing.
+    if what.starts_with("run `") || what.starts_with("type `") {
+        return false;
+    }
+    let step = fold(what);
+    let place = fold(&format!(
+        "{} {}",
+        ui.app.as_deref().unwrap_or(""),
+        ui.window.as_deref().unwrap_or("")
+    ));
+    has_any(&step, PAYMENT)
+        || PAYMENT_ANYWHERE.iter().any(|w| step.contains(w))
+        || super::aloud::amount(what).is_some()
+        || on_payment_page(ui)
+        || place.split(|c: char| !c.is_alphanumeric()).any(|p| {
+            MONEY_APPS
+                .iter()
+                .any(|m| p == *m || p.starts_with(m) || p.ends_with(m))
+        })
 }
 
 /// The keys of a chord as a set, each under one name, so that `shift + del`, `Del+Shift` and
