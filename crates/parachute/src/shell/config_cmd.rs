@@ -19,6 +19,7 @@ pub enum ConfigCmd {
     Get {
         /// For example model.name
         key: String,
+        /// Print a secret in full instead of masked
         #[arg(long)]
         reveal: bool,
     },

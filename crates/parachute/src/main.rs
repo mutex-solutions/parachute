@@ -9,6 +9,8 @@ mod demo;
 mod doctor;
 mod listen;
 mod mcp;
+#[cfg(test)]
+mod reference;
 mod report;
 mod runs;
 mod shell;
@@ -19,7 +21,8 @@ mod ui;
 #[command(
     name = "parachute",
     version,
-    about = "An open screen agent for Linux and Android"
+    about = "An open screen agent for Linux and Android",
+    after_help = "Docs: https://mutex.solutions/docs/parachute/"
 )]
 struct Cli {
     /// Where to act: this Linux desktop, or an Android phone reached over ADB
@@ -62,6 +65,7 @@ enum Cmd {
         /// Pick a window of this app instead of the active one
         #[arg(long)]
         app: Option<String>,
+        /// The most accessibility nodes to print
         #[arg(long, default_value_t = 400)]
         limit: usize,
     },
@@ -71,6 +75,7 @@ enum Cmd {
     Terminal,
     /// Do a task: the model plans short programs, the runtime runs them locally
     Run {
+        /// The task in plain words
         task: String,
         /// How much one model call may do
         #[arg(long, value_enum, default_value = "segments")]
@@ -98,10 +103,12 @@ enum Cmd {
         #[arg(long)]
         plan: bool,
     },
-    /// Run a program (JSON, see SPEC.md) against the desktop
+    /// Run a program (JSON) against the desktop. The language:
+    /// https://mutex.solutions/docs/parachute/concepts/how-it-works/#3-the-program-language
     Do {
         /// The program, or @file to read it from a file
         program: String,
+        /// Act in a window of this app instead of the active one
         #[arg(long)]
         app: Option<String>,
         /// Resolve and log every step, but send nothing to apps

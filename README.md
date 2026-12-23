@@ -19,17 +19,17 @@
 
 <p align="center">
   <a href="#install">Install</a> ·
-  <a href="docs/getting-started-omarchy.md">Omarchy guide</a> ·
-  <a href="docs/getting-started-android.md">Android guide</a> ·
-  <a href="docs/README.md">Docs</a> ·
-  <a href="docs/faq.md">FAQ</a> ·
+  <a href="https://mutex.solutions/docs/parachute/start/omarchy/">Omarchy guide</a> ·
+  <a href="https://mutex.solutions/docs/parachute/start/android/">Android guide</a> ·
+  <a href="https://mutex.solutions/docs/parachute/">Docs</a> ·
+  <a href="https://mutex.solutions/docs/parachute/faq/">FAQ</a> ·
   <a href="https://github.com/mutex-solutions/parachute/releases">Releases</a>
 </p>
 
 <p align="center">
-  <a href="docs/getting-started-omarchy.md"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/readme/platforms/omarchy-dark.svg"><img src="docs/images/readme/platforms/omarchy-light.svg" alt="Omarchy: Hyprland, install script" width="170"></picture></a>
-  <a href="docs/getting-started-omarchy.md"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/readme/platforms/linux-dark.svg"><img src="docs/images/readme/platforms/linux-light.svg" alt="Linux: GNOME and more" width="170"></picture></a>
-  <a href="docs/getting-started-android.md"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/readme/platforms/android-dark.svg"><img src="docs/images/readme/platforms/android-light.svg" alt="Android: 11 or newer, APK" width="170"></picture></a>
+  <a href="https://mutex.solutions/docs/parachute/start/omarchy/"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/readme/platforms/omarchy-dark.svg"><img src="docs/images/readme/platforms/omarchy-light.svg" alt="Omarchy: Hyprland, install script" width="170"></picture></a>
+  <a href="https://mutex.solutions/docs/parachute/start/omarchy/"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/readme/platforms/linux-dark.svg"><img src="docs/images/readme/platforms/linux-light.svg" alt="Linux: GNOME and more" width="170"></picture></a>
+  <a href="https://mutex.solutions/docs/parachute/start/android/"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/readme/platforms/android-dark.svg"><img src="docs/images/readme/platforms/android-light.svg" alt="Android: 11 or newer, APK" width="170"></picture></a>
 </p>
 
 <p align="center">
@@ -59,12 +59,12 @@ curl -fsSL https://raw.githubusercontent.com/mutex-solutions/parachute/main/inst
 parachute doctor && parachute demo   # check the desktop and watch it act; no model needed
 ```
 
-Then follow [Getting started on Omarchy](docs/getting-started-omarchy.md).
+Then follow [Getting started on Omarchy](https://mutex.solutions/docs/parachute/start/omarchy/).
 
 **Android** (11 or newer): download
-[`parachute-0.3.0.apk`](https://github.com/mutex-solutions/parachute/releases/latest) from the latest release
+[`parachute-0.4.0.apk`](https://github.com/mutex-solutions/parachute/releases/latest) from the latest release
 and open it on the phone. The app walks you through the rest;
-[Getting started on Android](docs/getting-started-android.md) has every step.
+[Getting started on Android](https://mutex.solutions/docs/parachute/start/android/) has every step.
 
 **Arch (AUR):** a `parachute-bin` package is prepared in `packaging/aur/` (not published yet).
 
@@ -78,7 +78,7 @@ parachute setup bindings                          # SUPER + ALT + P opens the as
 
 Any Anthropic Messages or OpenAI chat-completions endpoint works, including local models. You can also tell your
 coding agent "set up Parachute for me" and point it at
-[Configure Parachute with an agent](docs/configure-with-an-agent.md).
+[Configure Parachute with an agent](https://mutex.solutions/docs/parachute/agents/configure-with-an-agent/).
 
 ## What you get
 
@@ -121,7 +121,7 @@ speech it starts with what the device has: the phone's own speech recognition an
 Omarchy uses. ElevenLabs, your own speech server and TypeSafe Jev (it double-checks that a task is done) are
 optional. **Save and test** says what works and what to fix; `parachute setup check` does the same in a terminal.
 
-Use any Anthropic Messages or OpenAI-compatible endpoint, including a local one. Every key is in the [configuration reference](docs/configuration.md).
+Use any Anthropic Messages or OpenAI-compatible endpoint, including a local one. Every key is in the [configuration reference](https://mutex.solutions/docs/parachute/reference/configuration/).
 
 ### A self-test that needs no AI
 
@@ -130,7 +130,7 @@ see that everything works before you add a model. The Android app has its own se
 
 ### Other agents can use it
 
-`parachute mcp` serves Parachute as an [MCP server](docs/mcp.md), so Claude Code, Codex and others can read the
+`parachute mcp` serves Parachute as an [MCP server](https://mutex.solutions/docs/parachute/agents/mcp/), so Claude Code, Codex and others can read the
 screen and act through it.
 
 ## How it works
@@ -149,19 +149,20 @@ flowchart LR
 Parachute reads apps through their accessibility tree, not screenshots. A model writes a short program (click
 this, type that, wait until this holds). Parachute runs it locally and checks every step against a fresh read of
 the screen. When the work is done, an independent check decides whether the task is really done. More in
-[how it works](docs/how-it-works.md).
+[how it works](https://mutex.solutions/docs/parachute/concepts/how-it-works/).
 
 ## Documentation
 
 | | |
 |---|---|
-| Start | [Getting started on Omarchy](docs/getting-started-omarchy.md), [getting started on Android](docs/getting-started-android.md), [FAQ](docs/faq.md) |
-| Use | [Talk to Parachute on Omarchy](docs/omarchy.md), [the overlay](docs/overlay.md), [turn detection and plan check](docs/voice-turns.md) |
-| Configure | [Configuration reference](docs/configuration.md), [configure with an agent](docs/configure-with-an-agent.md), [llms.txt](llms.txt) |
-| Agents | [Use Parachute from other agents (MCP)](docs/mcp.md) |
-| Inside | [How it works](docs/how-it-works.md), [measuring real tasks](docs/eval.md), [releasing](docs/releasing.md) |
+| Start | [Getting started on Omarchy](https://mutex.solutions/docs/parachute/start/omarchy/), [getting started on Android](https://mutex.solutions/docs/parachute/start/android/), [FAQ](https://mutex.solutions/docs/parachute/faq/) |
+| Use | [Talk to Parachute on Omarchy](https://mutex.solutions/docs/parachute/use/talk-on-omarchy/), [the overlay](https://mutex.solutions/docs/parachute/use/the-pill/), [turn detection and plan check](https://mutex.solutions/docs/parachute/use/turn-detection-and-plan-check/) |
+| Configure | [Configure with an agent](https://mutex.solutions/docs/parachute/agents/configure-with-an-agent/), [llms.txt](llms.txt) |
+| Agents | [Use Parachute from other agents (MCP)](https://mutex.solutions/docs/parachute/agents/mcp/) |
+| Reference | [CLI](docs/reference/cli.md), [configuration](docs/reference/configuration.md), [MCP tools](docs/reference/mcp-tools.md) |
+| Inside | [How it works](https://mutex.solutions/docs/parachute/concepts/how-it-works/), [measuring real tasks](https://mutex.solutions/docs/parachute/concepts/eval/), [releasing](docs/maintainers/releasing.md) |
 
-All docs: [docs/README.md](docs/README.md).
+All user docs: <https://mutex.solutions/docs/parachute/>. What stays in this repository: [docs/](docs/README.md).
 
 ## Parachute and OpenAI Skydive
 
@@ -202,7 +203,7 @@ Linux needs `at-spi2-core` and `tmux` at run time, and the ALSA headers to build
 ## Contributing
 
 Issues and pull requests are welcome. Start with [CONTRIBUTING.md](CONTRIBUTING.md), then
-[how it works](docs/how-it-works.md) and [releasing](docs/releasing.md).
+[how it works](https://mutex.solutions/docs/parachute/concepts/how-it-works/) and [releasing](docs/maintainers/releasing.md).
 
 ## Security
 

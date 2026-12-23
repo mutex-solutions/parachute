@@ -1,6 +1,6 @@
 //! The words of the Settings window: for each setting a title and one short sentence that
 //! says what it does, and readable names for the words of a list. The schema's own help
-//! (longer, with the key names) is in each row's tooltip and in `docs/configuration.md`.
+//! (longer, with the key names) is in each row's tooltip and in `docs/reference/configuration.md`.
 //! A setting without an entry here shows the schema's title and first sentence.
 
 use parachute_config::schema::Key;

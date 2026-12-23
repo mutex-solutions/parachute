@@ -178,6 +178,12 @@ impl Server {
     }
 }
 
+/// Every tool with its schema, for the generated reference.
+#[cfg(test)]
+pub(crate) fn tools() -> Vec<rmcp::model::Tool> {
+    Server::tool_router().list_all()
+}
+
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for Server {
     fn get_info(&self) -> ServerConfig {

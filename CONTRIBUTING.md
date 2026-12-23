@@ -9,9 +9,9 @@ cargo test --workspace
 shellcheck -s sh install.sh scripts/*.sh android/build.sh    # when you touched a script
 ```
 
-When you add or change a setting in `crates/parachute-config/src/schema.rs`, run `scripts/gen-config-docs.sh` and copy the same tables into `docs/configure-with-an-agent.md`; a test fails while either is stale. User docs are in `docs/` (index: `docs/README.md`): keep commands and their output real.
+When you add or change a setting (`crates/parachute-config/src/schema.rs`), a command or an MCP tool, run `scripts/gen-config-docs.sh`: it rewrites `docs/reference/`, and a test fails while a page there is stale. The user docs are at <https://mutex.solutions/docs/parachute/>; `docs/README.md` says what stays in this repository and `docs/maintainers/README.md` how a docs change reaches the site.
 
-`parachute doctor` and `parachute demo` check a desktop without a model; run them after changes to the Linux platform. `scripts/eval.sh` runs 31 everyday tasks with a real model and checks each result independently of the agent; run it before and after changes to the core, a platform layer, the prompt or an app map (`docs/eval.md`). Releases: `docs/releasing.md`.
+`parachute doctor` and `parachute demo` check a desktop without a model; run them after changes to the Linux platform. `scripts/eval.sh` runs 31 everyday tasks with a real model and checks each result independently of the agent; run it before and after changes to the core, a platform layer, the prompt or an app map (`docs/maintainers/eval.md`). Releases: `docs/maintainers/releasing.md`.
 
 ## Where things go
 

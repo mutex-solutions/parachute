@@ -5,7 +5,7 @@ A release is a git tag `vX.Y.Z` on `main`. Pushing the tag starts
 
 | File | What it is |
 |---|---|
-| `parachute-X.Y.Z-x86_64-linux.tar.gz` | The `parachute` binary, `install.sh`, `LICENSE`, `NOTICE`, `THIRD-PARTY-LICENSES` (the notices of the crates in the binaries), `README.md`, `docs/omarchy.md`. Built on Ubuntu 24.04, so it needs glibc 2.39 or newer; it also carries `parachute-settings`, the Settings window (GTK 4 + libadwaita), and `libasound.so.2` (alsa-lib). |
+| `parachute-X.Y.Z-x86_64-linux.tar.gz` | The `parachute` binary, `install.sh`, `LICENSE`, `NOTICE`, `THIRD-PARTY-LICENSES` (the notices of the crates in the binaries), `README.md`. Built on Ubuntu 24.04, so it needs glibc 2.39 or newer; it also carries `parachute-settings`, the Settings window (GTK 4 + libadwaita), and `libasound.so.2` (alsa-lib). |
 | `parachute-X.Y.Z-aarch64-linux.tar.gz` | The same for 64-bit ARM. If this build fails, the release is still published without it. |
 | `parachute-X.Y.Z.apk` | The Android app (arm64-v8a and x86_64), release build, signed with your key. |
 | `SHA256SUMS` | Checksums of the files above. `install.sh` checks its download against it. |
@@ -138,6 +138,14 @@ To build everything without publishing, start the workflow by hand
 `gh workflow run release.yml -f tag=v0.2.0 -f draft=true`). It creates a
 **draft** release you can inspect, then publish or delete. It must run on a commit of
 `main`, and it needs the same approval.
+
+5. Keep the notes with the code, on a branch of `main`:
+
+   ```sh
+   { printf '# Parachute 0.2.0\n\n'; gh release view v0.2.0 --json body --jq .body; } > docs/release-notes/v0.2.0.md
+   ```
+
+6. Update the docs on the site: see [Docs](README.md#docs).
 
 If a release is bad: `gh release delete v0.2.0 --cleanup-tag`, fix, bump the
 patch version and release again. Do not reuse a version that people may have

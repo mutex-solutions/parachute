@@ -13,21 +13,22 @@ keys in `config.toml` and never print them.
 
 ## Set up and configure
 
-- [Configure Parachute with an agent](docs/configure-with-an-agent.md): the full config schema (every key, type, default, valid values, environment variable, example), the secrets file, recipes, how to verify, and a copy-paste prompt. Read this first when asked to set up or change Parachute.
-- [Configuration reference](docs/configuration.md): the files, the `parachute config` commands and every key, generated from the code.
-- [Getting started on Omarchy](docs/getting-started-omarchy.md): install, doctor, self-test, model and keys, first run, key binding, bar item, voice, plan check, troubleshooting, uninstall. Every command with its real output.
-- [Getting started on Android](docs/getting-started-android.md): APK install, welcome steps, assistant role, Quick Settings tile, settings, permissions, privacy. The Android app is set up on the phone, not with `parachute config`.
-- [Parachute on Omarchy](docs/omarchy.md): the assistant, the bar item, key bindings, the Settings window, `parachute listen`.
-- [Use Parachute from other agents](docs/mcp.md): `parachute mcp`, the MCP server (observe, windows, run_program, run_task).
-- [FAQ](docs/faq.md): models, cost, privacy, safety, which apps work.
-- [README](README.md): what Parachute is, install, quick start.
-- [All docs](docs/README.md): the index.
+- [Configure Parachute with an agent](https://mutex.solutions/docs/parachute/agents/configure-with-an-agent/): the files, the steps, recipes for models and voice, how to verify, and a copy-paste prompt. Read this first when asked to set up or change Parachute.
+- [Configuration reference](https://mutex.solutions/docs/parachute/reference/configuration/): the files, the `parachute config` commands and every key, generated from the code.
+- [CLI reference](https://mutex.solutions/docs/parachute/reference/cli/) and [MCP tools](https://mutex.solutions/docs/parachute/reference/mcp-tools/): every command, option and tool, generated from the code.
+- [Getting started on Omarchy](https://mutex.solutions/docs/parachute/start/omarchy/): install, doctor, self-test, model and keys, first run, key binding, bar item, voice, plan check, troubleshooting, uninstall. Every command with its real output.
+- [Getting started on Android](https://mutex.solutions/docs/parachute/start/android/): APK install, welcome steps, assistant role, Quick Settings tile, settings, permissions, privacy. The Android app is set up on the phone, not with `parachute config`.
+- [Parachute on Omarchy](https://mutex.solutions/docs/parachute/use/talk-on-omarchy/): the assistant, the bar item, key bindings, the Settings window, `parachute listen`.
+- [Use Parachute from other agents](https://mutex.solutions/docs/parachute/agents/mcp/): `parachute mcp`, the MCP server (observe, windows, run_program, run_task).
+- [FAQ](https://mutex.solutions/docs/parachute/faq/): models, cost, privacy, safety, which apps work.
+- [README](https://github.com/mutex-solutions/parachute/blob/main/README.md): what Parachute is, install, quick start.
+- [All docs](https://mutex.solutions/docs/parachute/): the index. As one text file: [llms-full.txt](https://mutex.solutions/docs/parachute/llms-full.txt).
 
 ## How it works
 
-- [Eval set](docs/eval.md): `scripts/eval.sh`, 31 everyday tasks with checks that do not trust the agent.
-- [How it works](docs/how-it-works.md): the program language, the runtime, the agent loop, done-checkers, policy.
-- [Contributing](CONTRIBUTING.md): where code goes, rules, checks to run.
+- [Eval set](https://mutex.solutions/docs/parachute/concepts/eval/): `scripts/eval.sh`, 31 everyday tasks with checks that do not trust the agent.
+- [How it works](https://mutex.solutions/docs/parachute/concepts/how-it-works/): the program language, the runtime, the agent loop, done-checkers, policy.
+- [Contributing](https://github.com/mutex-solutions/parachute/blob/main/CONTRIBUTING.md): where code goes, rules, checks to run.
 
 ## Commands an agent may run
 
@@ -40,5 +41,5 @@ keys in `config.toml` and never print them.
 
 ## Optional
 
-- [Security](SECURITY.md): reporting, what Parachute may and may not do without asking.
-- [NOTICE](NOTICE): third-party code and licences.
+- [Security](https://github.com/mutex-solutions/parachute/blob/main/SECURITY.md): reporting, what Parachute may and may not do without asking.
+- [NOTICE](https://github.com/mutex-solutions/parachute/blob/main/NOTICE): third-party code and licences.

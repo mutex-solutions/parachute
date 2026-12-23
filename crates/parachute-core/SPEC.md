@@ -2,7 +2,7 @@
 
 One JSON document describes a finite task. The host validates the entire document, approves the goal and permitted effects, then runs locally until the goal passes or execution pauses. There is no model callback on the success path. A valid program is not permission to execute it. This crate implements the interpreter and a deterministic mock, not an authorization policy, model client or desktop driver.
 
-How the agent loop uses this language (prompt, segments, streaming, done-checks) is described in [docs/how-it-works.md](../../docs/how-it-works.md).
+How the agent loop uses this language (prompt, segments, streaming, done-checks) is described in [How Parachute works](https://mutex.solutions/docs/parachute/concepts/how-it-works/).
 
 ## What the agent added to v1
 

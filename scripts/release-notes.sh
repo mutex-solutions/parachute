@@ -22,6 +22,7 @@ curl -fsSL https://raw.githubusercontent.com/$REPO/main/install.sh | sh
 
 The installer checks the download against \`SHA256SUMS\`, puts \`parachute\` in \`~/.local/bin\`,
 and asks before every change outside your home folder. Then run \`parachute doctor\` and \`parachute demo\`.
+Docs: https://mutex.solutions/docs/parachute/
 
 **Android** (11 or newer): download \`$apk\` below and open it on the phone,
 or \`adb install -r $apk\`.

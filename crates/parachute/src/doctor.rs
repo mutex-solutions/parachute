@@ -709,7 +709,7 @@ fn voice() -> Vec<Line> {
             Line::fail(
                 "voice",
                 p,
-                "Open Settings → Setup, or read docs/configuration.md.",
+                "Open Settings → Setup, or read https://mutex.solutions/docs/parachute/start/omarchy/#8-voice",
             )
         })
         .collect();

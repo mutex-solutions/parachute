@@ -565,7 +565,7 @@ fn holds_key(name: &str) -> bool {
 /// documents itself.
 pub fn template() -> String {
     let mut out = String::from(
-        "# Parachute settings. Docs: docs/configure-with-an-agent.md, or `parachute config schema`.\n\
+        "# Parachute settings. Docs: https://mutex.solutions/docs/parachute/reference/configuration/, or `parachute config schema`.\n\
          # Every key is optional; a commented line shows the default or an example.\n\
          # Environment variables override this file. API keys go in secrets.toml, not here.\n\
          # Check the file with `parachute config check`; see what applies with `parachute config show`.\n",

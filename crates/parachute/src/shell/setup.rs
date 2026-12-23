@@ -271,7 +271,7 @@ fn bar(opts: Opts) -> Result<()> {
     }
     bail!(
         "found neither the Omarchy shell ({}) nor a Waybar config. \
-         For another bar, run `parachute bar --watch` as a JSON module (see docs/omarchy.md).",
+         For another bar, run `parachute bar --watch` as a JSON module (see https://mutex.solutions/docs/parachute/use/talk-on-omarchy/).",
         shell_json.display()
     )
 }

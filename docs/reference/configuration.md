@@ -1,11 +1,16 @@
-# Configuration reference
+---
+title: Configuration
+description: Every setting of Parachute on Linux, with the files, the commands, and every key with its type, default and meaning.
+sidebar:
+  order: 2
+---
 
 Every setting of Parachute on Linux: the files, the commands, and every key with its type,
 default and meaning. The key tables are generated from the code, so they are always right
 for the version you are reading.
 
 The Android app keeps its settings inside the app; see
-[Getting started on Android](getting-started-android.md#5-settings).
+[Getting started on Android](https://mutex.solutions/docs/parachute/start/android/#5-settings).
 
 ## The files
 
@@ -63,6 +68,20 @@ parachute config edit                       # open config.toml in your editor
 parachute config migrate                    # move the old env file into the new files
 parachute config schema --markdown          # the tables below (--json for programs)
 ```
+
+These lines edit one value each. They are not a model setup: a model needs the provider,
+the URL, the name and the key together, in that order. For OpenAI:
+
+```sh
+parachute config set model.provider openai
+parachute config set model.base_url https://api.openai.com/v1
+parachute config set model.name gpt-6.1-terra
+parachute config set secrets.api_key          # asks for the key; keys go under secrets.*
+```
+
+With only a name and a key, `model.provider` stays `auto`, and Parachute asks you to choose
+when it cannot tell whose key it is. The other recipes are in
+[Getting started, step 4](https://mutex.solutions/docs/parachute/start/omarchy/#4-set-up-the-model-the-voice-and-the-checker).
 
 `set` checks the value before it writes and keeps the comments in the file:
 
@@ -242,10 +261,10 @@ API keys. Stored in secrets.toml (mode 0600), never in config.toml.
 - **`turn.preset`** sets three silences in ms (request sounds finished / unknown /
   unfinished): `patient` 600 / 1000 / 2500, `normal` 350 / 600 / 1600, `fast` 250 / 400 /
   1000. The `turn.*_silence_ms` keys override single values. More in
-  [voice-turns.md](voice-turns.md).
+  [Turn detection and the plan check](https://mutex.solutions/docs/parachute/use/turn-detection-and-plan-check/).
 - **`[keys]`** use Hyprland's names joined by ` + `: modifiers `SUPER`, `ALT`, `CTRL`,
   `SHIFT`, then one key (`P`, `SPACE`, `F9`, ...). `parachute setup conflicts` lists keys
-  that Hyprland already uses.
+  that Hyprland already uses; it asks the running session, so without one it prints nothing.
 - **Other environment variables.** When the `PARACHUTE_*` variables and the files say
   nothing, Parachute also reads `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`,
   `ANTHROPIC_BASE_URL`, `OPENAI_API_KEY` and `OPENAI_BASE_URL`. `ANTHROPIC_MODEL` is used
@@ -271,5 +290,5 @@ The Settings window has a page for this file ("App commands").
 
 An app map is a short list of hints for an app the model often gets wrong (which button
 does what, a faster way to do a common thing). Built-in maps are in
-[`crates/parachute-core/maps/`](../crates/parachute-core/maps). Add your own, in the same
+[`crates/parachute-core/maps/`](https://github.com/mutex-solutions/parachute/tree/main/crates/parachute-core/maps). Add your own, in the same
 format, as `~/.config/parachute/maps/<app-id>.json`.

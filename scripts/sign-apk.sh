@@ -2,7 +2,7 @@
 # Signs the release APK. The only step of the release that sees the Android key.
 #   scripts/sign-apk.sh BUILT.apk VERSION OUTDIR
 # Reads ANDROID_KEYSTORE_B64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS and
-# ANDROID_KEY_PASSWORD (docs/releasing.md). Without the first one, the APK keeps the
+# ANDROID_KEY_PASSWORD (docs/maintainers/releasing.md). Without the first one, the APK keeps the
 # debug signature it was built with and is named so nobody takes it for the real one.
 set -eu
 [ $# = 3 ] || { echo "usage: sign-apk.sh BUILT.apk VERSION OUTDIR" >&2; exit 2; }
@@ -21,7 +21,7 @@ if [ -n "${ANDROID_KEYSTORE_B64:-}" ]; then
 else
   APK=$OUT/parachute-$VERSION-debug-signed.apk
   cp "$IN" "$APK"
-  echo "::warning::No ANDROID_KEYSTORE_B64 secret: the APK is signed with a debug key. See docs/releasing.md."
+  echo "::warning::No ANDROID_KEYSTORE_B64 secret: the APK is signed with a debug key. See docs/maintainers/releasing.md."
 fi
 "$BT/zipalign" -c -P 16 4 "$APK"
 "$BT/apksigner" verify --print-certs "$APK" | grep -E 'DN|SHA-256'

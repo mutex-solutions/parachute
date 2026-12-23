@@ -1,13 +1,14 @@
 #!/bin/sh
-# Rewrite the generated part of docs/configuration.md from the code.
+# Rewrite docs/reference/ from the code: the key tables of configuration.md, and all of
+# cli.md and mcp-tools.md.
 # Usage: scripts/gen-config-docs.sh [path/to/parachute]
 # Without an argument it runs the binary with `cargo run`. The part between the
 # "generated:begin" and "generated:end" lines is replaced by the output of
 # `parachute config schema --markdown`; the rest of the file is kept.
-# `cargo test -p parachute-config` fails when the file is stale.
+# `cargo test` fails while one of the pages is stale.
 set -eu
 cd "$(dirname "$0")/.."
-doc=docs/configuration.md
+doc=docs/reference/configuration.md
 schema=$(mktemp "${TMPDIR:-.}/schema.XXXXXX")
 trap 'rm -f "$schema" "$doc.new"' EXIT
 if [ $# -ge 1 ]; then
@@ -22,3 +23,5 @@ awk -v schema="$schema" '
 ' "$doc" > "$doc.new"
 mv "$doc.new" "$doc"
 echo "wrote $doc"
+PARACHUTE_WRITE_REFERENCE=1 cargo test --quiet --locked -p parachute-agent --bin parachute reference:: > /dev/null
+echo "wrote docs/reference/cli.md and docs/reference/mcp-tools.md"

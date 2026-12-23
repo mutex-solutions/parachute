@@ -3,7 +3,7 @@
 //!
 //! Layer-shell surfaces drawn on the CPU (smithay-client-toolkit + tiny-skia +
 //! cosmic-text). The agent talks to it with the JSON-lines protocol in
-//! `parachute_core::ui_event`; see `docs/overlay.md`.
+//! `parachute_core::ui_event`; see <https://mutex.solutions/docs/parachute/use/the-pill/>.
 // Pixel and palette maths index several arrays by the same counter.
 #![allow(clippy::needless_range_loop)]
 
