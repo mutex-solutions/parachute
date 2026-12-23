@@ -14,7 +14,7 @@ post_install() {
          PARACHUTE_MODEL=...
     3. Check the setup:   parachute doctor
        Watch it work:     parachute demo
-    Voice key bindings for Omarchy and Hyprland: /usr/share/doc/parachute-bin/omarchy.md
+    Voice key bindings for Omarchy and Hyprland: https://mutex.solutions/docs/parachute/use/talk-on-omarchy/#key-bindings
 MSG
 }
 

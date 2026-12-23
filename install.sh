@@ -516,7 +516,8 @@ else
 #TYPESAFE_API_KEY=
 
 # --- Voice for `parachute listen` (optional). Either a local OpenAI-compatible
-# speech server, or ElevenLabs. All voice settings: docs/omarchy.md.
+# speech server, or ElevenLabs. All voice settings:
+# https://mutex.solutions/docs/parachute/reference/configuration/
 #SPEECH_BASE_URL=http://127.0.0.1:8000
 #ELEVENLABS_API_KEY=
 #PARACHUTE_MIC=
@@ -795,7 +796,7 @@ else
     step 'Voice key bindings'
     KEYS='SUPER + ALT + P (hold to talk) and SUPER + SHIFT + ALT + P (toggle)'
     if [ "$DO_BINDINGS" = 0 ]; then
-        note 'skipped (--no-bindings); docs/omarchy.md has the lines to add yourself'
+        note 'skipped (--no-bindings); https://mutex.solutions/docs/parachute/use/talk-on-omarchy/#key-bindings has the lines to add yourself'
     elif [ -f "$HYPR_DIR/bindings.lua" ] && is_omarchy; then
         say "  Omarchy: $KEYS."
         if [ ! -e "$HYPR_DIR/parachute.lua" ] && have hyprctl && hyprctl binds 2>/dev/null | grep -A6 'modmask: 72$' | grep -q 'key: P$'; then
@@ -848,6 +849,7 @@ say '  2. parachute doctor     check the setup again'
 say '  3. parachute demo       watch it act on this desktop, with no model'
 say '  4. parachute run --ui "Open the Files app and go to the Downloads folder."'
 say '  5. SUPER + ALT + P      open the assistant and say the task (uses your dictation tool, a speech server or ElevenLabs)'
+say "Docs: https://mutex.solutions/docs/parachute/"
 say "Remove it again with: curl -fsSL https://raw.githubusercontent.com/${REPO#https://github.com/}/main/install.sh | sh -s -- --uninstall"
 
 }

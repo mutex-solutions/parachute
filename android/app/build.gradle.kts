@@ -28,7 +28,7 @@ val appVersion = env("PARACHUTE_VERSION")?.removePrefix("v") ?: cargoVersion()
 //   ANDROID_KEY_ALIAS          the key's alias
 //   ANDROID_KEY_PASSWORD       the key's password
 // Without them the release variant is signed with the debug key, so it still
-// installs, and android/build.sh names the file "-debug-signed". See docs/releasing.md.
+// installs, and android/build.sh names the file "-debug-signed". See docs/maintainers/releasing.md.
 val releaseKeystore = env("ANDROID_KEYSTORE_FILE")
 
 /** Android 14's framework classes for the unit tests (Robolectric), kept in Gradle's own cache. */

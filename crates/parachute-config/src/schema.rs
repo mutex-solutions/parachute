@@ -743,8 +743,7 @@ pub fn turn_preset_silences(preset: &str) -> (u32, u32, u32) {
     }
 }
 
-/// The schema as Markdown tables, one per section: used for `docs/configuration.md` and
-/// `docs/configure-with-an-agent.md`.
+/// The schema as Markdown tables, one per section: used for `docs/reference/configuration.md`.
 pub fn markdown() -> String {
     let mut out = String::new();
     for s in SECTIONS {
@@ -832,25 +831,14 @@ mod tests {
         }
     }
 
-    /// The agent guide carries the schema; it must not drift from the code.
-    /// Regenerate with `parachute config schema --markdown`.
-    #[test]
-    fn the_guide_has_the_current_schema() {
-        let guide = include_str!("../../../docs/configure-with-an-agent.md");
-        assert!(
-            guide.contains(&markdown()),
-            "docs/configure-with-an-agent.md: the key tables are stale"
-        );
-    }
-
-    /// The configuration reference carries the schema too.
+    /// The configuration reference carries the schema; it must not drift from the code.
     /// Regenerate with `scripts/gen-config-docs.sh`.
     #[test]
     fn the_reference_has_the_current_schema() {
-        let reference = include_str!("../../../docs/configuration.md");
+        let reference = include_str!("../../../docs/reference/configuration.md");
         assert!(
             reference.contains(&markdown()),
-            "docs/configuration.md: the key tables are stale; run scripts/gen-config-docs.sh"
+            "docs/reference/configuration.md: the key tables are stale; run scripts/gen-config-docs.sh"
         );
     }
 

@@ -2,7 +2,7 @@ name: release
 
 # Push a tag vX.Y.Z (equal to the version in Cargo.toml) and this builds and
 # publishes: the Linux tarball(s), the Android APK and SHA256SUMS.
-# How to set it up and cut a release: docs/releasing.md.
+# How to set it up and cut a release: docs/maintainers/releasing.md.
 on:
   push:
     tags: ["v*"]
@@ -110,7 +110,7 @@ jobs:
           if-no-files-found: error
 
   # Signs it with the real key. The `release` environment holds the secrets and
-  # waits for a reviewer (docs/releasing.md); publishing waits for this job.
+  # waits for a reviewer (docs/maintainers/releasing.md); publishing waits for this job.
   # Only GitHub's own actions here, and only the signing step gets the secrets.
   sign:
     name: Sign the APK

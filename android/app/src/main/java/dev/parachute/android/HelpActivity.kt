@@ -38,7 +38,7 @@ class HelpActivity : Activity() {
             "Anything else: run the self-test.")
         root.addView(Kit.group(this) {
             addView(Kit.navRow(context, R.drawable.ic_l_pulse, "Run the self-test", "Checks this phone, without AI") { startActivity(Intent(context, SelfTestActivity::class.java)) })
-            addView(Kit.navRow(context, R.drawable.ic_l_docs, "Read the docs", "github.com/mutex-solutions/parachute") { browse(DOCS) })
+            addView(Kit.navRow(context, R.drawable.ic_l_docs, "Read the docs", "mutex.solutions/docs/parachute") { browse(DOCS) })
             addView(Kit.navRow(context, R.drawable.ic_l_code, "Report a problem", "Opens the project’s issue page") { browse(ISSUES) })
             addView(Kit.navRow(context, R.drawable.ic_l_info, "Open-source licences", "The code in this app and who wrote it") { startActivity(Intent(context, LicensesActivity::class.java)) })
         }, Kit.lp(top = dp(this, 8)))
@@ -59,7 +59,7 @@ class HelpActivity : Activity() {
     }
 
     private companion object {
-        const val DOCS = "https://github.com/mutex-solutions/parachute"
-        const val ISSUES = "$DOCS/issues"
+        const val DOCS = "https://mutex.solutions/docs/parachute/start/android/"
+        const val ISSUES = "https://github.com/mutex-solutions/parachute/issues"
     }
 }

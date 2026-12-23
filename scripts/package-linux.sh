@@ -10,8 +10,8 @@
 #
 # The tarball unpacks to parachute-<version>-<arch>-linux/ with the binary,
 # install.sh, LICENSE, NOTICE, THIRD-PARTY-LICENSES (the notices of the crates in the
-# binaries, written by cargo-about), README.md and docs/omarchy.md. Used by
-# .github/workflows/release.yml and for local test releases (docs/releasing.md).
+# binaries, written by cargo-about) and README.md. Used by
+# .github/workflows/release.yml and for local test releases (docs/maintainers/releasing.md).
 set -eu
 ROOT="$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)"
 BINARY='' OUT="$ROOT/dist"
@@ -52,7 +52,7 @@ NAME=parachute-$VERSION-$ARCH-linux
 mkdir -p "$OUT"
 STAGE=$(mktemp -d "$OUT/.package.XXXXXX")
 trap 'rm -rf "$STAGE"' 0
-mkdir -p "$STAGE/$NAME/docs"
+mkdir -p "$STAGE/$NAME"
 cp "$BINARY" "$STAGE/$NAME/parachute"
 strip "$STAGE/$NAME/parachute" 2>/dev/null || true
 chmod 755 "$STAGE/$NAME/parachute"
@@ -63,7 +63,6 @@ if [ -x "$SETTINGS" ]; then
   chmod 755 "$STAGE/$NAME/parachute-settings"
 fi
 cp "$ROOT/install.sh" "$ROOT/LICENSE" "$ROOT/NOTICE" "$ROOT/README.md" "$STAGE/$NAME/"
-cp "$ROOT/docs/omarchy.md" "$STAGE/$NAME/docs/"
 # The notices of the crates compiled in. The Settings window has its own set (GTK).
 notices() { # notices crate [cargo-about options]
   manifest=$ROOT/crates/$1/Cargo.toml

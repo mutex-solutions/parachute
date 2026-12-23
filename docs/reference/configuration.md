@@ -1,193 +1,134 @@
-# Configure Parachute with an AI agent
+---
+title: Configuration
+description: Every setting of Parachute on Linux, with the files, the commands, and every key with its type, default and meaning.
+sidebar:
+  order: 2
+---
 
-This page is written for AI coding agents (Claude Code, Codex and others) and for people
-who edit files by hand. It is complete: every file, every key, every valid value, and how
-to check the result. An agent that follows it needs nothing else.
+Every setting of Parachute on Linux: the files, the commands, and every key with its type,
+default and meaning. The key tables are generated from the code, so they are always right
+for the version you are reading.
 
-## Copy-paste prompt
-
-Give your coding agent this:
-
-```text
-Set up Parachute for me. Read docs/configure-with-an-agent.md in the Parachute repository
-(https://github.com/mutex-solutions/parachute/blob/main/docs/configure-with-an-agent.md)
-and follow it exactly. Ask me for anything you do not know (which model endpoint and
-model, which API keys, whether I want voice, which key should open the assistant); do not
-guess keys or URLs. Write settings with `parachute config set` (or edit
-~/.config/parachute/config.toml and ~/.config/parachute/secrets.toml), never print my
-keys back to me, then run `parachute config check`, `parachute config show` and
-`parachute doctor` and fix what they report. Finish by telling me the key that opens the
-assistant.
-```
+The Android app keeps its settings inside the app; see
+[Getting started on Android](https://mutex.solutions/docs/parachute/start/android/#5-settings).
 
 ## The files
 
 | File | Holds | Mode |
 |---|---|---|
 | `~/.config/parachute/config.toml` | Every setting that is not a secret | 0644 |
-| `~/.config/parachute/secrets.toml` | API keys only | 0600 (Parachute creates it that way) |
-| `~/.config/parachute/launch.json` | Optional launch overrides (which command opens an app) | 0644 |
-| `~/.config/parachute/env` | Legacy: the `KEY=value` file of older setups. Still read, lowest precedence. | |
+| `~/.config/parachute/secrets.toml` | API keys only | 0600 |
+| `~/.config/parachute/launch.json` | Optional: which command opens an app | 0644 |
+| `~/.config/parachute/maps/*.json` | Optional: your own hints for apps | 0644 |
+| `~/.config/parachute/env` | Old format (`NAME=value` lines). Still read, lowest priority. | 0600 |
 
-`$XDG_CONFIG_HOME/parachute` is used when `XDG_CONFIG_HOME` is set, and
-`PARACHUTE_CONFIG_DIR` overrides both. `parachute config path` prints the real paths.
+`parachute config path` prints the real paths. `$XDG_CONFIG_HOME/parachute` is used when
+`XDG_CONFIG_HOME` is set, and `PARACHUTE_CONFIG_DIR` overrides both.
 
-**Precedence**, highest first: environment variable → `config.toml` / `secrets.toml` →
-legacy `env` file → built-in default. Every key is optional. A key that is absent uses its
-default, so write only what differs.
+Where a value comes from, highest priority first:
 
-**Format.** `config.toml` is TOML with one `[table]` per section below.
-`secrets.toml` is flat TOML: `api_key = "..."`, no table header. Strings are quoted,
-booleans are `true` / `false`, numbers are bare. Unknown keys and wrong types are reported
-by `parachute config check` (they never crash Parachute: a file that does not parse is
-ignored with a warning).
+1. an environment variable (the "Environment" column below);
+2. `config.toml` or `secrets.toml`;
+3. the old `env` file;
+4. the built-in default.
 
-**Changes apply live**: every `parachute` command reads the files when it starts, and the
-bar item and the Settings window watch them. Nothing needs a restart; an assistant that is
-already open uses the new values from its next start. Key bindings are the exception: after changing
-`[keys]`, run `parachute setup bindings`.
+Every key is optional. Write only what differs from the default.
 
-## Commands
-
-| Command | Does |
-|---|---|
-| `parachute config path` | Print where the files are |
-| `parachute config init` | Create both files with every key documented in comments (keeps existing files) |
-| `parachute config show` | Every key, the value in use and where it comes from (file, environment, legacy env file, default). Secrets are masked. `--json` for machines. |
-| `parachute config get KEY` | One value (`--reveal` to print a secret) |
-| `parachute config set KEY VALUE` | Check the value and write it, keeping the file's comments. Secrets: leave VALUE out; the key is asked for, or read from stdin, so it stays out of the shell history |
-| `parachute config unset KEY` | Back to the default |
-| `parachute config check` | Validate both files; exit code 1 and one `problem:` line per fault |
-| `parachute config edit` | Open `config.toml` in `$EDITOR` (`--secrets` for the other file) |
-| `parachute config migrate` | Move the legacy `env` file into the new files (`--retire` renames it afterwards) |
-| `parachute config schema` | This reference from the binary itself (`--markdown`, `--json`) |
-| `parachute settings` | The Settings window (same files) |
-| `parachute setup bar` | Add the top-bar item (asks, shows the diff, keeps a backup; `--remove` undoes) |
-| `parachute setup bindings` | Write the Hyprland key bindings from `[keys]` (same safety; `--remove` undoes) |
-| `parachute setup status` | Say whether the bar item and the bindings are installed |
-| `parachute doctor` | Check the whole installation: files, model endpoint, speech, accessibility, desktop |
-| `parachute demo` | Self-test without any AI |
-
-`KEY` is `section.name`, for example `model.name`; secrets are `secrets.name`.
-`set` refuses unknown keys and values outside the valid set and says what is valid, so an
-agent can rely on its exit code (0 written, 1 refused).
-
-## Steps for an agent
-
-1. Run `parachute config path` and `parachute config show`. If `parachute` is not
-   installed, stop and say so (install: see docs/getting-started-omarchy.md).
-2. If `config show` or `config path` mentions a legacy env file, run
-   `parachute config migrate` first.
-3. Ask the user what you do not know. Never invent an endpoint, a model id or a key.
-4. Write each setting with `parachute config set`. Put keys only in `secrets.*`.
-5. Run `parachute config check`. Fix every `problem:` line.
-6. Run `parachute doctor`. Fix what it reports, or tell the user what only they can fix
-   (a missing key, a server that is down).
-7. If the user wants the desktop pieces: `parachute setup bar --yes` and
-   `parachute setup bindings --yes` (both print the diff of what they change).
-8. Tell the user the key in `keys.toggle`, and that `parachute settings` opens the window.
-
-Do not print secret values, do not put them in `config.toml`, and do not loosen the mode
-of `secrets.toml`.
-
-## Recipes
-
-An OpenAI-compatible endpoint (OpenAI, OpenRouter, LiteLLM, vLLM, llama.cpp, Ollama):
-
-```sh
-parachute config set model.provider openai
-parachute config set model.base_url https://api.openai.com/v1
-parachute config set model.name gpt-6.1-terra
-parachute config set secrets.api_key < "$FILE_WITH_THE_KEY"
-```
-
-Anthropic:
-
-```sh
-parachute config set model.provider anthropic
-parachute config set model.name claude-sonnet-5-6
-parachute config set secrets.api_key < "$FILE_WITH_THE_KEY"
-```
-
-A local model with Ollama (no key needed; any text works as the key):
-
-```sh
-parachute config set model.provider openai
-parachute config set model.base_url http://localhost:11434/v1
-parachute config set model.name qwen4:35b
-parachute config set secrets.api_key ollama
-```
-
-Voice with a local speech server (speaches):
-
-```sh
-parachute config set voice.speech_base_url http://localhost:8000/v1
-parachute config set voice.stt local
-parachute config set voice.stt_model istupakov/parakeet-tdt-0.6b-v3-onnx
-parachute config set voice.tts local
-parachute config set voice.tts_model speaches-ai/Kokoro-82M-v1.0-ONNX
-parachute config set voice.tts_voice af_heart
-```
-
-Voice with ElevenLabs:
-
-```sh
-parachute config set voice.stt elevenlabs
-parachute config set voice.tts elevenlabs
-parachute config set secrets.elevenlabs_api_key < "$FILE_WITH_THE_KEY"
-```
-
-No spoken answers: `parachute config set voice.tts off`.
-
-It cuts me off / it waits too long: `parachute config set turn.preset patient` (or `fast`).
-Presets set three silences (finished / unknown / unfinished, in ms): `patient` 600 / 1000 /
-2500, `normal` 350 / 600 / 1600, `fast` 250 / 400 / 1000. The raw `turn.*_silence_ms` keys
-override single values.
-
-Show the plan and wait for a yes before acting: `parachute config set assistant.plan_check true`.
-
-The same as a file, `~/.config/parachute/config.toml`:
+`config.toml` has one `[table]` per section. `secrets.toml` is flat: `api_key = "..."`,
+with no table header.
 
 ```toml
+# ~/.config/parachute/config.toml
 [model]
 provider = "openai"
 base_url = "https://api.openai.com/v1"
 name = "gpt-6.1-terra"
 
-[assistant]
-plan_check = true
-
-[voice]
-stt = "local"
-tts = "off"
-speech_base_url = "http://localhost:8000/v1"
-
 [turn]
 preset = "patient"
-
-[keys]
-toggle = "SUPER + ALT + P"
 ```
 
-and `~/.config/parachute/secrets.toml` (mode 0600):
-
 ```toml
+# ~/.config/parachute/secrets.toml
 api_key = "sk-..."
 ```
 
-Launch overrides, `~/.config/parachute/launch.json`: a JSON object, app name or desktop
-entry id → command and arguments.
+## The commands
 
-```json
-{ "chromium": ["chromium", "--user-data-dir=/home/me/.config/chromium-work"] }
+```sh
+parachute config path                       # where the files are
+parachute config init                       # create both files, every key in comments
+parachute config show                       # every value in use and where it comes from
+parachute config get model.name             # one value
+parachute config set model.name gpt-6.1-terra
+parachute config set secrets.api_key        # asks for the key, or reads it from a pipe
+parachute config unset model.name           # back to the default
+parachute config check                      # unknown keys, wrong types, loose permissions
+parachute config edit                       # open config.toml in your editor
+parachute config migrate                    # move the old env file into the new files
+parachute config schema --markdown          # the tables below (--json for programs)
 ```
+
+These lines edit one value each. They are not a model setup: a model needs the provider,
+the URL, the name and the key together, in that order. For OpenAI:
+
+```sh
+parachute config set model.provider openai
+parachute config set model.base_url https://api.openai.com/v1
+parachute config set model.name gpt-6.1-terra
+parachute config set secrets.api_key          # asks for the key; keys go under secrets.*
+```
+
+With only a name and a key, `model.provider` stays `auto`, and Parachute asks you to choose
+when it cannot tell whose key it is. The other recipes are in
+[Getting started, step 4](https://mutex.solutions/docs/parachute/start/omarchy/#4-set-up-the-model-the-voice-and-the-checker).
+
+`set` checks the value before it writes and keeps the comments in the file:
+
+```console
+$ parachute config set model.provider gemini
+Error: model.provider must be one of auto, openai, anthropic (got "gemini")
+$ parachute config set secrets.api_key
+secrets.api_key (not shown): 
+secrets.api_key = sk-••••ey  (/home/me/.config/parachute/secrets.toml)
+$ parachute config check
+ok: /home/me/.config/parachute/config.toml and /home/me/.config/parachute/secrets.toml
+```
+
+Secrets are masked everywhere. `parachute config get secrets.api_key --reveal` prints one.
+The two `base_url` settings take no user name, password or `?query`: a key in an address would
+end up in logs. Put it under `secrets.*`.
+
+The agent's shell and the apps Parachute opens do not get any variable that ends in `_API_KEY`
+or `_AUTH_TOKEN`. An agent terminal opened by an older version keeps them until you end it:
+`tmux kill-session -t parachute`, or `tmux kill-server` if Parachute started the tmux server.
+
+Changes apply the next time a `parachute` command starts. An assistant that is already
+open keeps its values until you close and open it. Key bindings are the exception: after a
+change in `[keys]`, run `parachute setup bindings`.
+
+The Settings window (`parachute settings`) edits the same two files. Its first page, "Set up
+Parachute", has the keys most people need: the model, voice in, voice out and the TypeSafe
+Jev key. `parachute setup check` tries them: one tiny request to each service that is set
+up, and a line per section saying that it works or what to fix.
+
+### Speech without any setting
+
+When no speech server and no ElevenLabs key is set, Parachute uses what is on the computer:
+
+- **Voice in:** the dictation tool chosen in Omarchy (Setup > Defaults > Dictation), else
+  another installed one: `voxtype`, `hex`, `superwhisper`. Parachute records the request
+  itself and hands the tool a WAV file. Voxtype and Hex run on the computer. Superwhisper
+  uses the model chosen in its own settings, which may be in the cloud, and lists requests
+  in its history.
+- **Voice out:** `piper` (with a voice in `~/.local/share/piper` or `piper-voices`), else
+  `espeak-ng`, else `spd-say`. With none of them, answers are shown and not spoken.
+
+`voice.stt_command` and `voice.tts_command` name another tool or any command of yours.
 
 ## Every key
 
-Generated from the binary (`parachute config schema --markdown`); the binary is the truth.
-The same tables, with more notes for people, are in [configuration.md](configuration.md).
-"(unset)" means the key has no default and the built-in behaviour described applies.
-`auto` values leave the choice to Parachute.
+<!-- generated:begin (scripts/gen-config-docs.sh; do not edit by hand) -->
 
 ### `[model]` — Model (config.toml)
 
@@ -302,40 +243,48 @@ API keys. Stored in secrets.toml (mode 0600), never in config.toml.
 | `secrets.elevenlabs_api_key` | string | (unset) | `ELEVENLABS_API_KEY` | For ElevenLabs speech to text and text to speech. | `elevenlabs_api_key = "sk_..."` |
 | `secrets.typesafe_api_key` | string | (unset) | `TYPESAFE_API_KEY` | TypeSafe Jev double-checks that a task is really done before Parachute says so. Optional, recommended. | `typesafe_api_key = "ts_..."` |
 
-Notes on keys:
+<!-- generated:end -->
 
-- `keys.toggle`, `keys.hold` and `keys.stop` use Hyprland's names joined by ` + `: modifiers `SUPER`,
-  `ALT`, `CTRL`, `SHIFT`, then one key (`P`, `SPACE`, `F9`, ...). They take effect when
-  `parachute setup bindings` writes them to `~/.config/hypr/parachute.lua`. Check for a
-  clash first with `hyprctl binds`; the setup command warns when the key is taken.
-- `model.provider = "auto"` picks Anthropic when only an Anthropic key is in the
-  environment, else OpenAI style. Set it explicitly when you set `model.base_url`.
-- `checker.model = "planner"` checks with the planning model; empty picks a fast model on
-  the same endpoint.
-- `checker.jev` only matters when a TypeSafe key is set, here or in the environment.
-- Environment variables that Parachute also honours without a config key:
-  `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL`, `OPENAI_API_KEY`,
-  `OPENAI_BASE_URL` (used when the `PARACHUTE_*` ones and the files say nothing).
+## Notes on some keys
 
-## Android
+- **`model.provider = "auto"`** goes by the endpoint (`api.openai.com`, `api.anthropic.com`),
+  then by the key: `ANTHROPIC_API_KEY` or `OPENAI_API_KEY`, or how the key starts
+  (`sk-ant-`, `sk-proj-`). With both keys set it uses Anthropic; set `model.provider` to
+  choose. Any other `secrets.api_key` without an endpoint is sent nowhere:
+  Parachute asks you to choose. With your own `model.base_url` it speaks the Anthropic
+  style, so set `openai` for an OpenAI-compatible server.
+- **`checker.model`**: empty picks a fast model on the same endpoint (`claude-haiku-5-5` on
+  the Anthropic API, `deepseek-v41-flash` on gateways) and falls back to the planning
+  model when the endpoint does not serve it. `planner` always checks with the planning
+  model.
+- **`checker.jev`** only matters when a TypeSafe key is set, here or in the environment.
+- **`turn.preset`** sets three silences in ms (request sounds finished / unknown /
+  unfinished): `patient` 600 / 1000 / 2500, `normal` 350 / 600 / 1600, `fast` 250 / 400 /
+  1000. The `turn.*_silence_ms` keys override single values. More in
+  [Turn detection and the plan check](https://mutex.solutions/docs/parachute/use/turn-detection-and-plan-check/).
+- **`[keys]`** use Hyprland's names joined by ` + `: modifiers `SUPER`, `ALT`, `CTRL`,
+  `SHIFT`, then one key (`P`, `SPACE`, `F9`, ...). `parachute setup conflicts` lists keys
+  that Hyprland already uses; it asks the running session, so without one it prints nothing.
+- **Other environment variables.** When the `PARACHUTE_*` variables and the files say
+  nothing, Parachute also reads `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`,
+  `ANTHROPIC_BASE_URL`, `OPENAI_API_KEY` and `OPENAI_BASE_URL`. `ANTHROPIC_MODEL` is used
+  only when the Anthropic style is spoken. `PARACHUTE_ENV_FILE` names
+  the old-format env file to read instead; set it to nothing to read none.
 
-The Android app is not configured with files or with `parachute config`. Its settings
-live in the app and its keys in the Android Keystore, so the user enters them on the
-phone: the form at the top of Settings (provider, address, key, model, voice in, voice out,
-TypeSafe Jev key, "Save and test"). Walk the user through [getting-started-android.md](getting-started-android.md); do not ask them to
-paste a key into a chat. Debug builds (not the released APK) also accept settings over
-`adb`; see `android/app/src/debug/java/dev/parachute/android/DebugReceiver.kt`.
+## Launch overrides
 
-## Verify
+`~/.config/parachute/launch.json` maps an app name (or desktop entry id) to the command
+that opens it. Use it to give the agent its own browser profile, for example:
 
-```sh
-parachute config check     # "ok: ..." and exit 0, or "problem: ..." lines and exit 1
-parachute config show      # the values in use and their source
-parachute doctor           # the whole installation, including a call to the model endpoint
-parachute demo             # self-test without any AI
-parachute setup status     # bar item and key bindings
+```json
+{"chromium": ["chromium", "--user-data-dir=/home/me/agent-profile", "--force-renderer-accessibility"]}
 ```
 
-A correct setup shows `ok` from `config check`, the model and endpoint you set under
-`[model]` in `config show` with source `file`, `secrets.api_key` masked (not `(unset)`),
-and no failing line in `parachute doctor`.
+The Settings window has a page for this file ("App commands").
+
+## App maps
+
+An app map is a short list of hints for an app the model often gets wrong (which button
+does what, a faster way to do a common thing). Built-in maps are in
+[`crates/parachute-core/maps/`](https://github.com/mutex-solutions/parachute/tree/main/crates/parachute-core/maps). Add your own, in the same
+format, as `~/.config/parachute/maps/<app-id>.json`.

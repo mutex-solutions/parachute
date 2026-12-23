@@ -4,7 +4,7 @@
 #   android/build.sh            debug APK (has the adb test receiver)
 #   android/build.sh release    release APK, signed with the keystore named by ANDROID_KEYSTORE_FILE
 #                               (+ ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD);
-#                               without them it is signed with the debug key. See docs/releasing.md.
+#                               without them it is signed with the debug key. See docs/maintainers/releasing.md.
 #   android/build.sh test       only the Kotlin unit tests (no phone, no Rust build)
 #
 # The version is the workspace version in Cargo.toml; PARACHUTE_VERSION overrides it (CI: the tag).

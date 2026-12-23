@@ -35,7 +35,7 @@ const ROWS: &[(&str, &str, Action)] = &[
     ("\u{f0156}", "Quit", Action::Quit),
 ];
 
-const DOCS_URL: &str = "https://github.com/mutex-solutions/parachute#readme";
+const DOCS_URL: &str = "https://mutex.solutions/docs/parachute/";
 
 fn on_path(bin: &str) -> bool {
     std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(bin).is_file()))
