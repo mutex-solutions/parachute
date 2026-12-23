@@ -96,7 +96,8 @@ While it works, the screen edge glows and a mark shows where it clicks and types
 
 Buy, Pay, Send, Call, Delete, or a shell command that changes the system: Parachute stops and asks in the pill.
 With the plan check on, it also shows its plan before it starts. When you started it by voice, it asks aloud
-too ("Send it?"), and you can just say yes or no: only a clear yes counts, and no answer means no.
+too ("Send it?"), and you can just say yes or no: only a clear, clearly heard yes counts, and no answer means no.
+Payments and money transfers always need a tap on the pill. What looks private is shown there and not read out.
 
 <p align="center">
   <img src="docs/images/pill-approval.png" alt="The pill asking for approval before a risky step" width="49%">
