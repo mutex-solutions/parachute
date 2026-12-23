@@ -8,10 +8,12 @@
 //!   `PARACHUTE_STT` and `PARACHUTE_TTS`.
 //! - [`hear`]: one request from audio chunks to a transcript, with timings.
 //! - [`speaker`]: a background queue of phrases to speak.
+//! - [`clock`]: the time both go by; tests move it by hand.
 //! - [`control`]: one instance at a time, toggled from a key binding.
 //!
 //! Nothing here knows about the agent; the `parachute listen` command joins the two.
 
+pub mod clock;
 #[cfg(unix)]
 pub mod cmd;
 #[cfg(unix)]

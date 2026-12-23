@@ -698,7 +698,7 @@ mod tests {
                 "slow".into()
             }
             fn complete(&self, _: &str, _: &[Msg]) -> anyhow::Result<Reply> {
-                std::thread::sleep(Duration::from_secs(5));
+                std::thread::sleep(Duration::from_secs(60));
                 Ok(Reply::default())
             }
         }
@@ -713,7 +713,7 @@ mod tests {
         });
         let start = std::time::Instant::now();
         assert!(model.complete("s", &[]).is_err());
-        assert!(start.elapsed() < Duration::from_secs(1));
+        assert!(start.elapsed() < Duration::from_secs(10));
         stopper.join().ok();
     }
 

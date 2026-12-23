@@ -317,7 +317,7 @@ mod tests {
         let mut audio = speech(900);
         audio.extend(tone(600, 0.0));
         feed_all(&mut e, &audio);
-        let text = e.take(Duration::from_secs(2)).unwrap();
+        let text = e.take(Duration::from_secs(60)).unwrap();
         // speech(900) is 960 ms long; the snapshot was taken 250 ms into the pause,
         // rounded up to the 30 ms window and the 30 ms chunk.
         let n: usize = text.split(' ').next().unwrap().parse().unwrap();

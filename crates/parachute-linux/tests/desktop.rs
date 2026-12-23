@@ -390,17 +390,17 @@ fn a_slow_step_does_not_use_up_the_next_wait() {
     let d = desktop!("slow-step");
     let mut clicked: Option<std::time::Instant> = None;
     d.world().on_call = Some(Box::new(move |w, p, m| {
-        if clicked.is_some_and(|c| c.elapsed() > Duration::from_millis(1100)) {
+        if clicked.is_some_and(|c| c.elapsed() > Duration::from_millis(2000)) {
             w.tree.get_mut("/go").unwrap().name = "Ready".into();
         }
         if p == "/go" && m == "DoAction" {
             clicked = Some(std::time::Instant::now());
-            return Act::Late(800);
+            return Act::Late(1500);
         }
         Act::Normal
     }));
     let ready = json!({"exists": {"name": "Ready"}});
-    let wait = json!({"wait_until": {"test": ready, "timeout_ms": 700}});
+    let wait = json!({"wait_until": {"test": ready, "timeout_ms": 1800}});
     let r = d.run(vec![act("Go", "click"), wait], ready.clone());
     assert!(r.ok(), "{}", r.json);
 }

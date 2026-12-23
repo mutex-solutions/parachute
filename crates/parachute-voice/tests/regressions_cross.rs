@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Regressions from the cross-check of the voice bug hunt. No live devices or services.
 use parachute_voice::{
+    clock::Clock,
     control::{self, Claim, Control, Phase},
     early::EarlyMode,
-    hear::{HearOptions, hear, pace},
+    hear::{Ended, HearOptions, Paced, hear, pace},
     pcm,
     semantic::{Sense, completeness},
     session::{Ear, Mode, WorkVerdict},
@@ -19,7 +20,6 @@ use std::{
         atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst},
         mpsc::{self, channel},
     },
-    time::Instant,
 };
 /// A path for this test's files and sockets (relative: socket paths are limited to 108 bytes).
 fn tmp(name: &str) -> std::path::PathBuf {
@@ -28,6 +28,8 @@ fn tmp(name: &str) -> std::path::PathBuf {
     dir.join(format!("{}-{name}", std::process::id()))
 }
 const ACK: &str = "On it.";
+/// How long to wait for what must come: only a hang takes this long.
+const PATIENCE: D = D::from_secs(60);
 fn tone(ms: usize, amp: i16) -> Vec<i16> {
     (0..ms * 16)
         .map(|i| if i % 80 < 40 { amp } else { -amp })
@@ -78,11 +80,7 @@ impl Tts for Pending {
     }
     fn speak(&self, _: &str, out: Sink) -> anyhow::Result<()> {
         self.entered.send(()).unwrap();
-        self.release
-            .lock()
-            .unwrap()
-            .recv_timeout(D::from_secs(6))
-            .unwrap();
+        self.release.lock().unwrap().recv_timeout(PATIENCE).unwrap();
         out(16000, &[8; 16]);
         Ok(())
     }
@@ -99,7 +97,7 @@ fn d04_stop_before_any_playback() {
         }),
         "On it.",
     );
-    rx.recv_timeout(D::from_secs(3)).unwrap();
+    rx.recv_timeout(PATIENCE).unwrap();
     let mut results = vec![];
     for barge_in in [true, false] {
         let opts = HearOptions {
@@ -138,6 +136,7 @@ fn d05_noise_tag_must_not_change_turn() {
     }
     assert_eq!(results[0].3, results[1].3, "{results:?}");
 }
+/// Tells the two halves of a request apart by their loudness.
 struct Two(AtomicUsize);
 impl Stt for Two {
     fn name(&self) -> &str {
@@ -146,30 +145,37 @@ impl Stt for Two {
     fn stays_local(&self) -> bool {
         false
     }
-    fn transcribe(&self, _: &[i16], _: u32) -> anyhow::Result<String> {
-        Ok(["and then open", "the notes folder"][self.0.fetch_add(1, SeqCst)].to_string())
+    fn transcribe(&self, pcm: &[i16], _: u32) -> anyhow::Result<String> {
+        self.0.fetch_add(1, SeqCst);
+        let second = pcm.iter().any(|v| *v > 8500);
+        Ok(if second {
+            "the notes folder"
+        } else {
+            "and then open"
+        }
+        .to_string())
     }
 }
 #[test]
 fn d06_two_continuations_survive_until_work_unwinds() {
-    let (tx, rx) = channel();
+    let clock = Clock::manual();
+    let (source, rx) = Paced::new(&clock);
     let stt = Arc::new(Two(AtomicUsize::new(0)));
     let ear = Ear::spawn(
         rx,
         stt.clone(),
-        work_opts(),
+        HearOptions {
+            clock: clock.clone(),
+            ..work_opts()
+        },
         Default::default(),
         Default::default(),
     );
-    ear.work(Some(Instant::now() + D::from_millis(2500)));
-    for c in [tone(300, 8000), tone(660, 0), tone(330, 8000), tone(660, 0)]
-        .concat()
-        .chunks(320)
-    {
-        tx.send(c.to_vec()).unwrap();
-        std::thread::sleep(D::from_millis(20));
-    }
-    drop(tx);
+    ear.work(Some(clock.now() + D::from_millis(2500)));
+    // The second half begins 960 ms into the 2500.
+    let audio = [tone(300, 8000), tone(660, 0), tone(330, 9000), tone(660, 0)].concat();
+    assert!(source.play(&audio));
+    drop(source);
     assert!(ear.next(&|| false).is_none());
     assert_eq!(stt.0.load(SeqCst), 2);
     assert!(ear.cancel_flag().load(SeqCst));
@@ -179,44 +185,41 @@ fn d06_two_continuations_survive_until_work_unwinds() {
         Some(WorkVerdict::Continuation("and then open the notes folder".into()))
     );
 }
-#[test]
-fn d07_merge_deadline_is_onset_not_third_window() {
-    let (tx, rx) = channel();
-    let level = Arc::new(std::sync::atomic::AtomicI32::new(-1200));
+/// What becomes of "with Notes", said after `quiet` ms, when merging ends after 280 ms.
+fn said_after(quiet: usize) -> (Option<WorkVerdict>, Vec<String>) {
+    let clock = Clock::manual();
+    let (source, rx) = Paced::new(&clock);
     let ear = Ear::spawn(
         rx,
         Arc::new(Words("with Notes")),
         HearOptions {
-            level: Some(level.clone()),
+            clock: clock.clone(),
             ..work_opts()
         },
         Default::default(),
         Default::default(),
     );
-    let until = Instant::now() + D::from_millis(300);
-    ear.work(Some(until));
-    tx.send(tone(240, 0)).unwrap();
-    std::thread::sleep(D::from_millis(270));
-    tx.send(tone(30, 8000)).unwrap();
-    while level.load(SeqCst) < -500 && Instant::now() < until {
-        std::thread::yield_now();
+    ear.work(Some(clock.now() + D::from_millis(280)));
+    // One detector window (30 ms) at a time, as finely as it can hear.
+    for c in [tone(quiet, 0), tone(330, 8000), tone(700, 0)]
+        .concat()
+        .chunks(480)
+    {
+        assert!(source.send(c));
     }
-    assert!(
-        Instant::now() < until,
-        "setup: first voiced window must be processed before deadline"
-    );
-    std::thread::sleep(D::from_millis(60));
-    for c in [tone(300, 8000), tone(700, 0)].concat().chunks(480) {
-        tx.send(c.to_vec()).unwrap();
-    }
-    drop(tx);
+    drop(source);
     assert!(ear.next(&|| false).is_none());
+    (ear.take_verdict(), ear.take_ignored())
+}
+#[test]
+fn d07_merge_deadline_is_onset_not_third_window() {
+    // The first voiced window ends at 270 ms; the third, which proves it is speech, at 330.
     assert_eq!(
-        ear.take_verdict(),
-        Some(WorkVerdict::Continuation("with Notes".into())),
-        "ignored={:?}",
-        ear.take_ignored()
+        said_after(240),
+        (Some(WorkVerdict::Continuation("with Notes".into())), vec![])
     );
+    // Begun after the deadline it is no continuation.
+    assert_eq!(said_after(330), (None, vec!["with Notes".to_string()]));
 }
 struct SlowStt {
     entered: mpsc::Sender<()>,
@@ -231,11 +234,7 @@ impl Stt for SlowStt {
     }
     fn transcribe(&self, _: &[i16], _: u32) -> anyhow::Result<String> {
         self.entered.send(()).unwrap();
-        self.release
-            .lock()
-            .unwrap()
-            .recv_timeout(D::from_secs(3))
-            .unwrap();
+        self.release.lock().unwrap().recv_timeout(PATIENCE).unwrap();
         Ok("open files".into())
     }
 }
@@ -245,7 +244,7 @@ fn d08_key_during_successful_stt_does_not_end_next_turn() {
     ctl.set(Phase::Listening);
     let (entered, wait) = channel();
     let (go, release) = channel();
-    let (tx, rx) = channel();
+    let (source, rx) = Paced::new(&Clock::default());
     let ear = Ear::spawn(
         rx,
         Arc::new(SlowStt {
@@ -256,26 +255,27 @@ fn d08_key_during_successful_stt_does_not_end_next_turn() {
         ctl.stop.clone(),
         ctl.signals.cancel.clone(),
     );
-    for c in [tone(300, 8000), tone(600, 0)].concat().chunks(320) {
-        tx.send(c.to_vec()).unwrap();
-    }
-    wait.recv_timeout(D::from_secs(3)).unwrap();
+    assert!(source.play(&[tone(300, 8000), tone(600, 0)].concat()));
+    wait.recv_timeout(PATIENCE).unwrap();
     println!("status={}, toggle={}", signal(&p, "status"), signal(&p, "toggle"));
+    assert!(source.settle()); // the ear sees the key before the transcript comes
     go.send(()).unwrap();
     let first = ear.next(&|| false).unwrap().unwrap();
     assert_eq!(first.text, "open files");
     ctl.set(Phase::Working);
-    std::thread::sleep(D::from_millis(80));
     ear.work(None);
+    assert!(source.settle()); // the work lasts until the ear has seen the key
     ear.set_mode(Mode::Request);
     ctl.set(Phase::Listening);
-    let second = ear.next(&|| true).map(|r| {
+    drop(source);
+    // All that comes now is the empty recording the closing source ends.
+    let second = ear.next(&|| false).map(|r| {
         let h = r.unwrap();
         (h.ended, h.text)
     });
-    drop(tx);
     assert_eq!(
-        second, None,
+        second,
+        Some((Ended::SourceClosed, String::new())),
         "first result={:?}, second closes session",
         first.ended
     );
@@ -444,7 +444,7 @@ fn e02_a_made_up_wav_length_is_an_open_end() {
 /// speaker lets the backend end before the process may exit.
 #[test]
 fn e03_a_cut_lets_the_backend_stop_its_own_sound() {
-    struct PlaysItself(Arc<AtomicBool>);
+    struct PlaysItself(Arc<AtomicBool>, mpsc::Sender<()>);
     impl Tts for PlaysItself {
         fn name(&self) -> &str {
             "plays itself"
@@ -454,6 +454,7 @@ fn e03_a_cut_lets_the_backend_stop_its_own_sound() {
         }
         fn speak(&self, _text: &str, out: Sink) -> anyhow::Result<()> {
             while out(24_000, &[]) {
+                let _ = self.1.send(());
                 std::thread::sleep(D::from_millis(40));
             }
             std::thread::sleep(D::from_millis(30)); // `spd-say -S`
@@ -463,8 +464,9 @@ fn e03_a_cut_lets_the_backend_stop_its_own_sound() {
     }
     let stopped = Arc::new(AtomicBool::new(false));
     let sp = Speaker::spawn(Box::new(|first| Ok(Box::new(NullOut(first)))));
-    sp.say(Arc::new(PlaysItself(stopped.clone())), "a long answer");
-    std::thread::sleep(D::from_millis(100));
+    let (playing, plays) = channel();
+    sp.say(Arc::new(PlaysItself(stopped.clone(), playing)), "a long answer");
+    plays.recv_timeout(PATIENCE).unwrap();
     sp.cut();
     drop(sp);
     assert!(stopped.load(SeqCst), "the voice went on after the exit");

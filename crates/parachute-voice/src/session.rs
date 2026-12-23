@@ -441,7 +441,8 @@ impl Drop for Ear {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hear::pace;
+    use crate::clock::Clock;
+    use crate::hear::{Paced, pace_on};
     use crate::speaker::{NullOut, Speaker};
     use crate::tts::{Sink, Tts};
     use crate::turn::TurnConfig;
@@ -494,6 +495,7 @@ mod tests {
         HearOptions {
             turn: TurnConfig::fixed(300),
             no_speech_s: None,
+            clock: Clock::manual(),
             ..HearOptions::default()
         }
     }
@@ -501,7 +503,7 @@ mod tests {
     fn ear(audio: Vec<i16>, opts: HearOptions) -> (Ear, Arc<AtomicBool>) {
         let cancel = Arc::new(AtomicBool::new(false));
         let e = Ear::spawn(
-            pace(audio, true),
+            pace_on(&opts.clock, audio),
             Arc::new(ByLevel),
             opts,
             Arc::new(AtomicBool::new(false)),
@@ -536,17 +538,28 @@ mod tests {
         audio.extend(quiet(600));
         audio.extend(voice(480, STOP));
         audio.extend(quiet(600));
-        let (e, cancel) = ear(audio, opts());
+        let o = opts();
+        let clock = o.clock.clone();
+        let (source, rx) = Paced::new(&clock);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let e = Ear::spawn(rx, Arc::new(ByLevel), o, Arc::default(), cancel.clone());
         e.work(None);
+        // The stop word ends at 1880 ms.
+        let (before, after) = audio.split_at(16 * 1880);
+        assert!(source.play(before));
+        assert!(!cancel.load(Ordering::SeqCst), "nobody said stop yet");
+        // The stop takes the 300 ms of silence and a detector window or two, not more:
+        // the microphone stays open and silent, and no more time passes.
+        assert!(source.play(&after[..16 * 380]));
         let t0 = Instant::now();
-        while !cancel.load(Ordering::SeqCst) && t0.elapsed() < Duration::from_secs(5) {
-            std::thread::sleep(Duration::from_millis(10));
+        while !cancel.load(Ordering::SeqCst) && t0.elapsed() < Duration::from_secs(60) {
+            std::thread::sleep(Duration::from_millis(1));
         }
+        assert!(cancel.load(Ordering::SeqCst));
+        drop(source);
+        assert!(e.next(&|| false).is_none());
         assert_eq!(e.take_verdict(), Some(WorkVerdict::Stopped));
         assert_eq!(e.take_ignored(), ["Open the files app."]);
-        // The stop took the stop word's length plus the silence, not more.
-        let ms = t0.elapsed().as_millis();
-        assert!((1900..2700).contains(&ms), "{ms}");
     }
 
     #[test]
@@ -554,20 +567,24 @@ mod tests {
         let mut audio = quiet(300);
         audio.extend(voice(600, MORE));
         audio.extend(quiet(600));
-        let (e, cancel) = ear(audio, opts());
-        e.work(Some(Instant::now() + Duration::from_secs(2)));
-        let t0 = Instant::now();
-        while !cancel.load(Ordering::SeqCst) && t0.elapsed() < Duration::from_secs(5) {
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        let o = opts();
+        let until = o.clock.now() + Duration::from_secs(2);
+        let (source, rx) = Paced::new(&o.clock);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let e = Ear::spawn(rx, Arc::new(ByLevel), o, Arc::default(), cancel.clone());
+        e.work(Some(until));
+        assert!(source.play(&audio));
+        drop(source);
+        assert!(e.next(&|| false).is_none());
+        assert!(cancel.load(Ordering::SeqCst));
         assert_eq!(
             e.take_verdict(),
             Some(WorkVerdict::Continuation("and turn on dark mode.".into()))
         );
     }
 
-    /// Speaks for about two seconds, in real time.
-    struct Answer;
+    /// Speaks for two seconds, unless it is cut.
+    struct Answer(Clock);
 
     impl Tts for Answer {
         fn name(&self) -> &str {
@@ -577,11 +594,9 @@ mod tests {
             "answer".into()
         }
         fn speak(&self, _text: &str, out: Sink) -> Result<()> {
-            for _ in 0..100 {
-                std::thread::sleep(Duration::from_millis(20));
-                if !out(16000, &[1; 320]) {
-                    break;
-                }
+            let end = self.0.now() + Duration::from_secs(2);
+            while out(16000, &[1; 320]) && self.0.now() < end {
+                std::thread::sleep(Duration::from_millis(1));
             }
             Ok(())
         }
@@ -589,34 +604,40 @@ mod tests {
 
     #[test]
     fn our_own_voice_is_not_a_request_and_talking_over_it_cuts_it() {
-        let sp = Speaker::spawn(Box::new(|first| Ok(Box::new(NullOut(first)))));
-        // The microphone hears the answer (an echo), and half way through the user
-        // talks over it, louder, and goes on after it.
-        let mut audio = quiet(100);
-        audio.extend(voice(480, ECHO));
-        audio.extend(voice(960, REQUEST));
-        audio.extend(quiet(800));
-        // A second answer nobody talks over.
-        audio.extend(voice(840, ECHO));
-        audio.extend(quiet(800));
+        let o = opts();
+        let clock = o.clock.clone();
+        let sp = Speaker::spawn_on(clock.clone(), Box::new(|first| Ok(Box::new(NullOut(first)))));
+        let answer = || {
+            sp.say(Arc::new(Answer(clock.clone())), "Done. The folder is open.");
+            while sp.voice().playing_since().is_none() {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+        let (source, rx) = Paced::new(&clock);
         let o = HearOptions {
             voice: Some(sp.voice()),
-            ..opts()
+            ..o
         };
-        sp.say(Arc::new(Answer), "Done. The folder is open.");
-        let (e, _) = ear(audio, o);
-        let t0 = Instant::now();
+        let e = Ear::spawn(rx, Arc::new(ByLevel), o, Arc::default(), Arc::default());
+        let t0 = clock.now();
+        answer();
+        // The microphone hears the answer (an echo), and half way through the user
+        // talks over it, louder, and goes on after it.
+        let said = [quiet(100), voice(480, ECHO), voice(960, REQUEST), quiet(400)].concat();
+        assert!(source.play(&said));
         let h = e.next(&|| false).unwrap().unwrap();
         assert_eq!(h.text, "Open the files app.");
         assert!(h.barged, "the answer was cut");
+        // Its two seconds are not over (no sound, no time): only the cut ends it.
+        assert!(clock.now() < t0 + Duration::from_secs(2));
         sp.wait();
-        // The answer was cut when the user was heard, well before its two seconds
-        // and the request's own end.
         let spoke = sp.voice().said_since(t0, Duration::from_secs(9));
         assert_eq!(spoke, "Done. The folder is open.");
         assert!(!sp.voice().speaking());
-        // The second answer: only echo, so no request comes out of it.
-        sp.say(Arc::new(Answer), "Done. The folder is open.");
+        // A second answer nobody talks over: only echo, so no request comes out of it.
+        answer();
+        assert!(source.play(&[voice(840, ECHO), quiet(1600)].concat()));
+        drop(source);
         assert_eq!(
             text(&e).as_deref(),
             Some(""),

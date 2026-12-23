@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Regressions from the voice bug hunt, mostly in real time.
+use parachute_voice::clock::Clock;
 use parachute_voice::early::EarlyMode;
-use parachute_voice::hear::{Ended, HearOptions, hear, pace};
+use parachute_voice::hear::{Ended, HearOptions, Paced, hear, pace, pace_on};
 use parachute_voice::session::{Ear, Mode, WorkVerdict};
 use parachute_voice::speaker::{NullOut, Speaker, Voice};
 use parachute_voice::stt::{ElevenLabsStt, OpenAiStt, Stt};
@@ -71,6 +72,8 @@ impl Stt for Says {
         Ok(self.0.into())
     }
 }
+/// How long to wait for what must come: only a hang takes this long.
+const PATIENCE: Duration = Duration::from_secs(60);
 /// Runs `f` on a thread; None when it is still running after `d`.
 fn within<T: Send + 'static>(d: Duration, f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
     let (tx, rx) = channel();
@@ -97,7 +100,8 @@ fn a01_go_ahead_right_after_the_plan_question_is_heard() {
         ("Sorry, yes or no?", "No."),
     ] {
         let voice = Voice::silent();
-        let now = Instant::now();
+        let clock = Clock::manual();
+        let now = clock.now();
         // The question ended 100 ms before the microphone audio below; the user answers 200 ms in.
         voice.note(
             said,
@@ -106,10 +110,11 @@ fn a01_go_ahead_right_after_the_plan_question_is_heard() {
         );
         let o = HearOptions {
             voice: Some(voice),
+            clock: clock.clone(),
             ..Default::default()
         };
         let h = hear(
-            &pace(utter(), true),
+            &pace_on(&clock, utter()),
             &AtomicBool::new(false),
             says(reply, 20, true),
             &o,
@@ -125,7 +130,7 @@ fn a01_go_ahead_right_after_the_plan_question_is_heard() {
 
 #[test]
 fn a02_a_dead_microphone_does_not_hang_the_request() {
-    let r = within(Duration::from_secs(4), || {
+    let r = within(PATIENCE, || {
         let (_tx, rx) = channel::<Vec<i16>>(); // stream error: device.rs keeps the sender, no more chunks
         let o = HearOptions {
             no_speech_s: Some(1.0),
@@ -136,10 +141,7 @@ fn a02_a_dead_microphone_does_not_hang_the_request() {
             .unwrap()
             .ended
     });
-    assert!(
-        r.is_some(),
-        "hear() still blocked after 4 s with no_speech_s = 1, max_s = 2"
-    );
+    assert_eq!(r, Some(Ended::NoSpeech), "no_speech_s = 1, max_s = 2");
 }
 
 #[test]
@@ -149,11 +151,15 @@ fn a03_early_stt_works_with_quiet_room_noise() {
         a.extend(speech(960));
         a.extend(tone(2500, 0.0));
         let a = mix(&a, &noise(a.len() as u32 / 16, db));
+        let clock = Clock::manual();
         let h = hear(
-            &pace(a, true),
+            &pace_on(&clock, a),
             &AtomicBool::new(false),
             says("search for", 30, true),
-            &HearOptions::default(),
+            &HearOptions {
+                clock,
+                ..Default::default()
+            },
         )
         .unwrap();
         println!(
@@ -170,10 +176,7 @@ fn a03_early_stt_works_with_quiet_room_noise() {
 
 #[test]
 fn a04_a_failed_stop_transcription_does_not_send_an_empty_stop() {
-    let (tx, rx) = channel();
-    for c in utter().chunks(320).take(50) {
-        tx.send(c.to_vec()).unwrap();
-    }
+    let (source, rx) = Paced::new(&Clock::default());
     let interrupt = Arc::new(AtomicBool::new(false));
     let e = Ear::spawn(
         rx,
@@ -185,20 +188,19 @@ fn a04_a_failed_stop_transcription_does_not_send_an_empty_stop() {
         interrupt.clone(),
         Arc::new(AtomicBool::new(false)),
     );
-    std::thread::sleep(Duration::from_millis(150));
+    assert!(source.play(&utter()[..16000]));
     interrupt.store(true, SeqCst); // the talk key, once
     let first = e.next(&|| false).unwrap();
     assert!(first.is_err());
     // What listen.rs does: say "I didn't catch that", set(Listening) (clears the flag), listen on.
     interrupt.store(false, SeqCst);
-    let t0 = Instant::now();
-    let second = e.next(&|| t0.elapsed() > Duration::from_secs(1));
-    if let Some(Ok(h)) = &second {
-        println!("second result: text {:?} ended {:?}", h.text, h.ended);
-    }
-    drop(tx);
-    assert!(
-        second.is_none(),
+    assert!(source.settle());
+    drop(source);
+    // All that comes now is the empty recording the closing source ends.
+    let second = e.next(&|| false).map(|h| h.unwrap().ended);
+    assert_eq!(
+        second,
+        Some(Ended::SourceClosed),
         "one key press gave a second, empty Stopped result: listen.rs:304 closes the session on it"
     );
 }
@@ -288,7 +290,7 @@ fn server(reply: Vec<u8>) -> (String, std::thread::JoinHandle<String>) {
     let url = format!("http://{}", l.local_addr().unwrap());
     let h = std::thread::spawn(move || {
         let (mut s, _) = l.accept().unwrap();
-        s.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
+        s.set_read_timeout(Some(PATIENCE)).unwrap();
         let mut data = vec![];
         let mut b = [0u8; 8192];
         while let Ok(n) = s.read(&mut b) {
@@ -296,6 +298,8 @@ fn server(reply: Vec<u8>) -> (String, std::thread::JoinHandle<String>) {
                 break;
             }
             data.extend_from_slice(&b[..n]);
+            // The request came; the rest of it, if any, is right behind.
+            s.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
         }
         let _ = s.write_all(&reply);
         String::from_utf8_lossy(&data).to_string()
@@ -433,7 +437,7 @@ fn a14_a_damaged_cache_file_does_not_kill_the_speaker() {
     );
 }
 
-/// Hangs like a stalled server until ureq's 60 s timeout; 5 s here.
+/// Hangs like a stalled server until ureq's 60 s timeout.
 struct Stall;
 impl Tts for Stall {
     fn name(&self) -> &str {
@@ -443,7 +447,7 @@ impl Tts for Stall {
         "stall".into()
     }
     fn speak(&self, _: &str, _: Sink) -> anyhow::Result<()> {
-        std::thread::sleep(Duration::from_secs(5));
+        std::thread::sleep(Duration::from_secs(60));
         Ok(())
     }
 }
@@ -457,7 +461,7 @@ fn a15_a_cut_ends_a_stalled_synthesis() {
     sp.cut();
     sp.wait();
     assert!(
-        t0.elapsed() < Duration::from_secs(1),
+        t0.elapsed() < Duration::from_secs(10),
         "wait() after cut() took {:?}",
         t0.elapsed()
     );
@@ -479,7 +483,7 @@ fn a16_a_stalled_tts_server_real_client() {
     sp.cut();
     drop(sp);
     assert!(
-        t0.elapsed() < Duration::from_secs(2),
+        t0.elapsed() < Duration::from_secs(10),
         "closing the speaker after cut() took {:?}",
         t0.elapsed()
     );
@@ -621,18 +625,21 @@ fn a27_a_continuation_heard_late_is_still_a_continuation() {
         ("[cough]", 2500),
         ("and turn on dark mode.", 50),
     ])));
+    let clock = Clock::manual();
+    let until = clock.now() + Duration::from_secs(2);
     let e = Ear::spawn(
-        pace(a, true),
+        pace_on(&clock, a),
         stt,
         HearOptions {
             no_speech_s: None,
+            clock,
             ..Default::default()
         },
         Default::default(),
         Default::default(),
     );
-    e.work(Some(Instant::now() + Duration::from_secs(2)));
-    std::thread::sleep(Duration::from_secs(5));
+    e.work(Some(until));
+    assert!(e.next(&|| false).is_none());
     let v = e.take_verdict();
     assert_eq!(
         v,
@@ -683,13 +690,16 @@ fn a29_elevenlabs_base_url_with_v1() {
 
 #[test]
 fn a30_stop_said_during_a_slow_transcription_is_heard_in_time() {
-    // Work mode; side talk is being transcribed (4 s, limit is 60 s) when the user says "stop".
+    // Work mode; side talk is being transcribed (for a minute) when the user says "stop".
     let mut a = speech(480);
     a.extend(tone(800, 0.0));
     a.extend(speech(480));
     a.extend(tone(6000, 0.0));
     let cancel = Arc::new(AtomicBool::new(false));
-    let stt = Arc::new(Queue(Mutex::new(vec![("hello mum", 6000), ("Wait, stop.", 50)])));
+    let stt = Arc::new(Queue(Mutex::new(vec![
+        ("hello mum", 60_000),
+        ("Wait, stop.", 50),
+    ])));
     let e = Ear::spawn(
         pace(a, true),
         stt,
@@ -702,15 +712,10 @@ fn a30_stop_said_during_a_slow_transcription_is_heard_in_time() {
     );
     e.work(None);
     let t0 = Instant::now();
-    while !cancel.load(SeqCst) && t0.elapsed() < Duration::from_secs(12) {
+    while !cancel.load(SeqCst) && t0.elapsed() < Duration::from_secs(30) {
         std::thread::sleep(Duration::from_millis(10));
     }
-    // "stop" ended at 1.76 s; 0.6 s of silence closes it.
-    assert!(
-        t0.elapsed() < Duration::from_millis(3500),
-        "\"stop\" ended at 1.8 s and took effect at {:?}",
-        t0.elapsed()
-    );
+    assert!(cancel.load(SeqCst), "\"stop\" waits for what was said before it");
 }
 
 #[test]
@@ -719,13 +724,15 @@ fn a31_talking_again_uses_speech_start_of_the_recording_in_hold_mode() {
     a.extend(tone(2200, 0.0));
     a.extend(speech(480));
     a.extend(tone(300, 0.0));
-    let t0 = Instant::now();
+    let clock = Clock::manual();
+    let t0 = clock.now();
     let h = hear(
-        &pace(a, true),
+        &pace_on(&clock, a),
         &AtomicBool::new(false),
         says("x", 0, false),
         &HearOptions {
             vad_end: false,
+            clock,
             ..Default::default()
         },
     )
@@ -739,16 +746,24 @@ fn a31_talking_again_uses_speech_start_of_the_recording_in_hold_mode() {
 
 fn answer_window(said: &str, reply: &'static str, gap_ms: u64) -> (String, bool) {
     let voice = Voice::silent();
-    let now = Instant::now();
+    let clock = Clock::manual();
+    let now = clock.now();
     voice.note(said, now - Duration::from_secs(3), Some(now));
     let mut a = tone(gap_ms as u32, 0.0);
     a.extend(speech(480));
     a.extend(tone(1800, 0.0));
     let o = HearOptions {
         voice: Some(voice),
+        clock: clock.clone(),
         ..Default::default()
     };
-    let h = hear(&pace(a, true), &AtomicBool::new(false), says(reply, 20, true), &o).unwrap();
+    let h = hear(
+        &pace_on(&clock, a),
+        &AtomicBool::new(false),
+        says(reply, 20, true),
+        &o,
+    )
+    .unwrap();
     (h.text, h.echo_only)
 }
 
@@ -777,10 +792,7 @@ fn b01_answers_to_the_prompts_by_delay() {
 fn b04_failed_stop_twenty_times() {
     let mut extra = 0;
     for _ in 0..20 {
-        let (tx, rx) = channel();
-        for c in utter().chunks(320).take(50) {
-            tx.send(c.to_vec()).unwrap();
-        }
+        let (source, rx) = Paced::new(&Clock::default());
         let int = Arc::new(AtomicBool::new(false));
         let e = Ear::spawn(
             rx,
@@ -792,14 +804,15 @@ fn b04_failed_stop_twenty_times() {
             int.clone(),
             Default::default(),
         );
-        std::thread::sleep(Duration::from_millis(100));
+        assert!(source.play(&utter()[..16000]));
         int.store(true, SeqCst);
         assert!(e.next(&|| false).unwrap().is_err());
         int.store(false, SeqCst); // Control::set(Phase::Listening), as early as it can come
-        let t0 = Instant::now();
-        extra += u32::from(
-            matches!(e.next(&|| t0.elapsed() > Duration::from_millis(200)), Some(Ok(h)) if h.ended == Ended::Stopped),
-        );
+        assert!(source.settle());
+        drop(source);
+        while let Some(h) = e.next(&|| false) {
+            extra += u32::from(h.unwrap().ended == Ended::Stopped);
+        }
     }
     assert_eq!(extra, 0, "of 20 presses");
 }
@@ -815,11 +828,15 @@ fn b05_early_stt_by_room_noise() {
                 a.extend(tone(2500, 0.0));
                 let a = mix(&a, &noise(a.len() as u32 / 16, db));
                 let level = pcm::rms_dbfs(&a[..8000]);
+                let clock = Clock::manual();
                 let h = hear(
-                    &pace(a, true),
+                    &pace_on(&clock, a),
                     &AtomicBool::new(false),
                     says("search for", 30, true),
-                    &HearOptions::default(),
+                    &HearOptions {
+                        clock,
+                        ..Default::default()
+                    },
                 )
                 .unwrap();
                 (level, h.early.started, h.silence_ms, h.timing.stt_ms)
@@ -935,29 +952,55 @@ impl Stt for ByLevel {
         .into())
     }
 }
+/// Speaks until its clock has gone on by so many ms.
+struct TalkOn(Clock, u64);
+impl Tts for TalkOn {
+    fn name(&self) -> &str {
+        "talk on"
+    }
+    fn id(&self) -> String {
+        "talk on".into()
+    }
+    fn speak(&self, _: &str, out: Sink) -> anyhow::Result<()> {
+        let end = self.0.now() + Duration::from_millis(self.1);
+        while out(16000, &[1; 320]) && self.0.now() < end {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        Ok(())
+    }
+}
 fn run(slow: u64) -> (Vec<String>, Vec<String>) {
     let mut a = tone(100, 0.0);
     a.extend(speech(720).iter().map(|s| s * 3)); // ends 0.82 s, closed 1.4 s
     a.extend(tone(1300, 0.0));
     a.extend(speech(960)); // echo of the answer, 2.12 - 3.08 s
     a.extend(tone(1500, 0.0));
-    let sp = Speaker::spawn(Box::new(|f| Ok(Box::new(NullOut(f)))));
+    let clock = Clock::manual();
+    let sp = Speaker::spawn_on(clock.clone(), Box::new(|f| Ok(Box::new(NullOut(f)))));
     let o = HearOptions {
         voice: Some(sp.voice()),
         no_speech_s: None,
+        clock: clock.clone(),
         ..Default::default()
     };
+    let (source, rx) = Paced::new(&clock);
     let e = Ear::spawn(
-        pace(a, true),
+        rx,
         Arc::new(ByLevel(slow)),
         o,
         Default::default(),
         Default::default(),
     );
     e.work(None);
-    std::thread::sleep(Duration::from_millis(2000)); // the agent is done: as listen.rs:398
+    let (work, after) = a.split_at(16 * 2000);
+    assert!(source.play(work)); // the agent is done: as listen.rs:398
     e.set_mode(Mode::Request);
-    sp.say(Arc::new(Talk(1000)), "Done. The folder is open.");
+    sp.say(Arc::new(TalkOn(clock, 1000)), "Done. The folder is open.");
+    while sp.voice().playing_since().is_none() {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(source.play(after));
+    drop(source);
     let mut got = vec![];
     while let Some(r) = e.next(&|| false) {
         let h = r.unwrap();

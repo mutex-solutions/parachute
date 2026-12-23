@@ -2,8 +2,9 @@
 //! More regressions from the cross-check: keys, echoes and failures around a session.
 use anyhow::Result;
 use parachute_voice::{
+    clock::Clock,
     control::{self, Claim, Control, Phase},
-    hear::{self, Ended, HearOptions, hear},
+    hear::{self, Ended, HearOptions, Paced, hear},
     pcm::RATE,
     session::{Ear, Mode, WorkVerdict},
     speaker::{AudioOut, Speaker, Voice},
@@ -16,7 +17,7 @@ use std::{
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst},
-        mpsc::{Sender, channel},
+        mpsc::{Receiver, Sender, channel},
     },
     thread,
     time::{Duration, Instant},
@@ -27,6 +28,8 @@ fn tmp(name: &str) -> std::path::PathBuf {
     std::fs::create_dir_all(dir).unwrap();
     dir.join(format!("{}-{name}", std::process::id()))
 }
+/// How long to wait for what must come: only a hang takes this long.
+const PATIENCE: Duration = Duration::from_secs(60);
 const ACK: &str = "On it.";
 const MISSED: &str = "Sorry, I didn't catch that.";
 fn ms(n: u64) -> Duration {
@@ -94,10 +97,10 @@ fn key_during_stt(press: bool) -> (usize, usize) {
         let inn = Mutex::new(inn);
         let stt = Stub::new(move |_| {
             let _ = inn.lock().unwrap().send(());
-            let _ = gate.lock().unwrap().recv_timeout(ms(3000));
+            let _ = gate.lock().unwrap().recv_timeout(PATIENCE);
             Ok("Open the files app.".into())
         });
-        let (tx, rx) = channel();
+        let (source, rx) = Paced::new(&Clock::default());
         let ear = Ear::spawn(
             rx,
             stt,
@@ -108,28 +111,29 @@ fn key_during_stt(press: bool) -> (usize, usize) {
             c.stop.clone(),
             c.signals.cancel.clone(),
         );
-        feed(&tx, &clip());
-        entered.recv_timeout(ms(3000)).unwrap(); // the turn has closed by itself
+        assert!(source.play(&clip()));
+        entered.recv_timeout(PATIENCE).unwrap(); // the turn has closed by itself
         if press {
             assert_eq!(control::send(&p, "toggle").unwrap().unwrap(), "stopped");
+            if i % 2 == 0 {
+                assert!(source.settle()); // the ear sees the key before the transcript comes
+            }
         }
         go.send(()).unwrap();
         let h = ear.next(&|| false).unwrap().unwrap(); // listen.rs:279
         assert_eq!(h.text, "Open the files app.");
         c.set(Phase::Working); // :295, :339
         ear.work(None); // :340
-        wait(60); // the work
+        assert!(source.settle()); // the work: it lasts until the ear has seen the key
         ear.set_mode(Mode::Request); // :398
         c.set(Phase::Listening);
-        let t = Instant::now();
-        let next = ear.next(&|| t.elapsed() > ms(120));
-        if let Some(Ok(h)) = next
-            && h.text.is_empty()
-            && h.ended == Ended::Stopped
-        {
-            stale += 1; // listen.rs:307 breaks out of the session here
+        drop(source);
+        // Everything the ear still hands over, up to the recording the closed source ends.
+        let mut stopped = false;
+        while let Some(next) = ear.next(&|| false) {
+            stopped |= next.is_ok_and(|h| h.ended == Ended::Stopped);
         }
-        drop(tx);
+        stale += usize::from(stopped); // listen.rs:307 breaks out of the session here
     }
     (stale, 20)
 }
@@ -176,20 +180,20 @@ impl Tts for Phrase {
     }
 }
 /// One user utterance (amp 9000), then only Parachute's own voice (amp 5000) over the
-/// loudspeaker. The driver is listen.rs:275-321 for a session. Returns times it said "Sorry".
+/// loudspeaker. The driver is listen.rs:275-321 for a session. Returns how often it said
+/// "Sorry" until `secs` of sound after the first time.
 fn sorry_count(stt: Arc<Stub>, secs: u64) -> usize {
+    let clock = Clock::manual();
     let air = Arc::new(Mutex::new(VecDeque::new()));
     let a = air.clone();
     let quit = flag();
     let q0 = quit.clone();
-    let sp = Speaker::spawn(Box::new(move |_| Ok(Box::new(Loud(a, q0)))));
-    let (tx, rx) = channel();
+    let sp = Speaker::spawn_on(clock.clone(), Box::new(move |_| Ok(Box::new(Loud(a, q0)))));
+    let (source, rx) = Paced::new(&clock);
     let q = quit.clone();
     let pump = thread::spawn(move || {
         let user = [wave(200, 0), wave(500, 9000)].concat();
         let mut user = user.chunks(320).map(<[i16]>::to_vec).collect::<VecDeque<_>>();
-        let t = Instant::now();
-        let mut n = 0u64;
         while !q.load(SeqCst) {
             let mut c = user.pop_front().unwrap_or_else(|| vec![0; 320]);
             c.resize(320, 0);
@@ -199,13 +203,12 @@ fn sorry_count(stt: Arc<Stub>, secs: u64) -> usize {
                     *s = s.saturating_add(a.pop_front().unwrap_or(0));
                 }
             }
-            if tx.send(c).is_err() {
+            if !source.send(&c) {
                 break;
             }
-            n += 1;
-            if let Some(d) = (t + ms(20 * n)).checked_duration_since(Instant::now()) {
-                thread::sleep(d)
-            }
+            // Four times as fast as life. The speech-to-text and the speaker do not go
+            // by the clock: this is their share of the time.
+            wait(5);
         }
     });
     let ear = Ear::spawn(
@@ -214,21 +217,28 @@ fn sorry_count(stt: Arc<Stub>, secs: u64) -> usize {
         HearOptions {
             no_speech_s: None,
             voice: Some(sp.voice()),
+            clock: clock.clone(),
             ..Default::default()
         },
         flag(),
         flag(),
     );
-    let t = Instant::now();
+    let mut first = None;
     let mut n = 0;
-    while let Some(r) = ear.next(&|| t.elapsed() > Duration::from_secs(secs)) {
+    let over = |first: Option<Instant>| first.is_some_and(|t| clock.now() > t + Duration::from_secs(secs));
+    let hang = Instant::now() + 3 * PATIENCE;
+    while let Some(r) = ear.next(&|| over(first) || Instant::now() > hang) {
         let sorry = match &r {
             Err(_) => true,                                                           // :281-283
             Ok(h) => h.text.is_empty() && h.ended != Ended::NoSpeech && !h.echo_only, // :306-315
         };
         if sorry {
             n += 1;
+            first.get_or_insert(clock.now());
             sp.say(Arc::new(Phrase), MISSED);
+        }
+        if over(first) {
+            break;
         }
     }
     quit.store(true, SeqCst);
@@ -280,20 +290,25 @@ fn n4_misheard_ack_is_a_continuation() {
         let voice = Voice::silent();
         let cancel = flag();
         let stt = Stub::new(move |_| Ok(heard.into()));
+        let clock = Clock::manual();
+        let (source, rx) = Paced::new(&clock);
         let ear = Ear::spawn(
-            hear::pace([wave(60, 0), wave(500, 5000), wave(900, 0)].concat(), true),
+            rx,
             stt,
             HearOptions {
                 voice: Some(voice.clone()),
                 no_speech_s: None,
+                clock: clock.clone(),
                 ..Default::default()
             },
             flag(),
             cancel.clone(),
         );
-        let t = Instant::now();
+        let t = clock.now();
         voice.note(ACK, t, Some(t + ms(560))); // exactly while it sounds
         ear.work(Some(t + ms(1900))); // 2.5 s after the end of speech, 600 ms already gone
+        assert!(source.play(&[wave(60, 0), wave(500, 5000), wave(900, 0)].concat()));
+        drop(source);
         let _ = ear.next(&|| false);
         if let Some(v) = ear.take_verdict() {
             bad.push(format!("{heard:?} -> {v:?}, cancel {}", cancel.load(SeqCst)));
@@ -306,7 +321,7 @@ fn n4_misheard_ack_is_a_continuation() {
 }
 
 // ---- N5: barge-in off, speech still being synthesized (nothing audible) ----
-struct Mute(u64);
+struct Mute(Mutex<Receiver<()>>);
 impl Tts for Mute {
     fn name(&self) -> &str {
         "mute"
@@ -315,7 +330,7 @@ impl Tts for Mute {
         "mute".into()
     }
     fn speak(&self, _: &str, out: tts::Sink) -> Result<()> {
-        wait(self.0);
+        let _ = self.0.lock().unwrap().recv(); // until the test is over
         out(RATE, &[0; 16]);
         Ok(())
     }
@@ -330,7 +345,8 @@ impl AudioOut for Nothing {
 #[test]
 fn n5_barge_off_drops_stop_while_silent() {
     let sp = Speaker::spawn(Box::new(|_| Ok(Box::new(Nothing))));
-    sp.say(Arc::new(Mute(3000)), "The answer.");
+    let (done, until) = channel();
+    sp.say(Arc::new(Mute(Mutex::new(until))), "The answer.");
     let run = |voice: Option<Voice>| {
         let h = hear(
             &hear::pace([wave(120, 0), wave(240, 9000), wave(900, 0)].concat(), true),
@@ -352,6 +368,7 @@ fn n5_barge_off_drops_stop_while_silent() {
         "nothing was audible"
     );
     let got = run(Some(sp.voice()));
+    drop(done);
     assert_eq!(
         got.0, "Stop.",
         "240 ms \"Stop.\" in silence while speech is only being synthesized: {got:?}"
@@ -368,7 +385,7 @@ impl Tts for Long {
         "long".into()
     }
     fn speak(&self, _: &str, out: tts::Sink) -> Result<()> {
-        for _ in 0..200 {
+        for _ in 0..1500 {
             if !out(RATE, &[20; 320]) {
                 break;
             }
@@ -384,7 +401,7 @@ fn n6_once_close_does_not_silence_answer() {
     let own = sp.voice();
     let sig = c.signals.clone();
     c.set(Phase::Listening); // listen.rs:399
-    sp.say(Arc::new(Long), "A four second answer."); // :417
+    sp.say(Arc::new(Long), "A thirty second answer."); // :417
     let q = thread::spawn(move || {
         wait(300);
         (control::send(&p, "dismiss").unwrap().unwrap(), Instant::now())
@@ -393,7 +410,7 @@ fn n6_once_close_does_not_silence_answer() {
     assert!(!own.speaking());
     let (reply, at) = q.join().unwrap();
     assert!(
-        at.elapsed() < ms(500),
+        at.elapsed() < Duration::from_secs(10), // of the 30 it would take
         "socket said {reply:?}; it went on speaking for {:?}",
         at.elapsed()
     );
@@ -427,8 +444,10 @@ fn r5_drop_ear_then_source() {
 fn r11_ack_then_stop_real_speaker() {
     let mut lost = vec![];
     for gap in [0usize, 150, 300] {
-        let sp = Speaker::spawn(Box::new(|_| Ok(Box::new(Nothing))));
-        struct Ack;
+        let clock = Clock::manual();
+        let sp = Speaker::spawn_on(clock.clone(), Box::new(|_| Ok(Box::new(Nothing))));
+        /// Half a second long.
+        struct Ack(Clock);
         impl Tts for Ack {
             fn name(&self) -> &str {
                 "ack"
@@ -437,16 +456,17 @@ fn r11_ack_then_stop_real_speaker() {
                 "ack".into()
             }
             fn speak(&self, _: &str, out: tts::Sink) -> Result<()> {
-                for _ in 0..25 {
-                    if !out(RATE, &[20; 320]) {
-                        break;
-                    }
-                    wait(20)
+                let end = self.0.now() + ms(500);
+                while out(RATE, &[20; 320]) && self.0.now() < end {
+                    wait(1)
                 }
                 Ok(())
             }
         }
-        sp.say(Arc::new(Ack), ACK);
+        sp.say(Arc::new(Ack(clock.clone())), ACK);
+        while sp.voice().playing_since().is_none() {
+            wait(1)
+        }
         let stt = Stub::new(move |s| {
             // the transcript follows how much was recorded
             Ok(if s.iter().any(|v| *v > 8000) {
@@ -457,13 +477,14 @@ fn r11_ack_then_stop_real_speaker() {
             .into())
         });
         let h = hear(
-            &hear::pace(
+            &hear::pace_on(
+                &clock,
                 [wave(500, 5000), wave(gap, 0), wave(280, 9000), wave(900, 0)].concat(),
-                true,
             ),
             &AtomicBool::new(false),
             stt,
             &HearOptions {
+                clock: clock.clone(),
                 voice: Some(sp.voice()),
                 ..Default::default()
             },
@@ -505,7 +526,7 @@ fn r35_stop_then_restart() {
     let (gate, inn) = (Mutex::new(gate), Mutex::new(inn));
     let stt = Stub::new(move |_| {
         let _ = inn.lock().unwrap().send(());
-        let _ = gate.lock().unwrap().recv_timeout(ms(3000));
+        let _ = gate.lock().unwrap().recv_timeout(PATIENCE);
         Ok("and turn on dark mode".into())
     });
     let (tx, rx) = channel();
@@ -518,7 +539,7 @@ fn r35_stop_then_restart() {
     );
     ear.work(Some(Instant::now() + ms(2500)));
     feed(&tx, &clip());
-    entered.recv_timeout(ms(2000)).unwrap();
+    entered.recv_timeout(PATIENCE).unwrap();
     assert_eq!(control::send(&p, "stop").unwrap().unwrap(), "cancelled");
     wait(60);
     // listen.rs:353: the watcher thread looks every 30 ms

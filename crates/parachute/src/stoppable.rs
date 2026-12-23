@@ -172,7 +172,7 @@ mod tests {
     #[test]
     fn a_call_ends_when_the_user_stops() {
         let cancel = Arc::new(AtomicBool::new(false));
-        let m = Stoppable::new(Box::new(Slow(Duration::from_secs(5))), cancel.clone());
+        let m = Stoppable::new(Box::new(Slow(Duration::from_secs(60))), cancel.clone());
         let c = cancel.clone();
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(100));
@@ -181,7 +181,7 @@ mod tests {
         let t = Instant::now();
         let err = m.complete("", &[]).unwrap_err();
         assert_eq!(err.to_string(), STOPPED);
-        assert!(t.elapsed() < Duration::from_secs(1));
+        assert!(t.elapsed() < Duration::from_secs(10));
         // Streamed calls too, and a call after the stop does not start.
         cancel.store(false, Ordering::SeqCst);
         let c = cancel.clone();
@@ -191,15 +191,16 @@ mod tests {
         });
         let t = Instant::now();
         assert!(m.stream("", &[], &mut |_| true).is_err());
-        assert!(t.elapsed() < Duration::from_secs(1));
+        assert!(t.elapsed() < Duration::from_secs(10));
         assert!(m.complete("", &[]).is_err());
     }
 
     #[test]
     fn a_silent_server_is_mentioned_once() {
         static LINES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+        // Long enough to be looked at several times before the first words come.
         let mut m = Stoppable::new(
-            Box::new(Slow(Duration::from_millis(150))),
+            Box::new(Slow(Duration::from_millis(600))),
             Arc::new(AtomicBool::new(false)),
         );
         m.tell = |l| LINES.lock().unwrap().push(l.into());

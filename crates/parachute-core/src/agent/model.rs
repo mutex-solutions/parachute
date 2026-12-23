@@ -715,9 +715,12 @@ mod tests {
         m.silence = [Duration::from_millis(150), Duration::from_millis(300)];
         let t = Instant::now();
         let e = m.stream("", &[], &mut |_| true).unwrap_err();
-        assert!(t.elapsed() < Duration::from_secs(3), "{:?}", t.elapsed());
+        assert!(t.elapsed() < Duration::from_secs(30), "{:?}", t.elapsed());
         assert!(format!("{e:#}").contains("no answer"), "{e:#}");
-        // One try and one retry, on a new connection.
+        // One try and one retry, on a new connection. The server may not have looked yet.
+        while calls.load(std::sync::atomic::Ordering::SeqCst) < 2 && t.elapsed() < Duration::from_secs(60) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
     }
 
@@ -734,14 +737,15 @@ mod tests {
             );
             // Keep-alive comments while the model thinks.
             for _ in 0..8 {
-                std::thread::sleep(Duration::from_millis(100));
+                std::thread::sleep(Duration::from_millis(250));
                 let _ = c.write_all(b": thinking\n\n");
             }
             let _ =
                 c.write_all(b"data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\ndata: [DONE]\n\n");
         });
         let mut m = HttpModel::new(Api::OpenAi, &url, "made-up", "m");
-        m.silence = [Duration::from_millis(400); 2];
+        // Shorter than the 2 s the reply takes, much longer than one pause in it.
+        m.silence = [Duration::from_millis(1500); 2];
         assert_eq!(m.stream("", &[], &mut |_| true).unwrap().text, "hi");
     }
 }

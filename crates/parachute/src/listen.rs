@@ -776,6 +776,8 @@ fn final_words(
 mod tests {
     use super::*;
     use parachute_core::agent::{End, Outcome, Timing};
+    use parachute_voice::clock::Clock;
+    use parachute_voice::hear::Paced;
 
     fn outcome(end: End, summary: &str) -> Outcome {
         Outcome {
@@ -880,7 +882,7 @@ mod tests {
         let Claim::Owner(ctl) = control::claim(&p, "toggle").unwrap() else {
             panic!("the socket is taken")
         };
-        let (tx, rx) = std::sync::mpsc::channel();
+        let (source, rx) = Paced::new(&Clock::default());
         let ear = Ear::spawn(
             rx,
             Arc::new(Words(words)),
@@ -890,20 +892,12 @@ mod tests {
         );
         ctl.set(Phase::Working);
         ear.work(None);
-        let hear = |audio: &[i16]| {
-            for c in audio.chunks(320) {
-                tx.send(c.to_vec()).unwrap();
-            }
-        };
-        hear(&before);
-        if !before.is_empty() {
-            std::thread::sleep(Duration::from_millis(200));
-        }
+        assert!(source.play(&before));
         let said = std::cell::RefCell::new(Vec::new());
         let say = |text: &str, _: bool| {
             if text.ends_with(plan::QUESTION) {
                 asked(&p);
-                hear(&after);
+                assert!(source.play(&after));
             }
             said.borrow_mut().push(text.to_string());
         };

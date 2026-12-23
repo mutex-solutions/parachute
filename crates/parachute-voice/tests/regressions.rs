@@ -2,9 +2,10 @@
 //! Regressions from the voice bug hunt. All audio is synthetic, all HTTP is loopback only.
 use anyhow::Result;
 use parachute_voice::{
+    clock::Clock,
     control::{self, Claim, Phase},
     early::EarlyMode,
-    hear::{self, Ended, HearOptions, Heard, hear},
+    hear::{self, Ended, HearOptions, Heard, Paced, hear},
     pcm::{self, RATE},
     resample,
     session::{Ear, Mode},
@@ -31,6 +32,16 @@ mod server;
 use server::{Reply, serve};
 fn ms(n: u64) -> Duration {
     Duration::from_millis(n)
+}
+/// How long to wait for what must come: only a hang takes this long.
+const PATIENCE: Duration = Duration::from_secs(60);
+/// Waits for what must come; false when it does not.
+fn comes(what: impl Fn() -> bool) -> bool {
+    let start = Instant::now();
+    while !what() && start.elapsed() < PATIENCE {
+        wait(1)
+    }
+    what()
 }
 fn wait(n: u64) {
     thread::sleep(ms(n))
@@ -404,30 +415,20 @@ fn hold_ends_early() {
 #[test]
 fn stalled_timeout() {
     let (tx, rx) = channel();
-    let flag = Arc::new(AtomicBool::new(false));
-    let f = flag.clone();
-    let worker = thread::spawn(move || {
-        hear(
-            &rx,
-            &f,
-            Arc::new(Fixed("")),
-            &HearOptions {
-                no_speech_s: Some(0.1),
-                ..Default::default()
-            },
-        )
-        .unwrap()
-    });
     tx.send(samples(20, 0)).unwrap();
-    wait(400);
-    flag.store(true, SeqCst);
-    let h = worker.join().unwrap();
-    drop(tx);
-    assert_eq!(
-        h.ended,
-        Ended::NoSpeech,
-        "400ms without data after one chunk; only manual stop returned"
+    // Nobody stops it, and the source stays open.
+    let h = hear(
+        &rx,
+        &AtomicBool::new(false),
+        Arc::new(Fixed("")),
+        &HearOptions {
+            no_speech_s: Some(0.1),
+            ..Default::default()
+        },
     )
+    .unwrap();
+    drop(tx);
+    assert_eq!(h.ended, Ended::NoSpeech, "no data after one chunk")
 }
 #[test]
 fn both_silence_gates() {
@@ -574,8 +575,10 @@ impl Stt for Gate {
         false
     }
     fn transcribe(&self, _: &[i16], _: u32) -> Result<String> {
+        // The first to enter is the first to be let go.
+        let release = self.release.lock().unwrap();
         self.entered.send(()).unwrap();
-        self.release.lock().unwrap().recv_timeout(ms(5000)).unwrap();
+        release.recv_timeout(PATIENCE).unwrap();
         Ok(self.text.into())
     }
 }
@@ -601,7 +604,7 @@ fn delayed_mode(mode: Mode, text: &'static str) {
     let ear = Ear::spawn(rx, st, HearOptions::default(), flag(), flag());
     ear.work(None);
     feed(&tx, &clip());
-    entered.recv_timeout(ms(1000)).unwrap();
+    entered.recv_timeout(PATIENCE).unwrap();
     wait(40);
     ear.set_mode(mode);
     release.send(()).unwrap();
@@ -633,7 +636,7 @@ fn future_echo() {
     };
     let worker = thread::spawn(move || hear(&rx, &AtomicBool::new(false), st, &opts).unwrap());
     feed(&tx, &clip());
-    entered.recv_timeout(ms(1000)).unwrap();
+    entered.recv_timeout(PATIENCE).unwrap();
     wait(40);
     voice.note("You can say stop at any time.", Instant::now(), None);
     release.send(()).unwrap();
@@ -647,13 +650,15 @@ fn future_echo() {
 #[test]
 fn plan_go_ahead() {
     let voice = Voice::silent();
-    let t = Instant::now();
+    let clock = Clock::manual();
+    let t = clock.now();
     voice.note("I'll open Files. Shall I go ahead?", t - ms(2200), Some(t));
     let h = hear(
-        &hear::pace(clip(), true),
+        &hear::pace_on(&clock, clip()),
         &AtomicBool::new(false),
         Arc::new(Fixed("Go ahead.")),
         &HearOptions {
+            clock,
             voice: Some(voice),
             ..Default::default()
         },
@@ -668,16 +673,18 @@ fn plan_go_ahead() {
 #[test]
 fn ack_hides_stop() {
     let voice = Voice::silent();
-    let t = Instant::now();
+    let clock = Clock::manual();
+    let t = clock.now();
     voice.note("On it.", t - ms(50), Some(t + ms(350)));
     let h = hear(
-        &hear::pace(
+        &hear::pace_on(
+            &clock,
             [samples(300, 7000), samples(300, 9000), samples(900, 0)].concat(),
-            true,
         ),
         &AtomicBool::new(false),
         Arc::new(Fixed("On it. Stop!")),
         &HearOptions {
+            clock,
             voice: Some(voice),
             ..Default::default()
         },
@@ -692,33 +699,29 @@ fn ack_hides_stop() {
 }
 #[test]
 fn echo_toggle() {
-    let (tx, rx) = channel();
+    let (source, rx) = Paced::new(&Clock::default());
     let interrupt = flag();
     let voice = Voice::silent();
     voice.note("Done.", Instant::now(), None);
-    let level = Arc::new(AtomicI32::new(0));
     let ear = Ear::spawn(
         rx,
         Arc::new(Fixed("Done.")),
         HearOptions {
             voice: Some(voice),
-            level: Some(level.clone()),
             ..Default::default()
         },
         interrupt.clone(),
         flag(),
     );
-    feed(&tx, &samples(300, 9000));
-    wait(75);
-    assert_ne!(level.load(SeqCst), 0);
+    assert!(source.play(&samples(300, 9000)));
     interrupt.store(true, SeqCst);
     let start = Instant::now();
-    let next = ear.next(&|| start.elapsed() > ms(300)).map(|r| r.unwrap().ended);
+    let next = ear.next(&|| start.elapsed() > PATIENCE).map(|r| r.unwrap().ended);
     println!(
         "interrupt after processing={}, next={next:?}",
         interrupt.load(SeqCst)
     );
-    drop(tx);
+    drop(source);
     assert_eq!(next, Some(Ended::Stopped))
 }
 #[test]
@@ -738,11 +741,7 @@ fn ear_dropped() {
         flag(),
     );
     tx.send(samples(120, 0)).unwrap();
-    let start = Instant::now();
-    while level.load(SeqCst) == 1 && start.elapsed() < ms(500) {
-        wait(2)
-    }
-    assert_ne!(level.load(SeqCst), 1);
+    assert!(comes(|| level.load(SeqCst) != 1));
     drop(ear);
     wait(100);
     let _ = tx.send(samples(480, 9000));
@@ -787,14 +786,17 @@ fn once_after_request() {
 #[test]
 fn captured_within_merge_lost() {
     let (st, entered, release) = gate("and open Downloads");
-    let (tx, rx) = channel();
+    let clock = Clock::manual();
+    let (tx, rx) = Paced::new(&clock);
     let cancel = flag();
-    let ear = Ear::spawn(rx, st, HearOptions::default(), flag(), cancel.clone());
-    let start = Instant::now();
-    ear.work(Some(start + ms(200)));
-    feed(&tx, &samples(300, 9000));
-    feed(&tx, &samples(750, 0));
-    entered.recv_timeout(ms(1000)).unwrap();
+    let opts = HearOptions {
+        clock: clock.clone(),
+        ..Default::default()
+    };
+    let ear = Ear::spawn(rx, st, opts, flag(), cancel.clone());
+    ear.work(Some(clock.now() + ms(200)));
+    assert!(tx.play(&[samples(300, 9000), samples(750, 0)].concat()));
+    entered.recv_timeout(PATIENCE).unwrap();
     release.send(()).unwrap();
     drop(tx);
     let _ = ear.next(&|| false);
@@ -803,17 +805,24 @@ fn captured_within_merge_lost() {
 #[test]
 fn queued_continuation() {
     let (st, entered, release) = gate("open files");
-    let source = hear::pace([clip(), clip()].concat(), true);
-    let ear = Ear::spawn(source, st, HearOptions::default(), flag(), flag());
-    entered.recv_timeout(ms(2000)).unwrap();
-    wait(2200);
+    let clock = Clock::manual();
+    let (source, rx) = Paced::new(&clock);
+    let opts = HearOptions {
+        clock: clock.clone(),
+        ..Default::default()
+    };
+    let ear = Ear::spawn(rx, st, opts, flag(), flag());
+    assert!(source.play(&clip()));
+    entered.recv_timeout(PATIENCE).unwrap();
+    // The next one is recorded while the first is still being transcribed.
+    assert!(source.play(&clip()));
+    drop(source);
     release.send(()).unwrap();
     let h = ear.next(&|| false).unwrap().unwrap();
     assert_eq!(h.text, "open files");
     let end = h.speech_end.unwrap();
-    println!("first end to STT: {:?}, actual gap 1200ms", end.elapsed());
     ear.work(Some(end + ms(2500)));
-    entered.recv_timeout(ms(1000)).unwrap();
+    entered.recv_timeout(PATIENCE).unwrap();
     release.send(()).unwrap();
     let _ = ear.next(&|| false);
     assert!(
@@ -831,6 +840,7 @@ fn hold_plan_answer() {
         HearOptions {
             vad_end: false,
             no_speech_s: Some(10.),
+            clock: Clock::manual(), // it stands still: the microphone is never taken for gone
             ..Default::default()
         },
         flag(),
@@ -840,7 +850,7 @@ fn hold_plan_answer() {
     feed(&tx, &clip());
     feed(&tx, &samples(30000, 0));
     let t = Instant::now();
-    let reply = ear.next(&|| t.elapsed() > ms(350)).map(|h| h.unwrap().text);
+    let reply = ear.next(&|| t.elapsed() > PATIENCE).map(|h| h.unwrap().text);
     drop(tx);
     assert_eq!(
         reply.as_deref(),
@@ -858,6 +868,7 @@ fn hold_stop_at_work() {
         HearOptions {
             vad_end: false,
             no_speech_s: Some(10.),
+            clock: Clock::manual(), // it stands still: the microphone is never taken for gone
             ..Default::default()
         },
         flag(),
@@ -866,8 +877,7 @@ fn hold_stop_at_work() {
     ear.work(None);
     feed(&tx, &clip());
     feed(&tx, &samples(5000, 0));
-    wait(250);
-    let stopped = cancel.load(SeqCst);
+    let stopped = comes(|| cancel.load(SeqCst));
     drop(tx);
     assert!(
         stopped,
@@ -899,26 +909,17 @@ fn output() -> (Speaker, Arc<AtomicUsize>) {
 }
 #[test]
 fn delayed_stream_cut() {
-    let (url, h) = serve(vec![Reply::audio(vec![vec![1; 32000], vec![2; 20]], ms(650))]);
+    let (url, h) = serve(vec![Reply::audio(vec![vec![1; 32000], vec![2; 20]], ms(2500))]);
     let (sp, q) = output();
     sp.say(Arc::new(OpenAiTts::new(&url, None, "m", "v")), "old");
-    let start = Instant::now();
-    while q.load(SeqCst) < 16000 && start.elapsed() < ms(500) {
-        wait(2)
-    }
-    assert_eq!(q.load(SeqCst), 16000);
-    wait(25);
+    assert!(comes(|| q.load(SeqCst) == 16000));
     let cut = Instant::now();
     sp.cut();
-    wait(250);
-    let after = q.load(SeqCst);
+    assert!(comes(|| q.load(SeqCst) == 0));
+    let took = cut.elapsed();
     sp.wait();
-    println!(
-        "cut -> wait {:?}, still queued after 250ms: {after}",
-        cut.elapsed()
-    );
     h.join().unwrap();
-    assert_eq!(after, 0)
+    assert!(took < ms(2000), "the cut waited for the server: {took:?}")
 }
 struct Talk;
 impl Tts for Talk {
@@ -929,7 +930,8 @@ impl Tts for Talk {
         "fake".into()
     }
     fn speak(&self, _: &str, sink: tts::Sink) -> Result<()> {
-        for _ in 0..120 {
+        // Thirty seconds, unless it is cut.
+        for _ in 0..1500 {
             if !sink(RATE, &[20; 320]) {
                 break;
             }
@@ -955,6 +957,7 @@ impl Stt for Slow {
 fn late_barge() {
     let (sp, _) = output();
     sp.say(Arc::new(Talk), "Here is the answer.");
+    assert!(comes(|| sp.voice().playing_since().is_some()));
     let h = hear(
         &hear::pace(clip(), true),
         &AtomicBool::new(false),
@@ -965,12 +968,17 @@ fn late_barge() {
         },
     )
     .unwrap();
+    // The speaker notices the cut in its own time, but long before the answer would end.
+    let start = Instant::now();
+    while sp.voice().speaking() && start.elapsed() < Duration::from_secs(10) {
+        wait(1)
+    }
     let still = sp.voice().speaking();
     sp.cut();
     sp.wait();
     assert_eq!(h.text, "Stop.");
     assert!(
-        !still,
+        h.barged && !still,
         "final STT got Stop, barged={}, still speaking={still}",
         h.barged
     )
@@ -997,7 +1005,8 @@ impl Stt for Emails {
 #[test]
 fn off_mixed() {
     let voice = Voice::silent();
-    let t = Instant::now();
+    let clock = Clock::manual();
+    let t = clock.now();
     voice.note("On it.", t - ms(200), Some(t + ms(400)));
     let audio = [
         samples(120, 0),
@@ -1008,10 +1017,11 @@ fn off_mixed() {
     ]
     .concat();
     let h = hear(
-        &hear::pace(audio, true),
+        &hear::pace_on(&clock, audio),
         &AtomicBool::new(false),
         Arc::new(Emails),
         &HearOptions {
+            clock,
             voice: Some(voice),
             barge_in: false,
             ..Default::default()
@@ -1107,7 +1117,7 @@ fn stop_during_continuation() {
     );
     ear.work(Some(Instant::now() + ms(2500)));
     feed(&tx, &clip());
-    entered.recv_timeout(ms(1000)).unwrap();
+    entered.recv_timeout(PATIENCE).unwrap();
     let ack = control::send(&p, "stop").unwrap().unwrap();
     assert!(c.signals.cancelled());
     release.send(()).unwrap();
@@ -1130,26 +1140,20 @@ fn dismiss_transcribes() {
         panic!()
     };
     c.set(Phase::Listening);
-    let (tx, rx) = channel();
+    let (source, rx) = Paced::new(&Clock::default());
     let st = Arc::new(Count(AtomicUsize::new(0), false));
-    let level = Arc::new(AtomicI32::new(1));
     let ear = Ear::spawn(
         rx,
         st.clone(),
-        HearOptions {
-            level: Some(level.clone()),
-            ..Default::default()
-        },
+        HearOptions::default(),
         c.stop.clone(),
         c.signals.cancel.clone(),
     );
-    feed(&tx, &samples(420, 9000));
-    wait(100);
-    assert_ne!(level.load(SeqCst), 1);
+    assert!(source.play(&samples(420, 9000)));
     let ack = control::send(&p, "dismiss").unwrap().unwrap();
     let _ = ear.next(&|| c.signals.dismissed());
     drop(ear);
-    drop(tx);
+    drop(source);
     wait(50);
     assert_eq!(
         st.0.load(SeqCst),
@@ -1163,35 +1167,28 @@ fn hold_resampler_tail() {
     let mut x = vec![0.25; 48000];
     x[46800..47280].fill(-0.6);
     let streamed = pcm::to_i16(&r.push(&x));
-    let (tx, rx) = channel();
+    let clock = Clock::manual();
+    let (source, rx) = Paced::new(&clock);
     let flag = flag();
     let f = flag.clone();
-    let level = Arc::new(AtomicI32::new(1));
-    let meter = level.clone();
     let worker = thread::spawn(move || {
-        let h = hear(
+        hear(
             &rx,
             &f,
             Arc::new(Fixed("yes")),
             &HearOptions {
                 vad_end: false,
-                level: Some(meter),
+                clock,
                 ..Default::default()
             },
         )
-        .unwrap();
-        (h, rx)
+        .unwrap()
     });
-    feed(&tx, &streamed);
-    wait(120);
-    assert_ne!(level.load(SeqCst), 1);
+    assert!(source.play(&streamed));
     flag.store(true, SeqCst);
     // The device goes on calling, and the resampler lets go of what it held.
-    for _ in 0..6 {
-        wait(10);
-        let _ = tx.send(pcm::to_i16(&r.push(&vec![0.; 480])));
-    }
-    let (h, _rx) = worker.join().unwrap();
+    while source.send(&pcm::to_i16(&r.push(&vec![0.; 480]))) {}
+    let h = worker.join().unwrap();
     assert!(
         h.pcm.iter().any(|v| *v < -10000),
         "10ms marker 25ms before release stranded outside the recording"
@@ -1314,11 +1311,13 @@ fn invalidated_text_keeps_short_deadline() {
     ]
     .concat();
     let run = |early| {
+        let clock = Clock::manual();
         hear(
-            &hear::pace(data.clone(), true),
+            &hear::pace_on(&clock, data.clone()),
             &AtomicBool::new(false),
             Arc::new(Fixed("Open Files.")),
             &HearOptions {
+                clock,
                 early,
                 ..Default::default()
             },
@@ -1343,9 +1342,10 @@ fn invalidated_text_keeps_short_deadline() {
 fn contact_during_tail() {
     let one = |step: usize| {
         let v = Voice::silent();
-        let t = Instant::now();
+        let clock = Clock::manual();
+        let t = clock.now();
         v.note("Done.", t - ms(200), Some(t));
-        let (tx, rx) = channel();
+        let (tx, rx) = Paced::new(&clock);
         let source = [
             samples(120, 0),
             samples(300, 9000),
@@ -1355,14 +1355,7 @@ fn contact_during_tail() {
         ]
         .concat();
         let p = thread::spawn(move || {
-            for (n, c) in source.chunks(16 * step).enumerate() {
-                if let Some(delay) = (t + ms((step * n) as u64)).checked_duration_since(Instant::now()) {
-                    thread::sleep(delay)
-                }
-                if tx.send(c.to_vec()).is_err() {
-                    break;
-                }
-            }
+            source.chunks(16 * step).all(|c| tx.send(c));
         });
         let h = hear(
             &rx,
@@ -1371,10 +1364,12 @@ fn contact_during_tail() {
             &HearOptions {
                 barge_in: false,
                 voice: Some(v),
+                clock,
                 ..Default::default()
             },
         )
         .unwrap();
+        drop(rx);
         p.join().unwrap();
         h.text
     };
@@ -1445,30 +1440,26 @@ fn failed_stop_transcription() {
 fn old_pause_response_overlaps_new_voice() {
     let (sp, _) = output();
     sp.say(Arc::new(Talk), "First response.");
+    assert!(comes(|| sp.voice().playing_since().is_some()));
     let (st, entered, release) = gate("open the browser");
-    let (tx, rx) = channel();
+    let (source, rx) = Paced::new(&Clock::default());
     let opts = HearOptions {
         voice: Some(sp.voice()),
         ..Default::default()
     };
     let worker = thread::spawn(move || hear(&rx, &AtomicBool::new(false), st, &opts).unwrap());
-    feed(&tx, &samples(300, 9000));
-    wait(410);
-    feed(&tx, &samples(60, 9000));
-    entered.recv_timeout(ms(500)).unwrap();
+    assert!(source.play(&samples(360, 9000)));
+    entered.recv_timeout(PATIENCE).unwrap();
     sp.cut();
     sp.say(Arc::new(Talk), "Second response.");
     let start = Instant::now();
-    while !sp.voice().said_since(start, ms(0)).contains("Second") && start.elapsed() < ms(500) {
-        wait(5)
-    }
-    assert!(sp.voice().said_since(start, ms(0)).contains("Second"));
+    assert!(comes(|| sp.voice().said_since(start, ms(0)).contains("Second")));
     release.send(()).unwrap();
     wait(50);
-    feed(&tx, &samples(120, 0));
+    assert!(source.play(&samples(120, 0)));
     wait(100);
     let still = sp.voice().speaking();
-    drop(tx);
+    drop(source);
     release.send(()).unwrap();
     let h = worker.join().unwrap();
     sp.cut();
