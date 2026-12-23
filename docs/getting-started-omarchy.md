@@ -140,6 +140,7 @@ default.
    `http://localhost:11434/v1`. It needs no key if the server wants none.
 2. **Voice in.** The dictation tool Omarchy uses (Superwhisper, Voxtype or Hex) is found
    and chosen for you. ElevenLabs and your own speech server are the other options.
+   A speech server also has a field for its key, if it wants one.
 3. **Voice out.** A voice on this computer (Piper, eSpeak NG, Speech Dispatcher) when there
    is one, else ElevenLabs, your own speech server, or off.
 4. **Done-checker.** The TypeSafe Jev key. Jev double-checks that a task is really done

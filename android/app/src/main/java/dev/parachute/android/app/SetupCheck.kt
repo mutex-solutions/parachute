@@ -73,15 +73,28 @@ object SetupCheck {
     fun chatModels(ids: List<String>): List<String> = ids.filter { id -> NOT_CHAT.none { it in id.lowercase() } }
 
     /**
-     * The model to select from a list: the current one when the list has it; else the first id that contains, in
-     * this order, claude-sonnet, claude-opus, claude-haiku, gpt-6.1-terra, gpt-6, gpt-5, gpt-4.1, gpt-4o; else the
-     * first id. Ids of speech, image and embedding models are never picked. Empty for an empty list.
+     * The model to select from a list: the current one when the list has it; else the newest id (the plain name
+     * before its variants) that contains, in this order, claude-sonnet, claude-opus, claude-haiku, gpt-6.1-terra,
+     * gpt-6, gpt-5, gpt-4.1, gpt-4o; else the first id. Ids of speech, image and embedding models are never picked. Empty for an empty list.
      */
     fun pickDefault(current: String, ids: List<String>): String {
         if (current.isNotBlank() && current in ids) return current
         val chat = chatModels(ids)
-        for (want in PREFERRED) chat.firstOrNull { want in it.lowercase() }?.let { return it }
+        for (want in PREFERRED) {
+            val newestFirst = Comparator<String> { a, b -> compareVersions(version(b.lowercase(), want), version(a.lowercase(), want)) }
+            chat.filter { want in it.lowercase() }.sortedWith(newestFirst.thenBy { it.length }).firstOrNull()?.let { return it }
+        }
         return chat.firstOrNull() ?: ""
+    }
+
+    /** The version after the family's name: [4, 5] for claude-sonnet-4-5-20250929. Four digits or more are a date. */
+    private fun version(id: String, family: String): List<Int> = id.substringAfter(family, "")
+        .split('-', '.', '@', ':', '_').dropWhile { it.isEmpty() }
+        .takeWhile { it.length in 1..3 && it.all { c -> c in '0'..'9' } }.map { it.toInt() }
+
+    private fun compareVersions(a: List<Int>, b: List<Int>): Int {
+        for (i in 0 until minOf(a.size, b.size)) if (a[i] != b[i]) return a[i].compareTo(b[i])
+        return a.size.compareTo(b.size)
     }
 
     /** The ids in a `/models` answer (`{"data":[{"id":"..."}]}`), in the server's order. */
