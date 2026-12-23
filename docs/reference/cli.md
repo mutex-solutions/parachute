@@ -211,7 +211,7 @@ The bar item's menu (Talk, Stop, Settings, Self-test, Help, Quit), or one of its
 
 ## `parachute setup`
 
-Put Parachute into the desktop: the bar item and the key bindings
+Set Parachute up. Alone, it opens the Setup page of the Settings window (or, without a display, prints these subcommands); the subcommands put the bar item and key bindings in
 
 ### `parachute setup bar`
 

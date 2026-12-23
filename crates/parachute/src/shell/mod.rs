@@ -39,10 +39,11 @@ pub enum ShellCmd {
         #[arg(value_enum)]
         action: Option<menu::Action>,
     },
-    /// Put Parachute into the desktop: the bar item and the key bindings
+    /// Set Parachute up. Alone, it opens the Setup page of the Settings window (or, without a
+    /// display, prints these subcommands); the subcommands put the bar item and key bindings in
     Setup {
         #[command(subcommand)]
-        cmd: setup::SetupCmd,
+        cmd: Option<setup::SetupCmd>,
     },
     /// Read or set the state the bar item shows
     #[command(hide = true)]
@@ -75,7 +76,26 @@ pub fn run(cmd: ShellCmd) -> Result<()> {
         ShellCmd::Settings { page } => settings(page.as_deref()),
         ShellCmd::Bar { watch, format } => bar::run(watch, format),
         ShellCmd::Menu { action } => menu::run(action),
-        ShellCmd::Setup { cmd } => setup::run(cmd),
+        ShellCmd::Setup { cmd: Some(cmd) } => setup::run(cmd),
+        ShellCmd::Setup { cmd: None } => {
+            let display = ["WAYLAND_DISPLAY", "DISPLAY"]
+                .iter()
+                .any(|v| std::env::var_os(v).is_some_and(|x| !x.is_empty()));
+            if display {
+                settings(Some("setup"))
+            } else {
+                use clap::CommandFactory;
+                let mut top = crate::Cli::command();
+                let sub = top
+                    .find_subcommand_mut("setup")
+                    .map(|c| c.render_help().to_string())
+                    .unwrap_or_default();
+                println!(
+                    "No display here, so the Setup page cannot open. Run `parachute config` to set up from a terminal.\n\n{sub}"
+                );
+                Ok(())
+            }
+        }
         ShellCmd::State { cmd } => {
             match cmd {
                 StateCmd::Get => println!("{}", state::current().state.name()),

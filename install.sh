@@ -749,7 +749,7 @@ has_setup() { "$BIN_DIR/parachute" setup status >/dev/null 2>&1; }
 setup_part() {
     what=$1 PART_DONE=0
     if ! plan=$("$BIN_DIR/parachute" setup "$what" --dry-run </dev/null 2>&1); then
-        note "not set up: $(printf '%s' "$plan" | tail -n 1). Try later: parachute setup $what"
+        note "not set up: $(printf '%s' "$plan" | tail -n 1 | sed 's/\.$//'). Try later: parachute setup $what"
         return 0
     fi
     if ! printf '%s\n' "$plan" | grep -q '^+++ '; then
