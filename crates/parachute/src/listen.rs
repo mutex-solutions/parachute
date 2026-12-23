@@ -10,7 +10,9 @@
 //! mode"). A second invocation, `--stop` or `--send` talks to the running one through
 //! the control socket (see `parachute_voice::control`).
 
+use crate::ask_aloud::{self, VoiceStep};
 use anyhow::{Context, Result};
+use parachute_core::agent::ask::{self, Next, Offer};
 use parachute_core::agent::plan::{self, PlanApprover, PlanDecision, PlanRequest};
 use parachute_voice::control::{self, Answer, Claim, Control, Phase};
 use parachute_voice::early::EarlyMode;
@@ -20,6 +22,7 @@ use parachute_voice::speaker::{Speaker, Voice};
 use parachute_voice::tts::{CachedTts, Sink, Tts};
 use parachute_voice::turn::TurnConfig;
 use parachute_voice::{device, pcm, stt, tts, utterance};
+use std::cell::Cell;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -34,7 +37,11 @@ const YES_OR_NO: &str = "Sorry, yes or no?";
 /// The speech server failed: the user was heard, so "I didn't catch that" would be wrong.
 const STT_DOWN: &str = "I can't reach the speech server.";
 const STT_REFUSED: &str = "The speech server refused my key. Check the voice settings.";
-const NOT_DOING: &str = "Okay, I won't.";
+const NOT_DOING: &str = ask_aloud::NO;
+/// The answer to "Did that work?" was yes.
+const GOOD: &str = "Good.";
+/// An offer ("Want me to try again?") stands this long after the run.
+const OFFER: Duration = Duration::from_secs(60);
 /// How long a plan waits for its answer.
 const PLAN_ANSWER: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 30 });
 
@@ -246,6 +253,10 @@ pub fn run(a: ListenArgs) -> Result<i32> {
                 MISSED,
                 YES_OR_NO,
                 NOT_DOING,
+                ask_aloud::NO_ANSWER,
+                ask_aloud::TOO_LONG,
+                GOOD,
+                ask::TRY_AGAIN,
                 STT_DOWN,
                 STT_REFUSED,
             ] {
@@ -309,8 +320,14 @@ pub fn run(a: ListenArgs) -> Result<i32> {
     // Speech goes on until the user closes the assistant; the key does it for a single run.
     let go_on = || !sig.dismissed() && !(single && ctl.stop.load(Ordering::SeqCst));
 
+    // Without a pill, a terminal shows the risky steps and takes a typed answer as well.
+    let typed =
+        (!a.yes && crate::ui::client().is_none() && std::io::IsTerminal::is_terminal(&std::io::stdin()))
+            .then(ask_aloud::typed_lines);
+
     let mut code = 0;
     let mut first = true;
+    let mut standing: Option<Standing> = None;
     loop {
         ctl.set(Phase::Listening);
         crate::ui::listening(std::mem::take(&mut first));
@@ -368,26 +385,55 @@ pub fn run(a: ListenArgs) -> Result<i32> {
             }
             continue;
         }
-        if utterance::is_stop(&heard.text) {
-            say(STOPPED, true);
-            break;
+        let mut task = heard.text.clone();
+        // "That's all, thanks" ends the session; it is no answer, whatever was asked.
+        let offer = standing.take().filter(|o| {
+            heard.speech_start.unwrap_or(heard.text_at) < o.until && !utterance::is_goodbye(&heard.text)
+        });
+        match offer.map(|o| (ask::after_offer(o.offer, &heard.text), o)) {
+            Some((Next::Again, o)) => task = o.task,
+            Some((Next::Told, o)) => task = ask::told(&o.task, &o.asked, &heard.text),
+            Some((Next::Fine, _)) => {
+                say(GOOD, true);
+                continue;
+            }
+            Some((Next::No, o)) if o.offer == Offer::DidItWork => {
+                standing = Some(Standing {
+                    offer: Offer::TryAgain,
+                    until: Instant::now() + OFFER,
+                    ..o
+                });
+                say(ask::TRY_AGAIN, true);
+                continue;
+            }
+            Some((Next::No, _)) => {
+                say(STOPPED, true);
+                continue;
+            }
+            Some((Next::Request, _)) | None
+                if utterance::is_stop(&heard.text) || utterance::is_goodbye(&heard.text) =>
+            {
+                say(STOPPED, true);
+                break;
+            }
+            Some((Next::Request, _)) | None => {}
         }
         // Time the first sound of this request, not the end of the last answer.
         if let Some(s) = &speaker {
             s.take_first_sound();
         }
         // With a plan check the first thing said is the plan, not "On it.".
-        let planned = plan_always || plan::wants_plan(&heard.text).0;
+        let planned = plan_always || plan::wants_plan(&task).0;
         if !planned {
             say(ACK, true);
-            if a.once {
+            if a.once && a.yes {
                 source = None; // nothing more to hear: close the microphone
             }
         }
-        let mut task = heard.text.clone();
         let mut merge_until = heard.speech_end.filter(|_| !merge.is_zero()).map(|t| t + merge);
         let stop_said = AtomicBool::new(false);
         let missed_said = AtomicBool::new(false);
+        let step_refused = Cell::new(false);
         ctl.set(Phase::Working);
         let (out, plan_report, verdict) = loop {
             ear.work(merge_until);
@@ -396,6 +442,19 @@ pub fn run(a: ListenArgs) -> Result<i32> {
                 ctl: &ctl,
                 say: &say,
             };
+            let mut step_approver = approver(
+                a.yes,
+                VoiceStep {
+                    ear: &ear,
+                    ctl: &ctl,
+                    say: &say,
+                    voice: &own_voice,
+                    show: &crate::ui::ask_step,
+                    typed,
+                    refused: &step_refused,
+                    wait: ask_aloud::WAIT,
+                },
+            );
             // A stop is answered at once, also when the agent is inside a model call
             // that only returns later (no step runs after the flag is set).
             let running = AtomicBool::new(true);
@@ -428,7 +487,7 @@ pub fn run(a: ListenArgs) -> Result<i32> {
                     &task,
                     parachute_core::agent::Mode::Segments,
                     a.model.as_deref(),
-                    &mut *approver(a.yes),
+                    &mut *step_approver,
                     max_turns,
                     a.verbose,
                     crate::Extras {
@@ -480,7 +539,21 @@ pub fn run(a: ListenArgs) -> Result<i32> {
         if stopped && out.ok {
             eprintln!("parachute listen: the stop came when the work was already done");
         }
-        let answer = final_words(&out, stopped, said_stop, refused_plan, plan_failed);
+        // "Okay, I won't." was said when the step was refused.
+        let told = step_refused.get() && out.end == parachute_core::agent::End::Refused;
+        let mut answer = final_words(&out, stopped, said_stop, refused_plan || told, plan_failed);
+        // What the user can say next, so that nothing needs a hand.
+        if let (false, false, Some(offer), Some(words)) = (single, stopped, out.offer(), &mut answer) {
+            if !offer.question().is_empty() {
+                *words = format!("{words} {}", offer.question());
+            }
+            standing = Some(Standing {
+                offer,
+                task: task.clone(),
+                asked: out.summary.clone(),
+                until: Instant::now() + OFFER,
+            });
+        }
         if let Some(answer) = &answer {
             say(answer, stopped);
         }
@@ -586,18 +659,27 @@ fn stt_failed(error: &str) -> &'static str {
     }
 }
 
-fn approver(yes: bool) -> Box<dyn parachute_core::agent::policy::Approver> {
+/// Who answers for a risky step: nobody has to with `--yes`; the user, by voice or by hand,
+/// where the step can be shown; and else it is refused.
+fn approver<'a>(yes: bool, step: VoiceStep<'a>) -> Box<dyn parachute_core::agent::policy::Approver + 'a> {
     use parachute_core::agent::policy;
     if yes {
         Box::new(policy::AllowAll)
-    } else if let Some(pill) = crate::ui::approver() {
-        pill
-    } else if std::io::IsTerminal::is_terminal(&std::io::stdin()) {
-        Box::new(crate::TtyApprover)
+    } else if crate::ui::client().is_some() || step.typed.is_some() {
+        Box::new(step)
     } else {
-        // Started from a key binding: nobody can answer, so risky steps are refused.
+        // Started from a key binding without a pill: the user cannot see what a yes would allow.
         Box::new(policy::DenyRisky)
     }
+}
+
+/// What Parachute offered after a run that did not end well, until `until`.
+struct Standing {
+    offer: Offer,
+    task: String,
+    /// What the planner asked for ([`Offer::Tell`]).
+    asked: String,
+    until: Instant,
 }
 
 fn report_heard(h: &Heard, stt: &str) {
@@ -765,7 +847,7 @@ fn final_words(
         (!said_stop).then(|| STOPPED_WORK.to_string())
     } else if refused_plan {
         plan_failed.then(|| format!("Sorry. {}", out.spoken_text()))
-    } else if out.ok {
+    } else if out.ok || matches!(out.offer(), Some(Offer::DidItWork | Offer::Tell)) {
         Some(out.spoken_text())
     } else {
         Some(format!("Sorry. {}", out.spoken_text()))
@@ -816,6 +898,25 @@ mod tests {
             words(End::Failed, "three failed segments in a row").as_deref(),
             Some("Sorry. I got stuck: the app did not react the way I expected.")
         );
+    }
+
+    #[test]
+    fn a_run_nobody_could_check_is_no_failure_to_be_sorry_for() {
+        let words = |end, summary: &str| final_words(&outcome(end, summary), false, false, false, false);
+        assert_eq!(
+            words(End::Unverified, "").as_deref(),
+            Some("I think this is done, but I could not confirm it.")
+        );
+        assert_eq!(outcome(End::Unverified, "").offer(), Some(Offer::DidItWork));
+        assert_eq!(outcome(End::Failed, "x").offer(), Some(Offer::TryAgain));
+        assert_eq!(
+            outcome(End::GaveUp, "Which Anna should I write to?").offer(),
+            Some(Offer::Tell)
+        );
+        // Never after a no, a stop, or a key that is refused again.
+        assert_eq!(outcome(End::Refused, "x").offer(), None);
+        assert_eq!(outcome(End::Stopped, "x").offer(), None);
+        assert_eq!(outcome(End::ModelError, "HTTP 401: no").offer(), None);
     }
 
     #[test]

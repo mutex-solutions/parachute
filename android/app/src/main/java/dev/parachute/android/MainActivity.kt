@@ -103,6 +103,22 @@ class MainActivity : Activity(), TaskRunner.Listener {
         Kit.enter(root)
         Speaker.warm(this)
         current = this
+        if (savedInstanceState == null) talkIfCalled()
+    }
+
+    /**
+     * "Hey Google, open Parachute" is the one way Android gives an app to be opened without a touch. Google's
+     * assistant only opens the app, so the app starts listening itself. (Who called is a hint any app could fake; it
+     * opens no more than the talk entry, which any app may start anyway.)
+     */
+    private fun talkIfCalled() {
+        if (referrer?.host == GOOGLE_APP && dev.parachute.android.assist.Entry.ready(this)) startActivity(dev.parachute.android.assist.Entry.intent(this, "google"))
+    }
+
+    override fun onNewIntent(intent: Intent?) {
+        super.onNewIntent(intent)
+        setIntent(intent) // [getReferrer] reads the activity's intent: the newest one counts.
+        talkIfCalled()
     }
 
     /** Looks at the setup state again every two seconds while the screen is in front. */
@@ -508,6 +524,9 @@ class MainActivity : Activity(), TaskRunner.Listener {
     companion object {
         private const val REQ_MIC = 1
         private const val REQ_NOTIFY = 3
+
+        /** Google's assistant, when it opens an app because the user said so. */
+        private const val GOOGLE_APP = "com.google.android.googlequicksearchbox"
 
         /** The activity on screen, for the debug build's receiver. */
         @Volatile

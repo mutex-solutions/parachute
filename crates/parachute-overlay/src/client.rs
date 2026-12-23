@@ -1,6 +1,6 @@
 //! The agent's side of the UI socket: send events, get Stop and answers back.
 //! Everything is best effort: with no UI running, `connect` gives `None` and the agent runs as before.
-use parachute_core::ui_event::{UiEvent, UiReply, socket_path};
+use parachute_core::ui_event::{Refusal, UiEvent, UiReply, socket_path};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
@@ -69,27 +69,34 @@ impl UiClient {
         }
     }
 
-    fn wait(&self, timeout: Duration, mut pick: impl FnMut(&UiReply) -> Option<bool>) -> bool {
-        let Ok(rx) = self.replies.lock() else {
-            return false;
-        };
+    fn wait<T>(&self, timeout: Duration, mut pick: impl FnMut(&UiReply) -> Option<T>) -> Option<T> {
+        let rx = self.replies.lock().ok()?;
         let end = Instant::now() + timeout;
         loop {
             match rx.recv_timeout(end.saturating_duration_since(Instant::now())) {
-                Ok(UiReply::Dismissed) => return false,
+                Ok(UiReply::Dismissed) => return None,
                 Ok(r) => {
                     if let Some(answer) = pick(&r) {
-                        return answer;
+                        return Some(answer);
                     }
                 }
-                Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => return false,
+                Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => return None,
             }
         }
     }
 
     /// Ask the user to allow a risky action. No answer in time is a no.
     pub fn approve(&self, what: &str, timeout: Duration) -> bool {
-        let id = self.next_id.fetch_add(1, Ordering::SeqCst);
+        self.ask(self.new_id(), what, timeout).is_ok()
+    }
+
+    /// An id for a question of this client.
+    pub fn new_id(&self) -> u64 {
+        self.next_id.fetch_add(1, Ordering::SeqCst)
+    }
+
+    /// [`UiClient::approve`] with an id from [`UiClient::new_id`], and why it was not allowed.
+    pub fn ask(&self, id: u64, what: &str, timeout: Duration) -> Result<(), Refusal> {
         self.send(&UiEvent::Approval {
             id,
             what: what.to_string(),
@@ -97,9 +104,15 @@ impl UiClient {
         });
         // The UI enforces the time-out; the margin covers a hovering pointer.
         self.wait(timeout * 4 + Duration::from_secs(5), |r| match r {
-            UiReply::ApprovalReply { id: got, allow } if *got == id => Some(*allow),
+            UiReply::ApprovalReply { id: got, allow, why } if *got == id => Some(if *allow {
+                Ok(())
+            } else {
+                Err(why.unwrap_or_default())
+            }),
             _ => None,
         })
+        // The surface went away: nobody said no.
+        .unwrap_or(Err(Refusal::NoAnswer))
     }
 
     /// Ask the user to confirm a plan.
@@ -114,6 +127,7 @@ impl UiClient {
             UiReply::PlanReply { id: got, ok } if *got == id => Some(*ok),
             _ => None,
         })
+        .unwrap_or(false)
     }
 }
 

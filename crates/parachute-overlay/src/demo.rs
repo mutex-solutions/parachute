@@ -176,7 +176,11 @@ mod tests {
             assert!(seen.contains(&p), "{p:?} not shown");
         }
         assert!(replies.contains(&Out::Reply(UiReply::PlanReply { id: 1, ok: true })));
-        assert!(replies.contains(&Out::Reply(UiReply::ApprovalReply { id: 2, allow: true })));
+        assert!(replies.contains(&Out::Reply(UiReply::ApprovalReply {
+            id: 2,
+            allow: true,
+            why: None
+        })));
         assert_eq!(replies.last(), Some(&Out::Quit));
     }
 

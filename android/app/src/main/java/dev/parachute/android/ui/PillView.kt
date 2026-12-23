@@ -288,6 +288,7 @@ internal class PillView(context: Context) : ViewGroup(context) {
         if (state is UiState.Approval && state.id != scrollId) { scrollId = state.id; scrollAt = 0f; glide = 0f; readAll = false }
         if (old?.kind != next.kind) haptic(next, first = old == null)
         scene = next
+        readable()
         wSpring.target = next.w; hSpring.target = next.h; corner.target = next.radius
         // A card that closes is empty: it is gone in about 200 ms, without a bounce.
         for (s in listOf(wSpring, hSpring, corner)) if (closing()) s.pace(700f, 0.95f) else s.pace(273f, 0.80f)
@@ -303,6 +304,9 @@ internal class PillView(context: Context) : ViewGroup(context) {
     /** The question is longer than its card and its end was not on show yet: no yes. */
     private fun unread(s: Scene) = s.scrolls && !readAll
 
+    /** Tells whoever hears a spoken yes that the open question can be allowed. */
+    private fun readable() { scene?.let { s -> (s.state as? UiState.Approval)?.let { if (!unread(s)) UiBus.readable = it.id } } }
+
     private fun scrollRange(s: Scene) = if (s.scrolls) max((s.body?.height ?: 0) - s.bodyH, 0f) else 0f
 
     /** Moves the text of a long question by [dy] pixels. At its end the yes button comes on, and stays on. */
@@ -312,6 +316,7 @@ internal class PillView(context: Context) : ViewGroup(context) {
         scrollAt = (scrollAt + dy).coerceIn(0f, end)
         if (!readAll && scrollAt >= end - 2 * dp) {
             readAll = true
+            readable()
             performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
         }
         invalidate()
@@ -529,7 +534,7 @@ internal class PillView(context: Context) : ViewGroup(context) {
                         else -> "Go ahead with this?"
                     }, Glyph.RING, Control.STOP, UiAction.Stop, body, true,
                     no to UiAction.Answer(state.id, false), yes to UiAction.Answer(state.id, true), busy, DriftPreset.APPROVE,
-                    hint = if (send && state.to.isBlank()) "Check on the screen who it goes to." else "No answer means no.", lead = lead,
+                    hint = if (send && state.to.isBlank()) "Check on the screen who it goes to." else if (dev.parachute.android.assist.AssistantService.isOpen) "Say yes or no. No answer means no." else "No answer means no.", lead = lead,
                 )
             }
             else -> null

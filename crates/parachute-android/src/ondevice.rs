@@ -5,6 +5,7 @@
 //! to the app: `progress {line}` for the live log and `approve {what}` for a risky step,
 //! which blocks until the user has answered on screen.
 use crate::{AndroidPlatform, CallError, Transport};
+use parachute_core::agent::ask::{self, Consent, Next, Offer};
 use parachute_core::agent::decider::{Chain, Decider, Jev, ModelDecider};
 use parachute_core::agent::model::{Api, Fallback, HttpModel, Model, Msg, Reply, default_check_model};
 use parachute_core::agent::plan::{self, PlanApprover, PlanDecision, PlanRequest};
@@ -341,6 +342,8 @@ pub fn run<T: Transport>(
         "ok": true,
         "user_text": outcome.user_text(),
         "spoken_text": outcome.spoken_text(),
+        // What the user can say next: "Want me to try again?".
+        "offer": outcome.offer().map(|o| json!({"kind": o.name(), "question": o.question()})),
         "outcome": outcome,
     })
 }
@@ -447,6 +450,46 @@ pub fn turn(request: &Value) -> Value {
         Sense::Unknown => "unknown",
     };
     json!({"ok": true, "sense": sense, "preset": preset.name(), "silence_ms": config.silence_ms, "max_silence_ms": config.max_silence_ms})
+}
+
+/// `{"op":"question","what":"click \"Delete\"","subject":"1m Timer"}`: how a risky step is asked
+/// aloud: `{"ok":true,"say":"Delete 1m Timer?","again":"Sorry, I didn't catch that. Delete 1m Timer?"}`.
+pub fn question(request: &Value) -> Value {
+    let part = |name: &str| request[name].as_str().unwrap_or("");
+    let say = ask::question(part("what"), part("subject"));
+    let again = format!("{} {say}", ask::NOT_CLEAR);
+    json!({"ok": true, "say": say, "again": again})
+}
+
+/// `{"op":"heard","text":"yes, delete it","question":"Delete it?","offer":"try_again","task":"...","asked":"..."}`:
+/// what spoken words mean, by the same rules as on the desktop. `answer` is the answer to `question`
+/// (`yes`, `no` or `unclear`), `stop` and `goodbye` are whole utterances, `stops_work` is the looser
+/// test for what is said during a task, and `next` reads the words against the `offer` that stands
+/// (`again`, `fine`, `no`, `told` with the `task` to run, or `request`).
+pub fn heard(request: &Value) -> Value {
+    use parachute_voice::utterance::{is_goodbye, is_stop, stops_work};
+    let part = |name: &str| request[name].as_str().unwrap_or("");
+    let text = part("text");
+    let stops = stops_work(text, false);
+    let answer = match ask::consent(text, part("question")) {
+        _ if stops => "no",
+        Consent::Yes => "yes",
+        Consent::No => "no",
+        Consent::Unclear => "unclear",
+    };
+    let next = [Offer::TryAgain, Offer::DidItWork, Offer::Tell]
+        .into_iter()
+        // "That's all, thanks" ends the session; it is no answer, whatever was asked.
+        .find(|o| o.name() == part("offer") && !is_goodbye(text))
+        .map_or(Next::Request, |o| ask::after_offer(o, text));
+    let mut out = json!({
+        "ok": true, "answer": answer, "stop": is_stop(text), "goodbye": is_goodbye(text),
+        "stops_work": stops, "next": next.name(),
+    });
+    if next == Next::Told {
+        out["task"] = ask::told(part("task"), part("asked"), text).into();
+    }
+    out
 }
 
 /// `{"op":"test_model","settings":{...}}`: one tiny model call, for the settings screen's Test button.
@@ -668,6 +711,42 @@ mod tests {
             assert_eq!(calls(&phone, "click"), usize::from(approved));
             assert_eq!(out["outcome"]["ok"], approved, "{out}");
         }
+    }
+
+    #[test]
+    fn the_phone_asks_and_hears_by_the_same_rules_as_the_desktop() {
+        let q = question(&json!({"what": "click \"Delete\"", "subject": "1m Timer"}));
+        assert_eq!(q["say"], "Delete 1m Timer?");
+        let says = |text: &str| heard(&json!({"text": text, "question": "Delete 1m Timer?"}));
+        assert_eq!(says("yes")["answer"], "yes");
+        assert_eq!(says("no")["answer"], "no");
+        assert_eq!(says("wait, stop")["answer"], "no");
+        assert_eq!(says("Delete 1m Timer?")["answer"], "unclear");
+        assert_eq!(says("")["answer"], "unclear");
+        assert_eq!(heard(&json!({}))["answer"], "unclear");
+        assert_eq!(says("please stop it now")["stops_work"], true);
+        assert_eq!(says("that's all, thanks")["goodbye"], true);
+        // No offer stands: words are a request, whatever they are.
+        assert_eq!(says("yes")["next"], "request");
+        let offered = |offer: &str, text: &str| {
+            heard(&json!({"text": text, "offer": offer, "task": "Write to Anna", "asked": "Which Anna?"}))
+        };
+        assert_eq!(offered("try_again", "yes")["next"], "again");
+        assert_eq!(offered("did_it_work", "no")["next"], "no");
+        for offer in ["try_again", "did_it_work", "tell"] {
+            assert_eq!(
+                offered(offer, "That's all, thanks.")["next"],
+                "request",
+                "{offer}: it closes"
+            );
+        }
+        let told = offered("tell", "Anna Schmidt");
+        assert_eq!(told["next"], "told");
+        assert!(
+            told["task"]
+                .as_str()
+                .is_some_and(|t| t.starts_with("Write to Anna\n") && t.contains("Schmidt"))
+        );
     }
 
     #[test]

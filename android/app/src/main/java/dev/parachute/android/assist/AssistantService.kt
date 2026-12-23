@@ -58,6 +58,15 @@ class AssistantService : Service(), TaskRunner.Listener {
     private var prewarmedAt = -PREWARM_EVERY_MS
     private var bargeInOn = true
 
+    /** "Stay open until I close it": also during a task the microphone listens then, for a "stop" and nothing else. */
+    private var staysOpen = true
+
+    /** The question the microphone was opened for ([asked]); null for a request or during a task. */
+    private var micFor: Any? = null
+
+    /** Someone has begun to speak since the microphone was opened. */
+    private var speech = false
+
     private val actions = UiBus.ActionListener { onAction(it) }
 
     /** The question in the card's own words: the thing first when it is known ("Call “Mum”?"), else the control. */
@@ -74,7 +83,7 @@ class AssistantService : Service(), TaskRunner.Listener {
             is UiState.Listening -> "Listening" to mic
             is UiState.Heard -> "On it" to state.text
             is UiState.Plan -> "Shall I start?" to state.summary
-            is UiState.Approval -> question(state) to "Answer on the pill. No answer means no."
+            is UiState.Approval -> question(state) to "Say yes or no, or answer on the pill. No answer means no."
             is UiState.Working -> (if (state.step.isBlank()) "Thinking" else "Working · ${state.step}") to (state.title + when (state.stepsDone) { 0 -> ""; 1 -> " · 1 step done"; else -> " · ${state.stepsDone} steps done" })
             is UiState.Done -> when {
                 state.ok -> "Done" to state.result
@@ -185,6 +194,14 @@ class AssistantService : Service(), TaskRunner.Listener {
         if (busy()) return
         val settings = SettingsStore(this).load()
         bargeInOn = settings.bargeIn
+        staysOpen = settings.keepListening
+        if (busy()) return
+        // A risky step: the microphone opens when the question is over, and the room is quiet again.
+        if (StepAsk.current != null && (Speaker.speaking != null || SystemClock.uptimeMillis() - Speaker.lastSaidEndedAt < QUIET_MS)) {
+            main.removeCallbacks(openForStep)
+            main.postDelayed(openForStep, 60)
+            return
+        }
         if (!bargeInOn && Speaker.speaking != null && !PlanCheck.pending) {
             // Barge-in is off: the microphone opens when Parachute has finished speaking.
             main.postDelayed({ if (live === this && !voice.listening && UiBus.current !is UiState.Error) listen(quietMs) }, 300)
@@ -193,8 +210,8 @@ class AssistantService : Service(), TaskRunner.Listener {
         val audio = testAudio
         testAudio = null
         if (audio == null && !granted()) {
-            // A plan can still be answered by a tap: its card stays.
-            if (PlanCheck.pending) return
+            // A question can still be answered by a tap: its card stays.
+            if (asked() != null || TaskRunner.running) return
             UiBus.publish(UiState.Error("Allow the microphone to talk to Parachute."))
             startActivity(Intent(this, TalkActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             return
@@ -204,11 +221,13 @@ class AssistantService : Service(), TaskRunner.Listener {
         quietUntil = if (quietMs > 0) SystemClock.uptimeMillis() + quietMs else 0
         // Open the model connections while the user speaks, but not on every silent restart of the microphone.
         val now = SystemClock.uptimeMillis()
-        if (now - prewarmedAt > PREWARM_EVERY_MS) {
+        if (!TaskRunner.running && now - prewarmedAt > PREWARM_EVERY_MS) {
             prewarmedAt = now
             TaskRunner.prewarm(this)
         }
         listeningSince = now
+        micFor = asked()
+        speech = false
         voice.start(settings, audio)
         main.removeCallbacks(silence)
         main.postDelayed(silence, IDLE_AFTER_MS)
@@ -222,7 +241,7 @@ class AssistantService : Service(), TaskRunner.Listener {
     /** Closes the microphone after [IDLE_AFTER_MS] without a word, also when the recognizer itself never gives up. */
     private val silence = object : Runnable {
         override fun run() {
-            if (!voice.listening || PlanCheck.pending) return
+            if (!voice.listening || TaskRunner.running) return
             val left = maxOf(lastActivityAt, listeningSince) + IDLE_AFTER_MS - SystemClock.uptimeMillis()
             if (left > 0) { main.postDelayed(this, left); return }
             Log.i(TAG, "nothing was said; the microphone closes")
@@ -231,14 +250,29 @@ class AssistantService : Service(), TaskRunner.Listener {
         }
     }
 
-    /** The answer to a plan is in: the microphone was open for it only. Safe from any thread. */
-    fun planAnswered() = main.post { if (!PlanCheck.pending) voice.cancel() }
+    /** The question that waits for an answer, a risky step's or a plan's; null when nothing is asked. */
+    private fun asked(): Any? = StepAsk.current ?: PlanCheck.current
 
-    /** A task is acting: the microphone stays closed, except for the yes or no to a plan. */
-    private fun busy() = TaskRunner.running && !PlanCheck.pending
+    /** A question was answered: what is said now is no answer any more. Safe from any thread. */
+    fun answered() = main.post {
+        if (live === this && asked() == null) {
+            // Words already begun may be a "stop": they are heard to their end. They answer nothing any more ([micFor]).
+            if (TaskRunner.running && voice.listening && (speech || voice.speech)) return@post
+            voice.cancel()
+            if (TaskRunner.running) listenForStop()
+        }
+    }
 
-    /** Opens the microphone for the spoken answer to a plan ([PlanCheck]). Safe from any thread. */
-    fun listenForAnswer() = main.post { if (live === this && !voice.listening) listen() }
+    /** A task is acting and the microphone stays closed: nothing is asked, and "stay open" is off. */
+    private fun busy() = TaskRunner.running && asked() == null && !staysOpen
+
+    /**
+     * Opens the microphone for the spoken answer to a plan ([PlanCheck]) or a risky step ([StepAsk]). What was being
+     * said before the question is dropped with the old recording. Safe from any thread.
+     */
+    fun listenForAnswer() = main.post { if (live === this && asked() != null) { voice.cancel(); listen() } }
+
+    private val openForStep = Runnable { if (live === this && StepAsk.current != null && !voice.listening) listen() }
 
     /** Test hook (debug receiver): drop the current listen and listen again now, with [testAudio] if set. */
     fun listenNow() = main.post { if (live === this && !busy()) { voice.cancel(); listen() } }
@@ -271,6 +305,7 @@ class AssistantService : Service(), TaskRunner.Listener {
     }
 
     private fun onVoiceState(state: VoiceInput.State, text: String) {
+        if (state == VoiceInput.State.TRANSCRIBING || (state == VoiceInput.State.LISTENING && text != "Listening…")) speech = true
         when (state) {
             VoiceInput.State.LISTENING -> {
                 // Our own recorder has no words before the end, only that speech began: the rest is coming.
@@ -304,16 +339,26 @@ class AssistantService : Service(), TaskRunner.Listener {
         val now = SystemClock.uptimeMillis()
         restNotComing()
         when {
-            PlanCheck.pending -> listenLater(300)
+            asked() != null -> listenLater(300)
+            // During a task the pill shows the task, not the microphone's troubles.
+            TaskRunner.running -> listenForStop(if (nothingHeard) WORK_LISTEN_MS else 3_000)
             // The rest of an unfinished sentence did not come: the timer runs what there is; keep the microphone open.
             held.isNotBlank() -> if (nothingHeard) listenLater(150)
             // Silence is not an error in an open session: keep listening for a while, then rest (the pill stays).
             nothingHeard && now - lastActivityAt < IDLE_AFTER_MS -> listenLater(250, keepQuiet = true)
+            // A problem stays on the pill until the user acts on it.
+            nothingHeard && UiBus.current is UiState.Error -> Unit
             nothingHeard -> if (!quiet()) UiBus.publish(UiState.Idle) else main.postDelayed({ if (!voice.listening && !TaskRunner.running) UiBus.publish(UiState.Idle) }, quietUntil - now)
             else -> {
                 val shown = UiState.Error(message)
                 UiBus.publish(shown)
-                main.postDelayed({ if (!voice.listening && !TaskRunner.running && UiBus.current === shown) UiBus.publish(UiState.Idle) }, errorShownMs(message))
+                main.postDelayed({
+                    if (!voice.listening && !TaskRunner.running && UiBus.current === shown) {
+                        UiBus.publish(UiState.Idle)
+                        // It may work now: nobody should have to tap for that. The idle time ends it.
+                        if (staysOpen && granted() && SystemClock.uptimeMillis() - lastActivityAt < IDLE_AFTER_MS) listenLater(0)
+                    }
+                }, errorShownMs(message))
             }
         }
     }
@@ -322,27 +367,47 @@ class AssistantService : Service(), TaskRunner.Listener {
     private fun listenLater(delayMs: Long, keepQuiet: Boolean = false) {
         main.postDelayed({
             // A problem that came up meanwhile stays on the pill until the user acts on it.
-            if (live === this && !voice.listening && !busy() && UiBus.current !is UiState.Error) {
+            if (live === this && !voice.listening && !busy() && (UiBus.current !is UiState.Error || TaskRunner.offer != null)) {
                 listen(if (keepQuiet) (quietUntil - SystemClock.uptimeMillis()).coerceAtLeast(0) else 0)
             }
         }, delayMs)
     }
 
+    /** Listens for a "stop" during a task. When the task ends meanwhile its result keeps its time on the pill. */
+    private fun listenForStop(delayMs: Long = WORK_LISTEN_MS) = listenLater(delayMs, keepQuiet = true)
+
     private fun onHeard(text: String, timing: VoiceTiming) {
         lastActivityAt = SystemClock.uptimeMillis()
-        // By when it was said, not when the text came: a transcript can take seconds.
-        if (Echo.isEcho(text, Speaker.speaking ?: recentLine(timing.lastVoiceAt))) {
+        // By when it was said, not when the text came: a transcript can take seconds. The microphone for a risky step
+        // opened after the question: "Yes, delete the timer" repeats its words, and is an answer.
+        val question = asked()
+        val toStep = question is StepAsk.Question && question === micFor
+        if (!toStep && Echo.isEcho(text, Speaker.speaking ?: recentLine(timing.lastVoiceAt))) {
             Log.i(TAG, "heard only my own voice; listening again")
             restNotComing()
             listenLater(200, keepQuiet = true)
             return
         }
+        if (TaskRunner.running && (question == null || question !== micFor)) {
+            // Said during the task, or before the question was asked: only a stop counts.
+            if (Spoken.heard(text).stopsWork) {
+                Log.i(TAG, "stop by voice")
+                PlanCheck.answer(false)
+                TaskRunner.stop()
+            } else listenForStop()
+            return
+        }
         Speaker.stop()
+        if (question is StepAsk.Question) {
+            StepAsk.said(question, text)
+            return
+        }
         if (PlanCheck.pending) {
             // "Yes", "no", or a change in the user's words: the core reads it (and plans again after a change).
             PlanCheck.said(text)
             return
         }
+        if (answersOffer(text, timing)) return
         // Smart end of turn: "open the clock and" is not a request yet. Keep it, listen on, and join what comes.
         val whole = if (held.isBlank()) text else "$held $text"
         val settings = SettingsStore(this).load()
@@ -365,6 +430,41 @@ class AssistantService : Service(), TaskRunner.Listener {
         UiBus.publish(UiState.Heard(whole))
         startTask(whole, timing)
     }
+
+    /** Words about Parachute itself: the answer to what it offered, or "stop" and "that's all". False: a request. */
+    private fun answersOffer(text: String, timing: VoiceTiming): Boolean {
+        val offer = TaskRunner.offer?.takeIf { timing.lastVoiceAt < it.until && held.isBlank() }
+        TaskRunner.offer = null
+        val means = Spoken.heard(text, offer = offer)
+        when {
+            offer != null && means.next == "again" -> { UiBus.publish(UiState.Heard(text)); startTask(offer.task, timing) }
+            offer != null && means.next == "told" -> { UiBus.publish(UiState.Heard(text)); startTask(means.task, timing) }
+            offer != null && means.next == "fine" -> reply("Good.")
+            offer != null && means.next == "no" && offer.kind == Spoken.Offer.DID_IT_WORK -> {
+                TaskRunner.offer = offer.copy(kind = Spoken.Offer.TRY_AGAIN, question = Spoken.Offer.TRY_QUESTION, until = SystemClock.uptimeMillis() + 60_000)
+                reply(Spoken.Offer.TRY_QUESTION)
+            }
+            offer != null && means.next == "no" -> reply("Okay.")
+            // "Open the clock and …", "stop": the unfinished request is dropped, the session stays.
+            means.stop && held.isNotBlank() -> { forgetHeld(); reply("Okay.") }
+            means.stop || means.goodbye -> {
+                Log.i(TAG, "closed by voice")
+                dismiss()
+                say("Okay.")
+            }
+            else -> return false
+        }
+        return true
+    }
+
+    /** A short word back, and then the next request. */
+    private fun reply(line: String) {
+        if (UiBus.current is UiState.Error) UiBus.publish(UiState.Idle)
+        say(line)
+        listenLater(200)
+    }
+
+    private fun say(line: String) = SettingsStore(this).load().let { if (it.speak) Speaker.say(this, line, it) }
 
     /** The words of a sentence that was not finished when the recognizer ended the turn, and how long to wait. */
     private var held = ""
@@ -415,10 +515,17 @@ class AssistantService : Service(), TaskRunner.Listener {
         if (!TaskRunner.start(this, text, timing)) {
             // The setup is incomplete, or a task is already running: say why, in the runner's own words.
             val why = TaskRunner.lines().lastOrNull() ?: "Could not start."
+            val offline = why == dev.parachute.android.app.Problems.noNetwork.line
             // Without the accessibility service there is no pill to say it on, or to close the session with.
             if (com.phoneuse.service.PhoneUseAccessibilityService.instance == null) { toast(this, why); dismiss(); return }
             val shown = UiState.Error(why)
             UiBus.publish(shown)
+            if (offline && staysOpen && granted()) {
+                TaskRunner.offer = Spoken.Offer(Spoken.Offer.TRY_AGAIN, Spoken.Offer.TRY_QUESTION, text, until = SystemClock.uptimeMillis() + 60_000)
+                quietUntil = SystemClock.uptimeMillis() + 60_000
+                say("$why ${Spoken.Offer.TRY_QUESTION}")
+                listenLater(RESULT_BEFORE_LISTEN_MS, keepQuiet = true)
+            }
             // A problem the user has to fix (no key, no connection) stays until they tap or close the pill.
             if (!dev.parachute.android.app.Problems.isLine(why)) main.postDelayed({ if (UiBus.current === shown && !TaskRunner.running) UiBus.publish(UiState.Idle) }, errorShownMs(why))
         }
@@ -430,12 +537,22 @@ class AssistantService : Service(), TaskRunner.Listener {
         ParachuteTile.refresh(this)
         if (running) {
             voice.cancel()
+            staysOpen = SettingsStore(this).load().keepListening
+            if (staysOpen) listenForStop()
             return
         }
+        voice.cancel() // It listened for a stop; what is said from now on is a request.
         lastActivityAt = SystemClock.uptimeMillis()
         // It could not even start working (no connection, the key was refused): the reason stays on the pill until
         // the user taps it or closes it. Listening again at once would only run into the same wall.
-        if (UiBus.current is UiState.Error) return
+        // Unless trying again may help: then a word is enough, and the reason stays on show meanwhile.
+        if (UiBus.current is UiState.Error) {
+            if (TaskRunner.offer != null) {
+                quietUntil = SystemClock.uptimeMillis() + 60_000
+                listenLater(RESULT_BEFORE_LISTEN_MS, keepQuiet = true)
+            }
+            return
+        }
         // The task ended. The overlay shows the result; listen for the next request under it (and for barge-in
         // while the result is spoken), and take the pill back to Listening after a moment.
         if (SettingsStore(this).load().keepListening) {
@@ -524,6 +641,12 @@ class AssistantService : Service(), TaskRunner.Listener {
         /** Levels are published at most this often: enough for a smooth meter, cheap for the overlay. */
         private const val LEVEL_EVERY_MS = 66L
         private const val ECHO_TAIL_MS = 1_500L
+
+        /** After a question the room needs a moment before the microphone opens. */
+        private const val QUIET_MS = 250L
+
+        /** Between two listens for a "stop" while a task runs. */
+        private const val WORK_LISTEN_MS = 300L
 
         /** A result stays on the pill this long before it goes back to Listening. */
         private const val RESULT_SHOWN_MS = 6_000L

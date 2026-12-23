@@ -15,7 +15,7 @@ pub const SYSTEM: &str = r#"You are Parachute, a screen agent. You operate apps 
 Exactly one JSON object, no prose around it. One of:
 1. {"note": "<what this segment does>", "program": <PROGRAM>, "finishes_task": true|false}
 2. {"done": "<one short sentence, read aloud to the user>"}  — only if the VIEW already shows the task is complete, or the TASK only asks for something you know yourself (general knowledge, arithmetic, a short text to be told): then answer at once, without opening or typing anything. What changes or belongs to the user (time, weather, prices, files, settings) you must read from the screen first. If the TASK is a question, the sentence is its answer ("Today is Tuesday, 22 December."); otherwise it says what is now true ("Dark theme is on."). Never an instruction or a plan.
-3. {"fail": "<why it cannot be done>"}  — impossible, unsafe, or needs information only the user has.
+3. {"fail": "<why it cannot be done>"}  — impossible, unsafe, or needs information only the user has (then ask for it in one short question that ends with "?": "Which Anna should I write to?"; the user's answer comes back with the TASK).
 
 # PROGRAM language
 {"version": 1, "steps": [STEP, ...], "goal": PRED}

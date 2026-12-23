@@ -73,11 +73,20 @@ abstract class AppTest {
                 "task" -> { started.add(q.getString("task")); script(host).toString() }
                 // The core's own answers for the texts used here.
                 "turn" -> if (q.getString("text").endsWith(" and")) """{"ok":true,"sense":"incomplete","max_silence_ms":1600}""" else """{"ok":true,"sense":"complete"}"""
+                "question" -> """{"ok":true,"say":"$ASKED","again":"Sorry, I didn't catch that. $ASKED"}"""
+                "heard" -> meaning(q)
                 else -> """{"ok":true}"""
             }
         }
         settings { it }
+        UiBus.addStateListener(pill)
     }
+
+    /** The pill's part for a question: its text fits the card, unless [longText]. */
+    protected var longText = false
+    private val pill = UiBus.StateListener { s -> if (s is UiState.Approval && !longText) UiBus.readable = s.id }
+
+    protected companion object { const val ASKED = "Delete it?" }
 
     @After fun tearDownPhone() {
         release.countDown()
@@ -88,6 +97,7 @@ abstract class AppTest {
         try {
             until("the task ends") { !TaskRunner.running }
         } finally {
+            UiBus.removeStateListener(pill)
             Speaker.stop()
             AssistantService.live?.onDestroy()
             idle(12_000)
@@ -96,10 +106,35 @@ abstract class AppTest {
         }
     }
 
+    /** What the core makes of the few words the tests say (its own tests hold the rules). */
+    private fun meaning(q: JSONObject): String {
+        val text = q.optString("text")
+        val stops = text == "stop" || text == "wait, stop"
+        val answer = if (stops || text == "no") "no" else if (text == "yes") "yes" else "unclear"
+        val next = when { q.optString("offer").isEmpty() -> "request"; q.optString("offer") == "tell" -> "told"; answer == "yes" -> if (q.optString("offer") == "did_it_work") "fine" else "again"; answer == "no" -> "no"; else -> "request" }
+        return JSONObject().put("ok", true).put("answer", answer).put("stop", text == "stop").put("goodbye", text == "that's all").put("stops_work", stops)
+            .put("next", next).put("task", "${q.optString("task")}\nTHE USER ANSWERED: $text").toString()
+    }
+
+    /** A task whose script asks about one risky step; [allowed] gets what the app told the core. */
+    protected fun riskyStep(allowed: MutableList<Boolean>) {
+        script = { host ->
+            val yes = JSONObject(host.call("approve", JSONObject().put("what", "click \"Delete\"").toString())).getJSONObject("result").getBoolean("approved")
+            allowed.add(yes)
+            if (yes) done() else JSONObject().put("ok", true).put("user_text", "I stopped before a step that needs your OK.")
+                .put("outcome", JSONObject().put("ok", false).put("end", "refused").put("summary", "stopped before a risky action the user did not approve: click \"Delete\""))
+        }
+    }
+
     protected fun accessibility(service: PhoneUseAccessibilityService?) =
         PhoneUseAccessibilityService::class.java.getDeclaredField("instance").apply { isAccessible = true }.set(null, service)
 
     protected fun offline() = shadowOf(app.getSystemService(ConnectivityManager::class.java)).setActiveNetworkInfo(null)
+
+    protected fun online() = app.getSystemService(ConnectivityManager::class.java).let { cm ->
+        @Suppress("DEPRECATION")
+        shadowOf(cm).setActiveNetworkInfo(org.robolectric.shadows.ShadowNetworkInfo.newInstance(android.net.NetworkInfo.DetailedState.CONNECTED, ConnectivityManager.TYPE_WIFI, 0, true, android.net.NetworkInfo.State.CONNECTED))
+    }
 
     protected fun settings(change: (AppSettings) -> AppSettings) = SettingsStore(app).save(change(AppSettings(key = "k", model = "m", voiceOut = "off")))
 
@@ -168,6 +203,9 @@ abstract class AppTest {
         s.javaClass.getDeclaredMethod("onVoiceState", VoiceInput.State::class.java, String::class.java).apply { isAccessible = true }.invoke(s, state, text)
         idle()
     }
+
+    /** The recognizer that listens now returns [text]. */
+    protected fun say(text: String) { recognizer().triggerOnResults(words(text)); idle() }
 
     protected fun recognizer(): ShadowSpeechRecognizer = shadowOf(ShadowSpeechRecognizer.getLatestSpeechRecognizer())
     protected fun words(text: String) = Bundle().apply { putStringArrayList(android.speech.SpeechRecognizer.RESULTS_RECOGNITION, arrayListOf(text)) }

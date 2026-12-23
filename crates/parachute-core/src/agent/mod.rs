@@ -1,5 +1,6 @@
 //! The agent loop, shared by every platform: observe → plan a segment → run it
 //! locally → repeat, then verify the end state independently.
+pub mod ask;
 pub mod decider;
 pub mod fastpath;
 pub mod http_error;

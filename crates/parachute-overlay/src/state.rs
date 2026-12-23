@@ -1,6 +1,6 @@
 //! The pill's state machine. Pure: events and clock ticks go in, replies and
 //! side effects come out, and the painter reads the fields.
-use parachute_core::ui_event::{ActionKind, UiEvent, UiReply};
+use parachute_core::ui_event::{ActionKind, Refusal, UiEvent, UiReply};
 
 /// What the pill shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -149,6 +149,8 @@ pub struct Model {
     pub refused: bool,
     /// The question that was refused ran out of time: nobody answered it.
     pub no_answer: bool,
+    /// It was a yes, but the step did not fit on the card.
+    too_long: bool,
     /// What the refused question was about ("Delete"); empty when nothing was refused.
     pub refused_verb: &'static str,
     /// The microphone has been open since the pill was opened.
@@ -194,6 +196,7 @@ impl Model {
             ask_clipped: false,
             refused: false,
             no_answer: false,
+            too_long: false,
             refused_verb: "",
             mic_open: false,
         }
@@ -227,6 +230,7 @@ impl Model {
     /// about the steps before it, which may well have run.
     pub fn refusal(&self) -> String {
         let who = match (self.refused, self.no_answer) {
+            _ if self.too_long => "Too long to show in full",
             (true, true) => "No answer",
             (true, false) => "You said no",
             _ => "Not approved",
@@ -279,7 +283,8 @@ impl Model {
         }
     }
 
-    fn answer_ask(&mut self, yes: bool, out: &mut Vec<Out>) {
+    fn answer_ask(&mut self, answer: Result<(), Refusal>, out: &mut Vec<Out>) {
+        let yes = answer.is_ok();
         if let Some(a) = self.ask.take() {
             if !yes && !a.plan {
                 self.refused_verb = crate::layout::verb_of(&a.text);
@@ -287,7 +292,11 @@ impl Model {
             out.push(Out::Reply(if a.plan {
                 UiReply::PlanReply { id: a.id, ok: yes }
             } else {
-                UiReply::ApprovalReply { id: a.id, allow: yes }
+                UiReply::ApprovalReply {
+                    id: a.id,
+                    allow: yes,
+                    why: answer.err(),
+                }
             }));
         }
     }
@@ -296,7 +305,7 @@ impl Model {
     /// down before its countdown ends the work on screen. The reply is a no nobody waits for.
     fn plan_is_answered(&mut self, out: &mut Vec<Out>) {
         if self.ask.as_ref().is_some_and(|a| a.plan) {
-            self.answer_ask(false, out);
+            self.answer_ask(Err(Refusal::NoAnswer), out);
         }
     }
 
@@ -306,7 +315,7 @@ impl Model {
         }
         if self.in_charge() || matches!(self.phase, Phase::PlanCheck | Phase::Heard) {
             let was_plan = self.phase == Phase::PlanCheck;
-            self.answer_ask(false, out);
+            self.answer_ask(Err(Refusal::Stopped), out);
             out.push(Out::Reply(UiReply::Stop));
             if was_plan {
                 self.enter(
@@ -336,7 +345,7 @@ impl Model {
         if matches!(self.phase, Phase::Dismissing | Phase::Hidden) {
             return;
         }
-        self.answer_ask(false, out);
+        self.answer_ask(Err(Refusal::Stopped), out);
         if self.in_charge() || self.phase == Phase::Heard {
             out.push(Out::Reply(UiReply::Stop));
         }
@@ -373,7 +382,7 @@ impl Model {
                 self.enter(Phase::Heard, now);
             }
             UiEvent::PlanCheck { id, tldr, timeout_ms } => {
-                self.answer_ask(false, &mut out);
+                self.answer_ask(Err(Refusal::NoAnswer), &mut out);
                 let total = (*timeout_ms as f32 / 1000.0).max(1.0);
                 self.ask = Some(Ask {
                     id: *id,
@@ -403,6 +412,7 @@ impl Model {
                 self.stopping = false;
                 self.refused = false;
                 self.no_answer = false;
+                self.too_long = false;
                 self.refused_verb = "";
                 self.work_started = now;
                 self.progress_at = now;
@@ -454,7 +464,7 @@ impl Model {
                 self.progress_at = now;
             }
             UiEvent::Approval { id, what, timeout_ms } => {
-                self.answer_ask(false, &mut out);
+                self.answer_ask(Err(Refusal::NoAnswer), &mut out);
                 let total = (*timeout_ms as f32 / 1000.0).max(1.0);
                 self.ask = Some(Ask {
                     id: *id,
@@ -467,10 +477,30 @@ impl Model {
                 self.last_tick = now;
                 self.enter(Phase::Approval, now);
             }
+            // Only an approval that is still open: a Stop or a click before it has the last word.
+            UiEvent::Answered { id, allow, said }
+                if self.ask.as_ref().is_some_and(|a| !a.plan && a.id == *id) =>
+            {
+                // What does not fit the card cannot be allowed by voice either: nobody could read it.
+                let answer = match (allow, said) {
+                    (true, _) if self.ask_clipped => Err(Refusal::TooLong),
+                    (true, _) => Ok(()),
+                    (false, true) => Err(Refusal::Said),
+                    (false, false) => Err(Refusal::NoAnswer),
+                };
+                let allow = answer.is_ok();
+                self.refused = !allow;
+                self.too_long = answer == Err(Refusal::TooLong);
+                self.no_answer = !allow && !said;
+                self.answer_ask(answer, &mut out);
+                self.progress_at = now;
+                self.enter(Phase::Working, now);
+            }
+            UiEvent::Answered { .. } => {}
             UiEvent::Done {
                 ok, summary, text, ..
             } => {
-                self.answer_ask(false, &mut out);
+                self.answer_ask(Err(Refusal::NoAnswer), &mut out);
                 self.fit_spoken = false;
                 // The words for the person, when the sender has them; `summary` only says how it ended.
                 let shown = if text.trim().is_empty() { summary } else { text };
@@ -500,10 +530,11 @@ impl Model {
                 }
                 self.refused = false;
                 self.no_answer = false;
+                self.too_long = false;
                 self.refused_verb = "";
             }
             UiEvent::Error { message } => {
-                self.answer_ask(false, &mut out);
+                self.answer_ask(Err(Refusal::NoAnswer), &mut out);
                 self.fit_spoken = false;
                 self.error = message.clone();
                 self.enter(Phase::Error, now);
@@ -545,7 +576,7 @@ impl Model {
             self.paused = hover;
             if a.left <= 0.0 {
                 let plan = a.plan;
-                self.answer_ask(false, &mut out);
+                self.answer_ask(Err(Refusal::NoAnswer), &mut out);
                 // A time-out is a no. The agent says what comes next.
                 self.refused = !plan;
                 self.no_answer = !plan;
@@ -589,7 +620,7 @@ impl Model {
                     && now - a.shown_at >= CLICK_GUARD
                     && (a.plan || !self.ask_clipped)
                 {
-                    self.answer_ask(true, &mut out);
+                    self.answer_ask(Ok(()), &mut out);
                     // The wait for the answer is not a stalled step.
                     self.progress_at = now;
                     self.enter(Phase::Working, now);
@@ -598,7 +629,7 @@ impl Model {
             Control::Secondary => {
                 if let Some(a) = &self.ask {
                     let plan = a.plan;
-                    self.answer_ask(false, &mut out);
+                    self.answer_ask(Err(Refusal::Said), &mut out);
                     self.refused = !plan;
                     self.progress_at = now;
                     self.enter(
@@ -745,7 +776,11 @@ mod tests {
         }
         assert_eq!(
             out,
-            vec![Out::Reply(UiReply::ApprovalReply { id: 9, allow: false })]
+            vec![Out::Reply(UiReply::ApprovalReply {
+                id: 9,
+                allow: false,
+                why: Some(Refusal::NoAnswer)
+            })]
         );
         assert_eq!(m.phase, Phase::Working);
         assert!(m.ask.is_none());
@@ -766,7 +801,11 @@ mod tests {
         assert!(m.click(Control::Primary, 1.2).is_empty(), "too early");
         assert_eq!(
             m.click(Control::Primary, 1.5),
-            vec![Out::Reply(UiReply::ApprovalReply { id: 1, allow: true })]
+            vec![Out::Reply(UiReply::ApprovalReply {
+                id: 1,
+                allow: true,
+                why: None
+            })]
         );
         assert!(m.click(Control::Primary, 1.6).is_empty());
         assert_eq!(m.phase, Phase::Working);
@@ -786,7 +825,11 @@ mod tests {
         );
         assert_eq!(
             m.click(Control::Secondary, 1.1),
-            vec![Out::Reply(UiReply::ApprovalReply { id: 2, allow: false })]
+            vec![Out::Reply(UiReply::ApprovalReply {
+                id: 2,
+                allow: false,
+                why: Some(Refusal::Said)
+            })]
         );
         let mut m = Model::new();
         m.apply(&UiEvent::Open, 0.0);
@@ -856,7 +899,11 @@ mod tests {
         assert_eq!(m.phase, Phase::Approval);
         assert_eq!(
             m.click(Control::Secondary, 3.5),
-            vec![Out::Reply(UiReply::ApprovalReply { id: 4, allow: false })]
+            vec![Out::Reply(UiReply::ApprovalReply {
+                id: 4,
+                allow: false,
+                why: Some(Refusal::Said)
+            })]
         );
         assert!(m.refused);
         assert_eq!(m.aura(), Aura::Off);
@@ -990,6 +1037,75 @@ mod tests {
     }
 
     #[test]
+    fn a_spoken_answer_closes_the_question_unless_a_stop_came_first() {
+        let ask = UiEvent::Approval {
+            id: 4,
+            what: "run `x`".into(),
+            timeout_ms: 20_000,
+        };
+        let answered = |allow, said| UiEvent::Answered { id: 4, allow, said };
+        let reply = |why: Option<Refusal>| {
+            Out::Reply(UiReply::ApprovalReply {
+                id: 4,
+                allow: why.is_none(),
+                why,
+            })
+        };
+        let asked = || {
+            let mut m = Model::new();
+            working(&mut m, 0.0);
+            m.apply(&ask, 1.0);
+            m
+        };
+        let mut m = asked();
+        assert_eq!(m.apply(&answered(true, true), 1.2), vec![reply(None)]);
+        assert_eq!((m.phase, m.refused), (Phase::Working, false));
+        assert!(m.apply(&answered(true, true), 1.3).is_empty(), "answered once");
+
+        let mut m = asked();
+        assert_eq!(
+            m.apply(&answered(false, true), 1.2),
+            vec![reply(Some(Refusal::Said))]
+        );
+        assert_eq!(m.refusal(), "You said no, so it did not run.");
+        let mut m = asked();
+        assert_eq!(
+            m.apply(&answered(false, false), 1.2),
+            vec![reply(Some(Refusal::NoAnswer))]
+        );
+        assert_eq!(m.refusal(), "No answer, so it did not run.");
+
+        // Esc, then the yes that was still being transcribed.
+        let mut m = asked();
+        let out = m.apply(&UiEvent::StopRequest { from_key: true }, 1.1);
+        assert_eq!(
+            out,
+            vec![reply(Some(Refusal::Stopped)), Out::Reply(UiReply::Stop)]
+        );
+        assert!(m.apply(&answered(true, true), 1.2).is_empty());
+
+        // A command that does not fit the card cannot be allowed at all.
+        let mut m = asked();
+        m.ask_clipped = true;
+        assert_eq!(
+            m.apply(&answered(true, true), 1.2),
+            vec![reply(Some(Refusal::TooLong))]
+        );
+
+        assert_eq!(m.refusal(), "Too long to show in full, so it did not run.");
+
+        // A yes to another run's question, which this one replaced.
+        let mut m = asked();
+        let other = UiEvent::Answered {
+            id: 3,
+            allow: true,
+            said: true,
+        };
+        assert!(m.apply(&other, 1.2).is_empty());
+        assert_eq!(m.phase, Phase::Approval);
+    }
+
+    #[test]
     fn dismiss_answers_an_open_question_with_no() {
         let mut m = Model::new();
         working(&mut m, 0.0);
@@ -1005,7 +1121,11 @@ mod tests {
         assert_eq!(
             out,
             vec![
-                Out::Reply(UiReply::ApprovalReply { id: 4, allow: false }),
+                Out::Reply(UiReply::ApprovalReply {
+                    id: 4,
+                    allow: false,
+                    why: Some(Refusal::Stopped)
+                }),
                 Out::Reply(UiReply::Stop),
                 Out::Reply(UiReply::Dismissed)
             ]

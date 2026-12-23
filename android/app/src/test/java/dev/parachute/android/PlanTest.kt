@@ -18,7 +18,9 @@ import java.util.concurrent.CopyOnWriteArrayList
 class PlanTest : AppTest() {
     private val answers = CopyOnWriteArrayList<JSONObject>()
 
+    /** With "stay open" on it opens again during the task, for a "stop" only (VoiceAnswerTest). */
     @Test fun aTappedStartClosesTheMicrophone() {
+        settings { it.copy(keepListening = false) }
         planFirst(answers)
         val s = session(); type(s, "dark mode")
         until("the plan listens") { UiBus.current is UiState.Plan && mic(s) }
@@ -31,6 +33,7 @@ class PlanTest : AppTest() {
     }
 
     @Test fun aPlanRefusedFromTheShadeClosesTheMicrophone() {
+        settings { it.copy(keepListening = false) }
         planFirst(answers)
         val s = session(); type(s, "dark mode")
         until("the plan listens") { UiBus.current is UiState.Plan && mic(s) }

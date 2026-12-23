@@ -114,6 +114,13 @@ mod tests {
             .map(|f| stoppable_in(&dir, f.clone()).unwrap())
             .collect();
         drop(UnixListener::bind(dir.join("dead")).unwrap());
+        // Another test that starts a program right now holds a copy of the socket until its exec.
+        for _ in 0..200 {
+            if UnixStream::connect(dir.join("dead")).is_err() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
         assert_eq!(stop_all_in(&dir), 2);
         assert!(flags.iter().all(|f| f.load(Ordering::SeqCst)));
         assert!(!dir.join("dead").exists());

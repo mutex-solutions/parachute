@@ -71,6 +71,16 @@ pub enum UiEvent {
         #[serde(default = "default_timeout")]
         timeout_ms: u32,
     },
+    /// The open approval was answered by voice. The surface closes the question and answers it with
+    /// [`UiReply::ApprovalReply`], unless something (Stop, a click, the time-out) came first.
+    Answered {
+        /// The [`UiEvent::Approval`] it answers; for any other question it does nothing.
+        id: u64,
+        allow: bool,
+        /// False when nobody said no: there was no clear answer.
+        #[serde(default)]
+        said: bool,
+    },
     /// The task ended.
     Done {
         ok: bool,
@@ -109,6 +119,21 @@ fn default_timeout() -> u32 {
     20_000
 }
 
+/// Why an approval was not given. The person is told, and a time-out is not a no they said.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Refusal {
+    /// They said or clicked no.
+    Said,
+    /// The time was up, the question was replaced, or the surface went away.
+    #[default]
+    NoAnswer,
+    /// The step does not fit on the card, so nobody could know what they allowed.
+    TooLong,
+    /// Stop, Esc or close.
+    Stopped,
+}
+
 /// One message from the UI back to the agent.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -116,6 +141,9 @@ pub enum UiReply {
     ApprovalReply {
         id: u64,
         allow: bool,
+        /// Only when not allowed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        why: Option<Refusal>,
     },
     PlanReply {
         id: u64,
@@ -310,7 +338,11 @@ mod tests {
     #[test]
     fn replies_round_trip() {
         for r in [
-            UiReply::ApprovalReply { id: 4, allow: true },
+            UiReply::ApprovalReply {
+                id: 4,
+                allow: true,
+                why: None,
+            },
             UiReply::PlanReply { id: 5, ok: false },
             UiReply::Stop,
             UiReply::Dismissed,

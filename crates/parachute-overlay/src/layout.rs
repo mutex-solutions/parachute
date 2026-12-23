@@ -601,6 +601,8 @@ impl Content {
                         "Too long to show in full, so it cannot be allowed here.".into()
                     } else if m.paused {
                         "Paused while the pointer is here.".into()
+                    } else if m.mic_open {
+                        format!("Say yes or no. No answer means {nothing}.")
                     } else {
                         format!("No answer means {nothing}.")
                     };
@@ -632,7 +634,13 @@ impl Content {
                     _ => text,
                 }
                 .replace('\'', "’");
-                if text.chars().count() > ONE_LINE {
+                if text.ends_with(['?', '？']) {
+                    // It needs to know something first: that is not a failure.
+                    c.glyph = Glyph::Canopy;
+                    c.title = "One question".into();
+                    c.body = shorten(&text, 400);
+                    c.card = true;
+                } else if text.chars().count() > ONE_LINE {
                     c.title = "That did not work".into();
                     c.body = shorten(&text, 400);
                     c.card = true;
@@ -1232,6 +1240,14 @@ pub(crate) mod tests {
         let c = Content::of(&m, 0.5);
         assert_eq!(c.title, "That did not work");
         assert_eq!(c.body, why.replace('\'', "’"));
+        let asks = model(&[UiEvent::Error {
+            message: "Which Anna?".into(),
+        }]);
+        let c = Content::of(&asks, 0.5);
+        assert_eq!(
+            (c.title.as_str(), c.body.as_str()),
+            ("One question", "Which Anna?")
+        );
     }
 
     #[test]

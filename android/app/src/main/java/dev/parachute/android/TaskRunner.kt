@@ -84,11 +84,20 @@ object TaskRunner {
     private class Pending(val id: Long) {
         val latch = CountDownLatch(1)
         @Volatile var allowed = false
-        fun answer(yes: Boolean) { if (latch.count > 0) { allowed = yes; latch.countDown() } }
+        /** False when the question ended without a clear answer: that is not a no the user said. */
+        @Volatile var clear = true
+        @Synchronized fun answer(yes: Boolean, clear: Boolean = true) {
+            if (latch.count > 0) { allowed = yes; this.clear = clear; latch.countDown() }
+        }
     }
     @Volatile private var pending: Pending? = null
     /** Why the last risky step of this task did not happen, in the pill's words; null when none was refused. */
     @Volatile private var refusal: String? = null
+    /** What the last task ended with an offer of ("Want me to try again?"); the session reads the next words against it. */
+    @Volatile var offer: dev.parachute.android.assist.Spoken.Offer? = null
+    private const val OFFER_MS = 60_000L
+    /** The user said (or tapped) no; false when nobody answered. */
+    @Volatile private var refusedBySaying = false
     private var nextApproval = 1L
     @Volatile private var wired = false
 
@@ -240,6 +249,7 @@ object TaskRunner {
             else -> null
         }
         wireUi()
+        offer = null
         if (problem != null) {
             line(problem, "not started")
             if (UiBus.current !is UiState.Hidden) UiBus.publish(UiState.Error(problem))
@@ -258,7 +268,7 @@ object TaskRunner {
         line("task: $task", if (voice != null) "task started (voice)" else "task started (text)")
         each { it.onRunning(true) }
         AgentService.start(app)
-        title = task.trim().replaceFirstChar { it.uppercase() }.take(80)
+        title = shown(task).replaceFirstChar { it.uppercase() }.take(80)
         step = ""
         stepsDone = 0
         refusal = null
@@ -279,6 +289,9 @@ object TaskRunner {
         }
         return true
     }
+
+    /** The request itself: what the user added when asked stands on the lines after it. */
+    private fun shown(task: String) = task.trim().lineSequence().first()
 
     /** The user's Stop, from the app, the notification or the overlay. Safe to call at any time. */
     fun stop() {
@@ -313,7 +326,15 @@ object TaskRunner {
         // A risky step that got no yes: "You said no" and "No answer" are two things, on the pill and in the history.
         val refused = refusal?.takeIf { !ok && !stopped && outcome?.optString("end") == "refused" && "did not approve" in summary }?.let { "Not done. $it" }
         val text = problem?.line ?: refused ?: words.shown
-        val spoken = problem?.let { "I could not finish. ${it.line}" } ?: words.spoken
+        // Only an open session that keeps listening can hear the answer to an offer.
+        offer = reply.optJSONObject("offer")
+            ?.takeIf { !stopped && refused == null && settings.keepListening && dev.parachute.android.assist.AssistantService.isOpen }
+            ?.let { dev.parachute.android.assist.Spoken.Offer(it.optString("kind"), it.optString("question"), task, summary, endAt + OFFER_MS) }
+        val spoken = listOfNotNull(
+            // The core only knows that it stopped before the step. Names from the screen stay on the pill.
+            problem?.let { "I could not finish. ${it.line}" } ?: refused?.let { if (refusedBySaying) "Okay, I won't." else "I got no answer, so I left it." } ?: words.spoken,
+            offer?.question?.ifBlank { null },
+        ).joinToString(" ")
         line(
             if (ok) "DONE: $text" else if (stopped) "STOPPED" else "NOT DONE: $text",
             if (ok) "done" else if (stopped) "stopped" else "not done (${outcome?.optString("end") ?: "no result"})",
@@ -345,7 +366,7 @@ object TaskRunner {
         each { it.onRunning(false) }
 
         val timing = timing(outcome, voice, startAt, endAt, firstActionAt)
-        val result = JSONObject().put("task", task).put("ok", ok).put("stopped", stopped).put("summary", summary.ifBlank { if (outcome == null) error else "" }).put("text", text)
+        val result = JSONObject().put("task", shown(task)).put("ok", ok).put("stopped", stopped).put("summary", summary.ifBlank { if (outcome == null) error else "" }).put("text", text)
             .put("model", settings.model).put("timing", timing).put("at", System.currentTimeMillis())
         outcome?.let { result.put("outcome", it) }
         var reported = false
@@ -466,14 +487,18 @@ object TaskRunner {
                     draft?.text.orEmpty(), draft?.to.orEmpty(), clock,
                 ),
             )
+            // Said aloud too, short, and the microphone opens for the answer. What was typed is never read out.
+            dev.parachute.android.assist.StepAsk.begin(p.id, what, about?.name.orEmpty()) { yes -> p.answer(yes == true, clear = yes != null) }
             // The countdown stands still while the user's finger reads a long question.
             var answered = false
             while (!answered && clock.left(SystemClock.uptimeMillis()) > 0) {
                 answered = p.latch.await(clock.left(SystemClock.uptimeMillis()).coerceIn(1L, 200L), TimeUnit.MILLISECONDS)
             }
-            p.answer(false)
+            p.answer(false, clear = false)
+            dev.parachute.android.assist.StepAsk.end()
             if (!p.allowed && !stopped) {
-                val why = if (answered) "You said no" else "No answer"
+                refusedBySaying = answered && p.clear
+                val why = if (answered && p.clear) "You said no" else "No answer"
                 val done = label?.let { PAST[it.lowercase()] }
                 refusal = when {
                     draft != null -> "$why, so the message was not sent."
@@ -485,7 +510,8 @@ object TaskRunner {
 
             pending = null
             publishWorking()
-            return p.allowed
+            // A Stop that came with the yes outranks it.
+            return p.allowed && !stopped
         }
 
         /** The control's name in the core's question (`click "Delete"`), or null for any other question. */
