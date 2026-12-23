@@ -82,12 +82,18 @@ abstract class AppTest {
     @After fun tearDownPhone() {
         release.countDown()
         PlanCheck.answer(false)
-        runCatching { until("the task ends") { !TaskRunner.running } }
-        Speaker.stop()
-        AssistantService.live?.onDestroy()
-        idle(12_000)
-        UiBus.publish(UiState.Hidden)
-        idle()
+        // Also answers a question still open. A task that outlives its test would make every later test in this
+        // process fail (TaskRunner runs one at a time), so it fails here, in the test that left it.
+        TaskRunner.stop()
+        try {
+            until("the task ends") { !TaskRunner.running }
+        } finally {
+            Speaker.stop()
+            AssistantService.live?.onDestroy()
+            idle(12_000)
+            UiBus.publish(UiState.Hidden)
+            idle()
+        }
     }
 
     protected fun accessibility(service: PhoneUseAccessibilityService?) =
