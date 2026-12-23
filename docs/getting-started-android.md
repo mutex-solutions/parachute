@@ -50,8 +50,8 @@ shortcuts → "Go through the setup again".
 
 | Card | What to fill in | Default |
 |---|---|---|
-| **Model** | "Provider": Anthropic, OpenAI or Other (OpenAI-compatible). "Address": filled in for Anthropic and OpenAI; for Other, for example `http://192.168.1.20:11434/v1`. "API key". "Model": once there is a key, Parachute reads the provider's model list and picks one; tap the arrow to choose another, or type a name. | Anthropic |
-| **Voice in** | How Parachute hears you: "This phone's speech recognition", "ElevenLabs" (needs an ElevenLabs key) or "Your own speech server" (needs its address, for example `http://192.168.1.20:8000/v1`). | This phone's speech recognition |
+| **Model** | "Provider": Anthropic, OpenAI or Other (OpenAI-compatible). "Address": filled in for Anthropic and OpenAI; for Other, for example `http://localhost:11434/v1`. "API key". "Model": once there is a key, Parachute reads the provider's model list and picks one; tap the arrow to choose another, or type a name. | Anthropic |
+| **Voice in** | How Parachute hears you: "This phone's speech recognition", "ElevenLabs" (needs an ElevenLabs key) or "Your own speech server" (needs its address, for example `http://localhost:8000/v1`). | This phone's speech recognition |
 | **Voice out** | How Parachute answers aloud: "This phone's voice", "ElevenLabs", "Your own speech server" or "Off". | This phone's voice |
 | **Done-checker** | A TypeSafe Jev key. Jev then double-checks that a task is really done. Optional, recommended. | not set |
 
