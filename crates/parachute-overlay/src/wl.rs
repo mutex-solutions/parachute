@@ -261,7 +261,8 @@ impl App {
         if matches!(ev, UiEvent::Working { .. }) {
             self.stopped_by_user = false;
         }
-        let outs = self.scene.model.apply(ev, now);
+        let scale = self.pill.as_ref().map_or(self.last_scale, |p| p.scale);
+        let outs = self.scene.apply(ev, now, scale as f32);
         self.handle_outs(outs);
     }
 

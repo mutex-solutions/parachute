@@ -85,7 +85,10 @@ object TaskRunner {
     @Volatile private var stepsDone = 0
     @Volatile private var startedAt = 0L
 
-    /** The question the pill is showing; [Pending.answer] is called once, by the tap, Stop or the time-out. */
+    /**
+     * The question the pill is showing; the first [Pending.answer] counts (the tap, the voice, Stop or the time-out).
+     * But until the step is let go ([Pending.close]) a no takes back a yes.
+     */
     private class Pending(val id: Long) {
         val latch = CountDownLatch(1)
         @Volatile var allowed = false
@@ -93,7 +96,13 @@ object TaskRunner {
         @Volatile var clear = true
         @Synchronized fun answer(yes: Boolean, clear: Boolean = true) {
             if (latch.count > 0) { allowed = yes; this.clear = clear; latch.countDown() }
+            else if (!yes && clear && !closed) allowed = false
         }
+        /** Something was said before the yes and could not be read: it counts no more, and nobody said no. */
+        @Synchronized fun takeBack() { if (allowed && !closed) { allowed = false; clear = false } }
+        private var closed = false
+        /** The last word: nothing said later changes it. */
+        @Synchronized fun close(): Boolean { closed = true; return allowed }
     }
     @Volatile private var pending: Pending? = null
     /** Why the last risky step of this task did not happen, in the pill's words; null when none was refused. */
@@ -186,6 +195,9 @@ object TaskRunner {
 
     val running: Boolean get() = runningId != 0L
 
+    /** The user's Stop has come; no step of this task runs any more. */
+    val stopping: Boolean get() = stopped
+
     /** The lines of the current or last run. */
     fun lines(): List<String> = synchronized(log) { ArrayList(log) }
 
@@ -260,7 +272,7 @@ object TaskRunner {
             if (UiBus.current !is UiState.Hidden) UiBus.publish(UiState.Error(problem))
             // A request that could not start is still a request: Home lists it, with the reason and "Run again".
             if (task.isNotBlank()) {
-                val result = JSONObject().put("task", task).put("ok", false).put("stopped", false).put("summary", "").put("text", problem).put("at", System.currentTimeMillis())
+                val result = JSONObject().put("task", shown(task)).put("request", task).put("ok", false).put("stopped", false).put("summary", "").put("text", problem).put("at", System.currentTimeMillis())
                 runCatching { History.add(app, result) }
                 each { it.onResult(result) }
             }
@@ -331,9 +343,10 @@ object TaskRunner {
         // A risky step that got no yes: "You said no" and "No answer" are two things, on the pill and in the history.
         val refused = refusal?.takeIf { !ok && !stopped && outcome?.optString("end") == "refused" && "did not approve" in summary }?.let { "Not done. $it" }
         val text = problem?.line ?: refused ?: words.shown
+        val mayListen = app.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED
         // Only an open session that keeps listening can hear the answer to an offer.
         offer = reply.optJSONObject("offer")
-            ?.takeIf { !stopped && refused == null && settings.keepListening && dev.parachute.android.assist.AssistantService.isOpen }
+            ?.takeIf { !stopped && refused == null && settings.keepListening && mayListen && dev.parachute.android.assist.AssistantService.isOpen }
             ?.let { dev.parachute.android.assist.Spoken.Offer(it.optString("kind"), it.optString("question"), task, summary, endAt + OFFER_MS) }
         val spoken = listOfNotNull(
             // The core only knows that it stopped before the step. Names from the screen stay on the pill.
@@ -371,7 +384,7 @@ object TaskRunner {
         each { it.onRunning(false) }
 
         val timing = timing(outcome, voice, startAt, endAt, firstActionAt)
-        val result = JSONObject().put("task", shown(task)).put("ok", ok).put("stopped", stopped).put("summary", summary.ifBlank { if (outcome == null) error else "" }).put("text", text)
+        val result = JSONObject().put("task", shown(task)).put("request", task).put("ok", ok).put("stopped", stopped).put("summary", summary.ifBlank { if (outcome == null) error else "" }).put("text", text)
             .put("model", settings.model).put("timing", timing).put("at", System.currentTimeMillis())
         outcome?.let { result.put("outcome", it) }
         var reported = false
@@ -503,6 +516,12 @@ object TaskRunner {
             }
             p.answer(false, clear = false)
             dev.parachute.android.assist.StepAsk.end()
+            if (p.allowed && !stopped) {
+                // The tap is taken: the pill goes back to work, with its Stop. The step waits for words begun before it.
+                publishWorking()
+                if (dev.parachute.android.assist.AssistantService.live?.hearOut() == false) p.takeBack()
+            }
+            p.close()
             if (!p.allowed && !stopped) {
                 refusedBySaying = answered && p.clear
                 val why = if (answered && p.clear) "You said no" else "No answer"

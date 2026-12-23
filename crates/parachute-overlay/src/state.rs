@@ -147,6 +147,8 @@ pub struct Model {
     pub paused: bool,
     /// The question's action does not fit in the card: it cannot be allowed unread.
     pub ask_clipped: bool,
+    /// The question's card was laid out, so [`Model::ask_clipped`] is about this question.
+    pub ask_measured: bool,
     /// The user said no (or did not answer): no sign of work until the agent's last word.
     pub refused: bool,
     /// The question that was refused ran out of time: nobody answered it.
@@ -196,6 +198,7 @@ impl Model {
             esc_grace_until: -10.0,
             paused: false,
             ask_clipped: false,
+            ask_measured: false,
             refused: false,
             no_answer: false,
             too_long: false,
@@ -483,6 +486,7 @@ impl Model {
                     plan: false,
                     payment: *payment,
                 });
+                self.ask_measured = false;
                 self.last_tick = now;
                 self.enter(Phase::Approval, now);
             }
@@ -492,7 +496,7 @@ impl Model {
             {
                 // What does not fit the card cannot be allowed by voice either: nobody could read it.
                 let answer = match (allow, said) {
-                    (true, _) if self.ask_clipped => Err(Refusal::TooLong),
+                    (true, _) if self.ask_clipped || !self.ask_measured => Err(Refusal::TooLong),
                     (true, _) => Ok(()),
                     (false, true) => Err(Refusal::Said),
                     (false, false) => Err(Refusal::NoAnswer),
@@ -1069,6 +1073,7 @@ mod tests {
             let mut m = Model::new();
             working(&mut m, 0.0);
             m.apply(&ask, 1.0);
+            m.ask_measured = true;
             m
         };
         let mut m = asked();

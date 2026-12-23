@@ -3,9 +3,10 @@
 use crate::anim::Anim;
 use crate::layout::{self, Content, Rect};
 use crate::paint::{Frame, Painter};
-use crate::state::{Control, Model};
+use crate::state::{Control, Model, Out};
 use crate::text::{Fonts, Scaled};
 use crate::theme::Theme;
+use parachute_core::ui_event::UiEvent;
 use tiny_skia::Pixmap;
 
 pub struct Scene {
@@ -66,6 +67,15 @@ impl Scene {
         }
     }
 
+    /// Take an event in. An answer can come in the same batch as its question, before any frame:
+    /// the card is laid out first, so that a text that does not fit cannot be allowed.
+    pub fn apply(&mut self, ev: &UiEvent, now: f64, scale: f32) -> Vec<Out> {
+        if matches!(ev, UiEvent::Answered { .. }) && self.model.ask.is_some() && !self.model.ask_measured {
+            self.update(now, scale);
+        }
+        self.model.apply(ev, now)
+    }
+
     /// Recompute words and layout and advance the motion. Returns the delay to the next frame.
     pub fn update(&mut self, now: f64, scale: f32) -> Option<f32> {
         let content = Content::of(&self.model, now);
@@ -82,6 +92,7 @@ impl Scene {
             self.model.ask_clipped = self.model.ask.is_some() && l.clipped;
             self.anim.set_content(content, l, now);
         }
+        self.model.ask_measured = self.model.ask.is_some();
         let fading = self.old_theme.as_ref().is_some_and(|(_, at)| now - at < 0.45);
         if !fading {
             self.old_theme = None;
@@ -144,6 +155,46 @@ impl Scene {
             Rect::new(d.x + d.w - 38.0, d.y, 38.0, layout::H)
         } else {
             Rect::default()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use parachute_core::ui_event::{Refusal, UiReply};
+
+    /// The question and its spoken yes come in one batch, with no frame between them.
+    #[test]
+    fn a_text_too_long_to_show_cannot_be_allowed_before_the_first_frame() {
+        for (what, why) in [
+            (
+                format!("run `echo {}`", "long detail ".repeat(300)),
+                Some(Refusal::TooLong),
+            ),
+            ("run `ls`".to_string(), None),
+        ] {
+            let mut s = Scene::new(Theme::dusk(false), false);
+            s.apply(&UiEvent::Working { task: "test".into() }, 0.0, 1.0);
+            s.update(0.1, 1.0);
+            let ask = UiEvent::Approval {
+                payment: false,
+                id: 77,
+                what,
+                timeout_ms: 20_000,
+            };
+            s.apply(&ask, 1.0, 1.0);
+            let yes = UiEvent::Answered {
+                id: 77,
+                allow: true,
+                said: true,
+            };
+            let reply = Out::Reply(UiReply::ApprovalReply {
+                id: 77,
+                allow: why.is_none(),
+                why,
+            });
+            assert_eq!(s.apply(&yes, 1.02, 1.0), vec![reply]);
         }
     }
 }

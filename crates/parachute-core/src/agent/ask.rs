@@ -101,6 +101,11 @@ pub enum Next {
     No,
     /// The missing piece the planner asked for: see [`told`].
     Told,
+    /// A stop: the offer is off, and nothing is asked again. The front ends find it, with the stop
+    /// words of the voice crate, before they call [`after_offer`].
+    Stopped,
+    /// A hesitation ("um", "wait"): the offer stands, and the answer is still to come.
+    Later,
     /// Nothing about the offer: a request of its own.
     Request,
 }
@@ -113,9 +118,65 @@ impl Next {
             Self::Fine => "fine",
             Self::No => "no",
             Self::Told => "told",
+            Self::Stopped => "stopped",
+            Self::Later => "later",
             Self::Request => "request",
         }
     }
+}
+
+/// These say yes to a question, and with no question they can be a request of their own.
+const CAN_BE_A_REQUEST: &[&str] = &["continue", "go on", "proceed", "do it", "go ahead"];
+/// The words that may stand next to a hesitation in a bare answer ("oh, okay").
+const BARE_ANSWER: &[&str] = &[
+    "yes",
+    "yeah",
+    "yep",
+    "yup",
+    "ok",
+    "okay",
+    "sure",
+    "right",
+    "alright",
+    "all",
+    "fine",
+    "oui",
+    "ja",
+    "no",
+    "nope",
+    "nah",
+    "non",
+    "nein",
+    "không",
+    "please",
+    "thanks",
+    "thank",
+    "you",
+    "parachute",
+];
+/// The words of a hesitation.
+const HESITATES: &[&str] = &[
+    "hmm", "hm", "um", "uh", "er", "wait", "well", "so", "and", "but", "oh",
+];
+
+/// Whether `reply` is a bare yes or no, or a hesitation ("okay", "no thanks", "hmm"). When nothing
+/// is asked this is a late answer, or was not meant for Parachute: it is no request.
+pub fn only_an_answer(reply: &str) -> bool {
+    let words = word_list(reply);
+    let among = |list: &[&str]| words.iter().any(|w| list.contains(&w.as_str()));
+    let nothing_else = words
+        .iter()
+        .all(|w| BARE_ANSWER.contains(&w.as_str()) || HESITATES.contains(&w.as_str()));
+    if words.is_empty() || CAN_BE_A_REQUEST.contains(&words.join(" ").as_str()) {
+        return false;
+    }
+    nothing_else && among(HESITATES) || !matches!(plan::interpret(reply), PlanDecision::Change(_))
+}
+
+/// Whether `reply` is nothing but a hesitation.
+fn hesitates(reply: &str) -> bool {
+    let words = word_list(reply);
+    !words.is_empty() && words.iter().all(|w| HESITATES.contains(&w.as_str()))
 }
 
 /// Reads `reply` while `offer` stands. A no with more to it ("no, open the other one") is a
@@ -124,6 +185,7 @@ pub fn after_offer(offer: Offer, reply: &str) -> Next {
     let plain_no = plan::interpret(reply) == PlanDecision::Reject && consent(reply, "") == Consent::No;
     let yes = consent(reply, offer.question()) == Consent::Yes;
     match offer {
+        _ if hesitates(reply) => Next::Later,
         _ if plain_no => Next::No,
         Offer::Tell => Next::Told,
         // "Fine, thank you" is no yes to another run, and no request either.
@@ -432,7 +494,7 @@ mod tests {
             (Offer::TryAgain, "never mind", No),
             (Offer::TryAgain, "Open the calculator", Request),
             (Offer::TryAgain, "no, open the calculator", Request),
-            (Offer::TryAgain, "hmm", Request),
+            (Offer::TryAgain, "hmm", Later),
             (Offer::TryAgain, "Fine, thank you.", No),
             (Offer::TryAgain, "Right.", No),
             (Offer::DidItWork, "Perfect, thanks.", Fine),
@@ -462,6 +524,43 @@ mod tests {
         }
         for n in ["again tomorrow", "yes", "open the clock", "don't try again"] {
             assert!(!asks_again(n), "{n}");
+        }
+    }
+
+    #[test]
+    fn a_bare_answer_is_no_request() {
+        for said in [
+            "Yes.",
+            "yes please",
+            "No.",
+            "No thanks",
+            "Okay",
+            "hmm",
+            "Oh, okay",
+            "Yes, go ahead.",
+            "Yes, do it.",
+            "Don't do it.",
+            "Sounds good.",
+            "Forget it.",
+            "Sí.",
+        ] {
+            assert!(only_an_answer(said), "{said}");
+        }
+        for said in [
+            "",
+            "Open the clock",
+            "yes, open the clock",
+            "no, the other one",
+            "Continue.",
+            "Go on.",
+            "Do it.",
+        ] {
+            assert!(!only_an_answer(said), "{said}");
+        }
+        // The offer waits for the answer that comes after it.
+        for offer in [Offer::TryAgain, Offer::DidItWork, Offer::Tell] {
+            assert_eq!(after_offer(offer, "Um."), Next::Later, "{offer:?}");
+            assert_eq!(after_offer(offer, "Wait."), Next::Later, "{offer:?}");
         }
     }
 }

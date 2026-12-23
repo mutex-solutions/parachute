@@ -56,13 +56,16 @@ object PlanCheck {
         // A spoken answer counts too: the session opens the microphone while the plan waits.
         AssistantService.live?.listenForAnswer()
         mine.await(WAIT_S, TimeUnit.SECONDS)
-        val answer = synchronized(lock) {
+        var answer = synchronized(lock) {
             val answer = reply?.takeIf { latch === mine } ?: JSONObject().put("answer", "reject")
             if (latch === mine) latch = null
             answer
         }
         // The microphone was open for this answer only.
         AssistantService.live?.answered()
+        // "Stop" may have begun before a tap said yes: the work waits for those words (a stop is told to the runner).
+        // Words that could not be read may have been one.
+        if (answer.optString("answer") == "approve" && AssistantService.live?.hearOut() == false) answer = JSONObject().put("answer", "reject")
         // The card goes the moment it is answered, before anything is done: after a yes the pill is back to
         // "Thinking…" with its Stop; a spoken answer shows as heard while the core reads it.
         if (UiBus.current is UiState.Plan) {
